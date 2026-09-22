@@ -1,5 +1,6 @@
 use crate::app_state::config::ConfigStore;
 use crate::app_state::data::{DataStore, DataStoreEvent};
+use crate::app_state::ui::UiState;
 use crate::ui::notification::{NotificationType, show_notification};
 use crate::ui::views::main_window::actions::attachment_open_notice_kind;
 use crate::ui::{
@@ -81,6 +82,9 @@ impl super::MainWindow {
 
         // 监听配置变更（主题/语言/缩放等）
         cx.observe_global::<ConfigStore>(|_, cx| {
+            let view_mode = cx.global::<UiState>().view_mode;
+            let language = cx.global::<ConfigStore>().current_language();
+            cx.set_menus(build_app_menus(view_mode, language));
             cx.notify();
         })
         .detach();

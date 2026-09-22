@@ -49,6 +49,8 @@ pub struct SettingsWindow {
     _close_subscription: Option<gpui::Subscription>,
     toast_overlay: Entity<crate::ui::components::ToastOverlay>,
     initial_tab: Option<SettingsTab>,
+    webdav_password_draft: Arc<std::sync::RwLock<String>>,
+    google_drive_refresh_token_draft: Arc<std::sync::RwLock<String>>,
 
     // Test results
     webdav_tested: bool,
@@ -241,6 +243,7 @@ impl SettingsWindow {
         initial_tab: Option<SettingsTab>,
     ) -> Self {
         let config = cx.global::<ConfigStore>().inner.clone();
+        let initial_local_state = app.local_state.read().unwrap().clone();
         let saved_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
         let close_subscription = Some(cx.on_window_closed({
@@ -253,9 +256,8 @@ impl SettingsWindow {
                     cx.set_global(ConfigStore {
                         inner: initial_config.clone(),
                     });
-                    if let Err(e) = app.update_config(initial_config.clone()) {
-                        error!("恢复配置失败: {e}");
-                    }
+                    app.preview_translation_engine(&initial_config.translation.engine);
+                    app.clear_language_preview();
                 }
             }
         }));
@@ -279,6 +281,12 @@ impl SettingsWindow {
             _close_subscription: close_subscription,
             toast_overlay: cx.new(|cx| crate::ui::components::ToastOverlay::new(window, cx)),
             initial_tab,
+            webdav_password_draft: Arc::new(std::sync::RwLock::new(
+                initial_local_state.webdav_password,
+            )),
+            google_drive_refresh_token_draft: Arc::new(std::sync::RwLock::new(
+                initial_local_state.google_drive_refresh_token,
+            )),
 
             webdav_tested: false,
             webdav_test_result: None,
@@ -301,28 +309,31 @@ impl SettingsWindow {
 
     fn handle_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         info!("设置窗口: 开始保存配置");
-        self.saved_flag
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-
         let new_config = cx.global::<ConfigStore>().inner.clone();
 
-        // Persist translation keys + AI entries + password from local_state
-        if let Ok(mut state) = self.app.local_state.write() {
-            state.translation_keys.insert(
-                "ai.entries".to_string(),
-                serde_json::to_string(&self.ai_entries).unwrap_or_default(),
-            );
-            let _ = self.app.local_state_manager.save_all(&state);
-        }
+        let mut new_local_state = self.app.local_state.read().unwrap().clone();
+        new_local_state.translation_keys.insert(
+            "ai.entries".to_string(),
+            serde_json::to_string(&self.ai_entries).unwrap_or_default(),
+        );
+        new_local_state.webdav_password = self.webdav_password_draft.read().unwrap().clone();
+        new_local_state.google_drive_refresh_token = self
+            .google_drive_refresh_token_draft
+            .read()
+            .unwrap()
+            .clone();
 
         cx.set_global(ConfigStore {
             inner: new_config.clone(),
         });
         self.app.notify_ui_changed();
 
-        if let Err(e) = self.app.update_config(new_config) {
+        if let Err(e) = self.app.commit_settings_config(new_config, new_local_state) {
             error!("更新配置失败: {e}");
         } else {
+            self.app.clear_language_preview();
+            self.saved_flag
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             info!("设置窗口: 配置已保存");
             window.remove_window();
         }
@@ -335,9 +346,9 @@ impl SettingsWindow {
         cx.set_global(ConfigStore {
             inner: self.initial_config.clone(),
         });
-        if let Err(e) = self.app.update_config(self.initial_config.clone()) {
-            error!("恢复配置失败: {e}");
-        }
+        self.app
+            .preview_translation_engine(&self.initial_config.translation.engine);
+        self.app.clear_language_preview();
         window.remove_window();
     }
 

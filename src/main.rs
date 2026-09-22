@@ -136,6 +136,7 @@ fn main() {
                         window.set_rem_size(px(16.0 * scale_val));
                     });
                 }
+                cx.refresh_windows();
             })
             .detach();
 

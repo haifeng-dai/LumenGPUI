@@ -25,10 +25,13 @@ impl SettingsWindow {
     pub(super) fn sync_page(&self, app: Arc<MainApp>, cx: &mut Context<Self>) -> SettingPage {
         let weak = cx.entity().downgrade();
         let l = lang(cx);
+        let webdav_password_draft = self.webdav_password_draft.clone();
+        let google_drive_refresh_token_draft = self.google_drive_refresh_token_draft.clone();
 
         // ── WebDAV group ───────────────────────────────────────────
         let webdav_group = {
             let app = app.clone();
+            let webdav_password_draft = webdav_password_draft.clone();
             SettingGroup::new()
                 .title(t(I18nKey::WebDavSettings, l))
                 .item(switch_setting_item(
@@ -52,19 +55,14 @@ impl SettingsWindow {
                     ),
                 ))
                 .item(SettingItem::render({
-                    let app = app.clone();
+                    let webdav_password_draft = webdav_password_draft.clone();
                     move |_, window, cx| {
                         struct WdPassState {
                             input: Entity<InputState>,
                             _sub: gpui::Subscription,
                         }
-                        let val: SharedString = app
-                            .local_state
-                            .read()
-                            .unwrap()
-                            .webdav_password
-                            .clone()
-                            .into();
+                        let val: SharedString =
+                            webdav_password_draft.read().unwrap().clone().into();
                         let state = window.use_keyed_state::<WdPassState>(
                             "webdav-password",
                             cx,
@@ -74,13 +72,12 @@ impl SettingsWindow {
                                         .default_value(val)
                                         .masked(true)
                                 });
-                                let app = app.clone();
+                                let webdav_password_draft = webdav_password_draft.clone();
                                 let _sub = cx.subscribe(&input, {
                                     move |_, emitter, event: &InputEvent, cx| {
                                         if let InputEvent::Change = event {
                                             let v = emitter.read(cx).value();
-                                            let mut s = app.local_state.write().unwrap();
-                                            s.webdav_password = v.to_string();
+                                            *webdav_password_draft.write().unwrap() = v.to_string();
                                         }
                                     }
                                 });
@@ -120,6 +117,7 @@ impl SettingsWindow {
                 .item(SettingItem::render({
                     let app = app.clone();
                     let weak = weak.clone();
+                    let webdav_password_draft = webdav_password_draft.clone();
                     move |_, _window, cx| {
                         let l = lang(cx);
                         let theme = cx.theme();
@@ -190,20 +188,22 @@ impl SettingsWindow {
                                     .on_click({
                                         let app = app.clone();
                                         let weak = weak.clone();
+                                        let webdav_password_draft =
+                                            webdav_password_draft.clone();
                                         move |_, window, cx| {
                                             let cfg = cx.global::<ConfigStore>().inner.clone();
                                             let app = app.clone();
                                             let weak = weak.clone();
+                                            let webdav_password_draft =
+                                                webdav_password_draft.clone();
                                             let handle = window.window_handle();
                                             let l = lang(cx);
                                             cx.spawn(move |cx: &mut AsyncApp| {
                                                 let mut ax = cx.clone();
                                                 async move {
-                                                    let webdav_password = app
-                                                        .local_state
+                                                    let webdav_password = webdav_password_draft
                                                         .read()
                                                         .unwrap()
-                                                        .webdav_password
                                                         .clone();
                                                     let res = app
                                                         .test_webdav_config(
@@ -239,6 +239,7 @@ impl SettingsWindow {
 
         // ── Google Drive group ─────────────────────────────────────
         let gdrive_group = {
+            let google_drive_refresh_token_draft = google_drive_refresh_token_draft.clone();
             SettingGroup::new()
                 .title("Google Drive")
                 .item(switch_setting_item(
@@ -255,7 +256,6 @@ impl SettingsWindow {
                     ),
                 ))
                 .item({
-                    let app = app.clone();
                     SettingItem::render(move |_, window, cx| {
                         struct GdSecretState {
                             input: Entity<InputState>,
@@ -273,7 +273,6 @@ impl SettingsWindow {
                                         .masked(true)
                                 });
                                 let _sub = cx.subscribe(&input, {
-                                    let app = app.clone();
                                     move |_, emitter, event: &InputEvent, cx| {
                                         if let InputEvent::Change = event {
                                             let v = emitter.read(cx).value();
@@ -281,9 +280,6 @@ impl SettingsWindow {
                                                 store.inner.google_drive.client_secret =
                                                     v.to_string();
                                             });
-                                            let _ = app.update_config(
-                                                cx.global::<ConfigStore>().inner.clone(),
-                                            );
                                         }
                                     }
                                 });
@@ -323,8 +319,8 @@ impl SettingsWindow {
                     })
                 })
                 .item(SettingItem::render({
-                    let app = app.clone();
-                    let _weak = weak.clone();
+                    let google_drive_refresh_token_draft =
+                        google_drive_refresh_token_draft.clone();
                     move |_, _, cx| {
                         let cfg = cx.global::<ConfigStore>().inner.clone();
                         let theme = cx.theme();
@@ -359,14 +355,16 @@ impl SettingsWindow {
                                             .label(t(I18nKey::Authorize, l))
                                             .small()
                                             .on_click({
-                                            let app = app.clone();
+                                            let google_drive_refresh_token_draft =
+                                                google_drive_refresh_token_draft.clone();
                                             move |_, window, cx| {
                                                 let cfg = cx
                                                     .global::<ConfigStore>()
                                                     .inner
                                                     .clone();
-                                                let app = app.clone();
                                                 let handle = window.window_handle();
+                                                let google_drive_refresh_token_draft =
+                                                    google_drive_refresh_token_draft.clone();
                                                 cx.spawn(move |cx: &mut AsyncApp| {
                                                     let mut ax = cx.clone();
                                                     async move {
@@ -377,13 +375,12 @@ impl SettingsWindow {
                                                         .await;
                                                         match result {
                                                             Ok(refresh_token) => {
-                                                                 let mut state =
-                                                                    app.local_state.write().unwrap();
-                                                                 state.google_drive_refresh_token =
-                                                                     refresh_token;
+                                                                 *google_drive_refresh_token_draft
+                                                                    .write()
+                                                                    .unwrap() = refresh_token;
                                                                  let _ = ax.update_window(handle, |_, _, cx| {
-                                                                     cx.set_global(ConfigStore {
-                                                                         inner: app.config.lock().unwrap().clone(),
+                                                                     cx.update_global::<ConfigStore, _>(|store, _| {
+                                                                         store.inner.google_drive.authorized = true;
                                                                      });
                                                                  });
                                                             }
@@ -457,7 +454,6 @@ impl SettingsWindow {
                     ),
                 ))
                 .item(SettingItem::render({
-                    let app = app.clone();
                     move |_, window, cx| {
                         struct DbPassState {
                             input: Entity<InputState>,
@@ -473,7 +469,6 @@ impl SettingsWindow {
                                         .default_value(val)
                                         .masked(true)
                                 });
-                                let app = app.clone();
                                 let _sub = cx.subscribe(&input, {
                                     move |_, emitter, event: &InputEvent, cx| {
                                         if let InputEvent::Change = event {
@@ -481,7 +476,6 @@ impl SettingsWindow {
                                             cx.update_global::<ConfigStore, _>(|store, _| {
                                                 store.inner.database.password = v.to_string();
                                             });
-                                            let _ = app.update_config(cx.global::<ConfigStore>().inner.clone());
                                         }
                                     }
                                 });

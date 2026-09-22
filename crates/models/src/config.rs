@@ -95,7 +95,7 @@ impl Default for TranslationConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WebDavConfig {
     pub enabled: bool,
     pub endpoint: String,
@@ -106,7 +106,7 @@ pub struct WebDavConfig {
     pub on_demand: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct GoogleDriveConfig {
     pub enabled: bool,
     pub client_id: String,
@@ -129,7 +129,7 @@ pub struct UiConfig {
 }
 
 /// 数据库配置
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DatabaseConfig {
     pub use_remote: bool,
     pub host: String,

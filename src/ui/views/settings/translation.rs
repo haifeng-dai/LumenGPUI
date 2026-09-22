@@ -145,23 +145,20 @@ impl SettingsWindow {
                                         current,
                                         false,
                                         move |v, _, cx| {
+                                            let engine = v.to_string();
                                             cx.update_global::<ConfigStore, _>(|store, _| {
-                                                store.inner.translation.engine = v.to_string();
+                                                store.inner.translation.engine = engine.clone();
                                             });
-                                            let _ = app_clone.update_config(
-                                                cx.global::<ConfigStore>().inner.clone(),
-                                            );
+                                            app_clone.preview_translation_engine(&engine);
                                         },
                                     ))
                             }
                         }))
                         .item(SettingItem::render({
                             let target_lang_options = target_lang_options.clone();
-                            let app = app.clone();
                             move |_, _, cx| {
                                 let l = lang(cx);
                                 let current = config_str(|c| &c.translation.target_language)(cx);
-                                let app_clone = app.clone();
                                 h_flex()
                                     .justify_between()
                                     .items_center()
@@ -181,9 +178,6 @@ impl SettingsWindow {
                                                 store.inner.translation.target_language =
                                                     v.to_string();
                                             });
-                                            let _ = app_clone.update_config(
-                                                cx.global::<ConfigStore>().inner.clone(),
-                                            );
                                         },
                                     ))
                             }

@@ -180,6 +180,22 @@ pub enum SyncRunOutcome {
     SkippedBusy,
 }
 
+#[derive(Clone, Debug)]
+struct SyncConfigCandidate {
+    generation: u64,
+    config: AppConfig,
+    backend_name: String,
+    backend_config_json: String,
+    on_demand: bool,
+}
+
+#[derive(Default)]
+struct PendingConfigState {
+    next_generation: u64,
+    latest: Option<SyncConfigCandidate>,
+    worker_running: bool,
+}
+
 /// 同步协调器
 #[derive(Clone)]
 pub struct SyncService {
@@ -192,6 +208,8 @@ pub struct SyncService {
     /// 统一协调锁（RAII）：Full 与 FileOnly 共用同一把锁，guard 在整个协调过程中持有，
     /// 提前返回 / 任务取消 / panic 时自动释放，禁止手工复位 bool。
     coordinator_lock: Arc<Mutex<()>>,
+    /// 同步配置只在持有 coordinator_lock 时应用；连续提交仅保留最新候选。
+    pending_config: Arc<std::sync::Mutex<PendingConfigState>>,
     /// 共享同步状态（数据库/file 状态真源），由协调器与内部服务共同写入。
     sync_state: Arc<std::sync::Mutex<SyncStateInner>>,
     notify_ui: Arc<dyn Fn() + Send + Sync>,
@@ -258,6 +276,7 @@ impl SyncService {
             auto_sync_paused: Arc::new(Mutex::new(false)),
             sync_trigger: tx,
             coordinator_lock: Arc::new(Mutex::new(())),
+            pending_config: Arc::new(std::sync::Mutex::new(PendingConfigState::default())),
             sync_state: sync_state.clone(),
             notify_ui: notify_ui.clone(),
             notify_data,
@@ -269,31 +288,70 @@ impl SyncService {
         Ok((manager, rx))
     }
 
-    pub fn update_config(
+    /// 排队应用同步相关配置。当前同步轮次继续使用旧配置；worker 取得统一
+    /// 协调锁后才替换 backend/MySQL，并在同一协调链执行一轮 Full。
+    pub fn queue_config_update(
         &self,
         config: &AppConfig,
         backend_name: &str,
         backend_config_json: &str,
         on_demand: bool,
     ) {
-        info!("存储管理: 正在更新同步配置...");
-        let backend = file::create_backend(backend_name, backend_config_json);
-        self.file_sync.swap_backend(backend);
-        self.file_sync.set_on_demand(on_demand);
-        // MySQL manager keeps local identity/sequence; updating configuration only
-        // retires the old pool and never resets synchronization state.
-        self.database_sync.update_config(config);
-
-        let paused = self.auto_sync_paused.clone();
-        RUNTIME.spawn(async move {
-            let mut p = paused.lock().await;
-            if *p {
-                info!("存储管理: 检测到配置更新，正在恢复自动同步任务");
-                *p = false;
+        let should_start = {
+            let mut pending = self.pending_config.lock().unwrap();
+            pending.next_generation = pending.next_generation.saturating_add(1);
+            let generation = pending.next_generation;
+            pending.latest = Some(SyncConfigCandidate {
+                generation,
+                config: config.clone(),
+                backend_name: backend_name.to_string(),
+                backend_config_json: backend_config_json.to_string(),
+                on_demand,
+            });
+            if pending.worker_running {
+                false
             } else {
-                debug!("存储管理: 配置更新完成，自动同步状态未变更");
+                pending.worker_running = true;
+                true
             }
-        });
+        };
+
+        if should_start {
+            let manager = self.clone();
+            RUNTIME.spawn(async move { manager.run_config_update_worker().await });
+        }
+    }
+
+    async fn run_config_update_worker(self) {
+        loop {
+            let guard = self.coordinator_lock.lock().await;
+            let candidate = {
+                let mut pending = self.pending_config.lock().unwrap();
+                match pending.latest.take() {
+                    Some(candidate) => candidate,
+                    None => {
+                        pending.worker_running = false;
+                        drop(guard);
+                        return;
+                    }
+                }
+            };
+
+            info!(
+                "存储管理: 应用同步配置候选 generation={}",
+                candidate.generation
+            );
+            let backend =
+                file::create_backend(&candidate.backend_name, &candidate.backend_config_json);
+            self.file_sync.swap_backend(backend).await;
+            self.file_sync.set_on_demand(candidate.on_demand);
+            self.database_sync.update_config(&candidate.config);
+            {
+                let mut paused = self.auto_sync_paused.lock().await;
+                *paused = false;
+            }
+            self.run_sync(SyncMode::Full, guard).await;
+        }
     }
 
     pub fn request_sync(&self) {
@@ -880,8 +938,8 @@ impl SyncService {
 #[cfg(test)]
 mod tests {
     use super::{
-        SyncRunLog, SyncRunOutcome, SyncService, apply_persistent_file_conflict_overlay,
-        database_sync_result_fields, overall_outcome,
+        PendingConfigState, SyncRunLog, SyncRunOutcome, SyncService,
+        apply_persistent_file_conflict_overlay, database_sync_result_fields, overall_outcome,
     };
     use crate::database_sync::{
         DatabaseSyncRunResult, DatabaseSyncService, DownloadResult, IdentityDecision, UploadResult,
@@ -1155,6 +1213,7 @@ mod tests {
             auto_sync_paused: Arc::new(tokio::sync::Mutex::new(false)),
             sync_trigger,
             coordinator_lock: Arc::new(tokio::sync::Mutex::new(())),
+            pending_config: Arc::new(std::sync::Mutex::new(PendingConfigState::default())),
             sync_state: sync_state.clone(),
             notify_ui,
             notify_data,
@@ -1268,6 +1327,7 @@ mod tests {
             auto_sync_paused: Arc::new(tokio::sync::Mutex::new(false)),
             sync_trigger: tx,
             coordinator_lock: Arc::new(tokio::sync::Mutex::new(())),
+            pending_config: Arc::new(std::sync::Mutex::new(PendingConfigState::default())),
             sync_state: Arc::new(std::sync::Mutex::new(SyncStateInner::new())),
             notify_ui: notify.clone(),
             notify_data: notify,

@@ -120,6 +120,7 @@ impl MainApp {
                     &initial_state.translation_keys,
                 ))),
                 config: Mutex::new(config),
+                language_preview: Mutex::new(None),
             },
             sync_rx,
         )
@@ -148,11 +149,38 @@ impl MainApp {
 
     pub fn update_config(&self, new_config: AppConfig) -> Result<()> {
         debug!("MainApp: 正在更新配置...");
-        // 配置持久化委托给服务层 services::config::save_config（底层 CRUD 仍在 database）
-        if let Err(e) = crate::config::save_config(&self.local_state_manager, &new_config) {
-            debug!("MainApp: 保存配置失败: {e}");
-        }
+        crate::config::save_config(&self.local_state_manager, &new_config)?;
         let local_state = self.local_state.read().unwrap().clone();
+        self.apply_committed_config(new_config, local_state, false)
+    }
+
+    /// 设置窗口的持久化提交边界：先保存完整本地状态与 AppConfig，成功后才改变
+    /// 内存配置和排队切换同步后端。两次写入不是同一事务，第二步失败时尽力恢复旧状态。
+    pub fn commit_settings_config(
+        &self,
+        new_config: AppConfig,
+        new_local_state: models::local_state::AppUiState,
+    ) -> Result<()> {
+        let old_local_state = self.local_state.read().unwrap().clone();
+        self.local_state_manager.save_all(&new_local_state)?;
+        if let Err(error) = crate::config::save_config(&self.local_state_manager, &new_config) {
+            let _ = self.local_state_manager.save_all(&old_local_state);
+            return Err(error);
+        }
+        let secrets_changed = old_local_state.webdav_password != new_local_state.webdav_password
+            || old_local_state.google_drive_refresh_token
+                != new_local_state.google_drive_refresh_token;
+        *self.local_state.write().unwrap() = new_local_state.clone();
+        self.apply_committed_config(new_config, new_local_state, secrets_changed)
+    }
+
+    fn apply_committed_config(
+        &self,
+        new_config: AppConfig,
+        local_state: models::local_state::AppUiState,
+        secrets_changed: bool,
+    ) -> Result<()> {
+        let old_config = self.config.lock().unwrap().clone();
         let (backend_name, backend_config_json) =
             if new_config.webdav.enabled && !local_state.webdav_password.is_empty() {
                 let cfg = serde_json::to_string(&file::WebDavConfig {
@@ -179,8 +207,18 @@ impl MainApp {
                 ("noop", String::new())
             };
         let on_demand = new_config.webdav.on_demand;
-        self.sync_service
-            .update_config(&new_config, backend_name, &backend_config_json, on_demand);
+        let sync_config_changed = secrets_changed
+            || old_config.database != new_config.database
+            || old_config.webdav != new_config.webdav
+            || old_config.google_drive != new_config.google_drive;
+        if sync_config_changed {
+            self.sync_service.queue_config_update(
+                &new_config,
+                backend_name,
+                &backend_config_json,
+                on_demand,
+            );
+        }
         let keys = self.local_state.read().unwrap().translation_keys.clone();
         self.translation_service
             .lock()
@@ -191,7 +229,31 @@ impl MainApp {
         Ok(())
     }
 
+    /// 设置窗口中的可撤销局部预览；不持久化，也不触碰同步配置。
+    pub fn preview_translation_engine(&self, engine: &str) {
+        let keys = self.local_state.read().unwrap().translation_keys.clone();
+        self.translation_service
+            .lock()
+            .unwrap()
+            .switch_engine(engine, &keys);
+    }
+
+    /// 设置窗口的可撤销语言预览；不持久化，也不改变正式 AppConfig。
+    pub fn preview_language(&self, language: &str) {
+        *self.language_preview.lock().unwrap() = Some(language.to_string());
+        self.notify_ui_changed();
+    }
+
+    /// 结束语言预览，恢复从正式 AppConfig 读取语言。
+    pub fn clear_language_preview(&self) {
+        *self.language_preview.lock().unwrap() = None;
+        self.notify_ui_changed();
+    }
+
     pub fn current_language(&self) -> Language {
+        if let Some(language) = self.language_preview.lock().unwrap().as_deref() {
+            return language.parse().unwrap_or_default();
+        }
         self.config
             .lock()
             .unwrap()

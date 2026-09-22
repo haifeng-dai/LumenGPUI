@@ -266,9 +266,9 @@ impl FileSyncService {
         }
     }
 
-    pub fn swap_backend(&self, backend: Box<dyn AttachmentBackend>) {
+    pub async fn swap_backend(&self, backend: Box<dyn AttachmentBackend>) {
         info!("存储管理: [File] 正在更换后端适配器");
-        let mut b = self.backend.blocking_lock();
+        let mut b = self.backend.lock().await;
         *b = backend;
         info!("存储管理: [File] 后端适配器更换完成");
     }
@@ -3449,6 +3449,19 @@ mod tests {
         let file_manager = LocalFileManager::new(dir).unwrap();
         let notify_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         FileSyncService::new(db, file_manager, Box::new(backend), notify_ui)
+    }
+
+    #[tokio::test]
+    async fn swap_backend_is_safe_in_async_context() {
+        let dir = temp_test_dir("swap-backend");
+        let service = create_test_service(&dir, TestBackend::new());
+
+        service
+            .swap_backend(Box::new(file::noop::NoopBackend))
+            .await;
+
+        let backend = service.backend().await;
+        assert_eq!(backend.name(), "noop");
     }
 
     fn create_file_backed_test_service(

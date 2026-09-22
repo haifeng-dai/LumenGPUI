@@ -31,6 +31,8 @@ pub struct MainApp {
     pub dangerous_op_confirm: Mutex<Option<(String, std::time::Instant)>>,
     /// 应用配置
     pub config: Mutex<AppConfig>,
+    /// 设置窗口的临时语言预览。只影响 UI 读取，绝不写入正式配置或同步候选。
+    language_preview: Mutex<Option<String>>,
     /// 文献服务
     pub literature_service: Arc<LiteratureService>,
     /// 文件夹服务

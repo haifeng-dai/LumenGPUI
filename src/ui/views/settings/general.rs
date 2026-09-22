@@ -481,7 +481,7 @@ impl SettingsWindow {
                         move |_, _, cx| {
                             let l = lang(cx);
                             let current = config_str(|c| &c.ui.language)(cx);
-                            let app_clone = app.clone();
+                            let app = app.clone();
                             h_flex()
                                 .justify_between()
                                 .items_center()
@@ -497,23 +497,19 @@ impl SettingsWindow {
                                     current,
                                     true,
                                     move |v, _, cx| {
+                                        app.preview_language(&v);
                                         cx.update_global::<ConfigStore, _>(|store, _| {
                                             store.inner.ui.language = v.to_string();
                                         });
-                                        let _ = app_clone.update_config(
-                                            cx.global::<ConfigStore>().inner.clone(),
-                                        );
                                     },
                                 ))
                         }
                     }))
                     .item(SettingItem::render({
-                        let app = app.clone();
                         let theme_style_options = theme_style_options.clone();
                         move |_, _, cx| {
                             let l = lang(cx);
                             let current = config_str(|c| &c.ui.theme_style)(cx);
-                            let app_clone = app.clone();
                             h_flex()
                                 .justify_between()
                                 .items_center()
@@ -532,21 +528,16 @@ impl SettingsWindow {
                                         cx.update_global::<ConfigStore, _>(|store, _| {
                                             store.inner.ui.theme_style = v.to_string();
                                         });
-                                        let _ = app_clone.update_config(
-                                            cx.global::<ConfigStore>().inner.clone(),
-                                        );
                                     },
                                 ))
                         }
                     }))
                     .item(SettingItem::render({
-                        let app = app.clone();
                         let scale_options = scale_options.clone();
                         move |_, _, cx| {
                             let l = lang(cx);
                             let current =
                                 format!("{:.1}", cx.global::<ConfigStore>().ui.ui_scale).into();
-                            let app_clone = app.clone();
                             h_flex()
                                 .justify_between()
                                 .items_center()
@@ -566,21 +557,16 @@ impl SettingsWindow {
                                             cx.update_global::<ConfigStore, _>(|store, _| {
                                                 store.inner.ui.ui_scale = scale;
                                             });
-                                            let _ = app_clone.update_config(
-                                                cx.global::<ConfigStore>().inner.clone(),
-                                            );
                                         }
                                     },
                                 ))
                         }
                     }))
                     .item(SettingItem::render({
-                        let app = app.clone();
                         let log_options = log_options.clone();
                         move |_, _, cx| {
                             let l = lang(cx);
                             let current = config_str(|c| &c.log_level)(cx);
-                            let app_clone = app.clone();
                             h_flex()
                                 .justify_between()
                                 .items_center()
@@ -599,20 +585,15 @@ impl SettingsWindow {
                                         cx.update_global::<ConfigStore, _>(|store, _| {
                                             store.inner.log_level = v.to_string();
                                         });
-                                        let _ = app_clone.update_config(
-                                            cx.global::<ConfigStore>().inner.clone(),
-                                        );
                                     },
                                 ))
                         }
                     }))
                     .item(SettingItem::render({
-                        let app = app.clone();
                         let notif_options = notif_options.clone();
                         move |_, _, cx| {
                             let l = lang(cx);
                             let current = config_str(|c| &c.notification_level)(cx);
-                            let app_clone = app.clone();
                             h_flex()
                                 .justify_between()
                                 .items_center()
@@ -631,22 +612,17 @@ impl SettingsWindow {
                                         cx.update_global::<ConfigStore, _>(|store, _| {
                                             store.inner.notification_level = v.to_string();
                                         });
-                                        let _ = app_clone.update_config(
-                                            cx.global::<ConfigStore>().inner.clone(),
-                                        );
                                     },
                                 ))
                         }
                     }))
                     .item(SettingItem::render({
-                        let app = app.clone();
                         move |_, _, cx| {
                             let l = lang(cx);
                             let theme = cx.theme();
                             let current_mode = config_str(|c| &c.ui.theme_mode)(cx);
 
                             let mk = |_id: &'static str, val: &'static str, label: SharedString| {
-                                let app = app.clone();
                                 let is_active = current_mode == val;
                                 div()
                                     .px_3()
@@ -665,9 +641,6 @@ impl SettingsWindow {
                                             cx.update_global::<ConfigStore, _>(|store, _| {
                                                 store.inner.ui.theme_mode = val.to_string();
                                             });
-                                            let _ = app.update_config(
-                                                cx.global::<ConfigStore>().inner.clone(),
-                                            );
                                         }
                                     })
                                     .child(label)
