@@ -1,42 +1,33 @@
-use log::{debug, info};
 use rusqlite::Result;
 
 use super::Database;
 
 impl Database {
-    fn drop_all_tables(&self) -> Result<()> {
-        info!("警告: 正在删除数据库所有表!");
-        let tables = self.get_table_names();
-        self.with_conn(|conn| {
-            for table in tables {
-                debug!("正在删除表: {table}");
-                conn.execute(&format!("DROP TABLE IF EXISTS {table}"), [])?;
+    /// 清空当前库的数据及同步状态，保留表结构和本地附件文件。
+    /// 调用方负责用户确认及与同步操作互斥。
+    pub fn clear_local_data(&self) -> Result<()> {
+        self.with_transaction(|tx| {
+            for entity in models::SyncEntityType::ALL.iter().rev() {
+                tx.execute(&format!("DELETE FROM `{}`", entity.as_str()), [])?;
             }
-            Ok(())
+            for table in [
+                "sync_conflicts",
+                "attachment_file_baselines",
+                "attachment_file_conflicts",
+                "attachment_pending_downloads",
+                "file_library_bindings",
+            ] {
+                tx.execute(&format!("DELETE FROM {table}"), [])?;
+            }
+            // 保留已完成的 schema 迁移标记，清除所有运行期同步状态。
+            tx.execute(
+                "DELETE FROM sync_meta WHERE key <> 'database_sync_state_migrated_v1'",
+                [],
+            )?;
+            Self::insert_default_data(tx)
         })
     }
-    pub fn rebuild_schema(&self) -> Result<()> {
-        info!("正在重建数据库结构...");
-        self.drop_all_tables()?;
 
-        self.init_tables()?;
-
-        Ok(())
-    }
-
-    pub fn get_sync_meta(&self, key: &str) -> Result<Option<String>> {
-        self.with_conn(|conn| {
-            let mut stmt = conn.prepare("SELECT value FROM sync_meta WHERE key = ?1")?;
-
-            let mut rows = stmt.query([key])?;
-
-            if let Some(row) = rows.next()? {
-                Ok(Some(row.get(0)?))
-            } else {
-                Ok(None)
-            }
-        })
-    }
     pub fn set_sync_meta(&self, key: &str, value: &str) -> Result<()> {
         self.with_conn(|conn| {
             conn.execute(
@@ -44,12 +35,6 @@ impl Database {
                 [key, value],
             )?;
 
-            Ok(())
-        })
-    }
-    pub fn clear_attachment_etags(&self) -> Result<()> {
-        self.with_conn(|conn| {
-            conn.execute("UPDATE attachments SET etag = NULL", [])?;
             Ok(())
         })
     }

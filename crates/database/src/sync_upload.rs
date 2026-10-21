@@ -1,9 +1,8 @@
 //! Typed local dirty-record collection and upload confirmation primitives.
 
 use crate::mysql::{RelationAuthor, RelationFolder, RelationTag, SyncEntityPayload};
-use crate::{Database, SyncEntityKey, SyncEntityType, canonical_key};
+use crate::{Database, SyncEntityKey, SyncEntityType};
 use anyhow::Result;
-use models::LiteratureNote;
 use rusqlite::{OptionalExtension, params};
 
 #[derive(Clone, Debug)]
@@ -17,7 +16,8 @@ pub struct LocalDirtyRecord {
 
 impl Database {
     /// Collect all dirty records in dependency order. This is a closed, typed
-    /// list; callers cannot provide table names or SQL.
+    /// list; callers cannot provide table names or SQL. Conflicted rows are
+    /// included; services selects which records may be uploaded.
     pub fn collect_dirty_records(&self) -> Result<Vec<LocalDirtyRecord>> {
         let mut out = Vec::new();
         macro_rules! add {
@@ -25,9 +25,7 @@ impl Database {
                 for value in $rows? {
                     let payload = SyncEntityPayload::$payload(value);
                     let key = payload_key(&payload);
-                    if self.has_sync_conflict($entity.as_str(), &canonical_key(&key))? {
-                        continue;
-                    }
+
                     let expected_remote_version =
                         i32::try_from(self.get_synced_version($entity, &key)?.unwrap_or(0))?;
                     let local_generation = value_generation(&payload)?;
@@ -63,9 +61,7 @@ impl Database {
         for value in self.get_dirty_annotations()? {
             let payload = SyncEntityPayload::Annotation(value.into());
             let key = payload_key(&payload);
-            if self.has_sync_conflict(SyncEntityType::Annotation.as_str(), &canonical_key(&key))? {
-                continue;
-            }
+
             let expected_remote_version = self
                 .get_synced_version(SyncEntityType::Annotation, &key)?
                 .unwrap_or(0);
@@ -80,7 +76,7 @@ impl Database {
         }
         add!(
             SyncEntityType::LiteratureNote,
-            dirty_notes(self),
+            self.get_dirty_notes(),
             LiteratureNote
         );
         add!(
@@ -108,12 +104,7 @@ impl Database {
                 left: literature_id,
                 right: author_id,
             };
-            if self.has_sync_conflict(
-                SyncEntityType::LiteratureAuthor.as_str(),
-                &canonical_key(&key),
-            )? {
-                continue;
-            }
+
             let expected_remote_version = self
                 .get_synced_version(SyncEntityType::LiteratureAuthor, &key)?
                 .unwrap_or(0);
@@ -138,12 +129,7 @@ impl Database {
                 left: literature_id,
                 right: folder_id,
             };
-            if self.has_sync_conflict(
-                SyncEntityType::LiteratureFolder.as_str(),
-                &canonical_key(&key),
-            )? {
-                continue;
-            }
+
             let expected_remote_version = self
                 .get_synced_version(SyncEntityType::LiteratureFolder, &key)?
                 .unwrap_or(0);
@@ -168,11 +154,6 @@ impl Database {
                 left: literature_id,
                 right: tag_id,
             };
-            if self
-                .has_sync_conflict(SyncEntityType::LiteratureTag.as_str(), &canonical_key(&key))?
-            {
-                continue;
-            }
             let expected_remote_version = self
                 .get_synced_version(SyncEntityType::LiteratureTag, &key)?
                 .unwrap_or(0);
@@ -367,10 +348,6 @@ fn payload_key(payload: &SyncEntityPayload) -> SyncEntityKey {
     }
 }
 
-fn dirty_notes(db: &Database) -> rusqlite::Result<Vec<LiteratureNote>> {
-    db.get_dirty_notes()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,60 +386,6 @@ mod tests {
             db.get_synced_version(SyncEntityType::LiteratureAuthor, &relation.key)
                 .unwrap(),
             Some(2)
-        );
-    }
-
-    #[test]
-    fn persisted_conflicts_exclude_single_and_composite_dirty_records_until_resolved() {
-        let db = Database::new(":memory:").unwrap();
-        let tag = db.create_tag("local", None).unwrap();
-        db.with_conn(|conn| {
-            conn.execute("INSERT INTO literature_authors (literature_id, author_id, sort_order, is_dirty, is_deleted, version, updated_at, synced_version) VALUES ('lit', 'auth', 0, 1, 0, 1, 0, 0)", [])?;
-            Ok(())
-        }).unwrap();
-        db.save_sync_conflict(&crate::SyncConflict {
-            entity_type: "tags".into(),
-            entity_id: tag.id.clone(),
-            local_record: "{}".into(),
-            remote_record: "{}".into(),
-            remote_version: 2,
-            detected_at: 1,
-        })
-        .unwrap();
-        db.save_sync_conflict(&crate::SyncConflict {
-            entity_type: "literature_authors".into(),
-            entity_id: crate::canonical_key(&SyncEntityKey::Relation {
-                left: "lit".into(),
-                right: "auth".into(),
-            }),
-            local_record: "{}".into(),
-            remote_record: "{}".into(),
-            remote_version: 2,
-            detected_at: 1,
-        })
-        .unwrap();
-        let records = db.collect_dirty_records().unwrap();
-        assert!(!records.iter().any(|r| r.entity == SyncEntityType::Tag));
-        assert!(
-            !records
-                .iter()
-                .any(|r| r.entity == SyncEntityType::LiteratureAuthor)
-        );
-        db.delete_sync_conflict("tags", &tag.id).unwrap();
-        db.delete_sync_conflict(
-            "literature_authors",
-            &crate::canonical_key(&SyncEntityKey::Relation {
-                left: "lit".into(),
-                right: "auth".into(),
-            }),
-        )
-        .unwrap();
-        let records = db.collect_dirty_records().unwrap();
-        assert!(records.iter().any(|r| r.entity == SyncEntityType::Tag));
-        assert!(
-            records
-                .iter()
-                .any(|r| r.entity == SyncEntityType::LiteratureAuthor)
         );
     }
 

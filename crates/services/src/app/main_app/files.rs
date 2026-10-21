@@ -394,7 +394,6 @@ mod tests {
         let kinds = [
             PrepareAttachmentErrorKind::UnrecoverableMissing,
             PrepareAttachmentErrorKind::Conflict,
-            PrepareAttachmentErrorKind::IdentityMismatch,
             PrepareAttachmentErrorKind::BackendUnavailable,
             PrepareAttachmentErrorKind::LocalWrite,
             PrepareAttachmentErrorKind::InvalidState,

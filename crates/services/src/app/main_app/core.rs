@@ -1,5 +1,5 @@
 use crate::analysis::CCFService;
-use crate::database_sync::{IdentityDecision, IdentityPlan};
+use crate::database_sync::{DatabaseSetupDirection, DatabaseSyncTarget};
 use crate::feed::FeedService;
 use crate::feed::FetcherService;
 use crate::library::{AttachmentService, FolderService, LiteratureService, TagService};
@@ -8,10 +8,10 @@ use crate::sync::SyncRunOutcome;
 use crate::sync::SyncService;
 use crate::sync::SyncStateInner;
 use anyhow::{Result, anyhow};
-use database::DatabaseSyncSummary;
 use i18n::Language;
 use log::{debug, info};
 use models::config::AppConfig;
+use models::sync::DatabaseSyncSummary;
 use parser::export::ExportManager;
 use std::sync::{Arc, Mutex};
 use translate::TranslationService;
@@ -381,36 +381,27 @@ impl MainApp {
             .map_err(|e| e.to_string())
     }
 
+    /// 设置界面的授权操作只返回令牌；是否保存由设置提交流程决定。
+    pub async fn authorize_google_drive(client_id: &str, client_secret: &str) -> Result<String> {
+        file::google_drive::complete_oauth_flow(client_id, client_secret).await
+    }
+
     /// Database-sync facade for UI callers. The UI never reaches database or
     /// MySQL primitives directly.
-    pub async fn database_sync_preflight(&self) -> Result<IdentityDecision> {
+    pub fn database_sync_target(&self) -> Result<DatabaseSyncTarget> {
+        self.sync_service.database_sync_target()
+    }
+
+    pub async fn confirm_database_setup(
+        &self,
+        target: DatabaseSyncTarget,
+        direction: DatabaseSetupDirection,
+    ) -> Result<()> {
         let sync_service = self.sync_service.clone();
         crate::runtime::RUNTIME
-            .spawn(async move { sync_service.database_sync_preflight().await })
+            .spawn(async move { sync_service.confirm_database_setup(target, direction).await })
             .await
-            .map_err(|e| anyhow!("数据库同步预检任务失败: {e}"))?
-    }
-
-    pub async fn confirm_remote_initialization(&self) -> Result<IdentityPlan> {
-        let sync_service = self.sync_service.clone();
-        let plan = crate::runtime::RUNTIME
-            .spawn(async move { sync_service.confirm_remote_initialization().await })
-            .await
-            .map_err(|e| anyhow!("远程数据库初始化任务失败: {e}"))??;
-        self.notify_data_changed();
-        self.notify_ui_changed();
-        Ok(plan)
-    }
-
-    pub async fn confirm_remote_adoption(&self) -> Result<IdentityPlan> {
-        let sync_service = self.sync_service.clone();
-        let plan = crate::runtime::RUNTIME
-            .spawn(async move { sync_service.confirm_remote_adoption().await })
-            .await
-            .map_err(|e| anyhow!("远程数据库接管任务失败: {e}"))??;
-        self.notify_data_changed();
-        self.notify_ui_changed();
-        Ok(plan)
+            .map_err(|error| anyhow!("数据库同步设置失败: {error}"))?
     }
 
     pub async fn clear_remote_database(&self) -> Result<()> {
@@ -434,16 +425,14 @@ impl MainApp {
         Ok(())
     }
 
-    pub fn list_database_sync_conflicts(
-        &self,
-    ) -> Result<Vec<crate::database_sync::UiDatabaseSyncConflict>> {
+    pub fn list_database_sync_conflicts(&self) -> Result<Vec<models::sync::SyncConflict>> {
         self.sync_service.list_database_sync_conflicts()
     }
 
     /// UI-002: 文件冲突列表
     pub fn list_attachment_file_conflicts(
         &self,
-    ) -> Result<Vec<database::sqlite::AttachmentFileConflict>> {
+    ) -> Result<Vec<models::file_sync::AttachmentFileConflict>> {
         self.sync_service.list_all_file_conflicts()
     }
 

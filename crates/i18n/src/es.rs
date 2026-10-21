@@ -251,15 +251,15 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncPendingDownload => "Descarga pendiente",
         I18nKey::SyncUnknownDivergence => "Divergencias",
         I18nKey::SyncUnrecoverable => "Irrecuperables",
-        I18nKey::DatabaseSyncInProgress => {
-            "La sincronización de la base de datos se está actualizando; la sincronización de archivos sigue disponible"
+        I18nKey::DatabaseSyncInProgress => "Synchronizing database…",
+        I18nKey::DatabaseSyncNeedsSetup => "Elegir dirección de sincronización",
+        I18nKey::DatabaseSyncSetupDescription => {
+            "La copia elegida sustituye todos los datos Lumen del destino, incluidas sus entradas únicas. Se conservan los archivos adjuntos; los archivos que falten siguen la configuración de descarga. Detén la sincronización de los otros dispositivos antes de sustituir la nube y reconéctalos con la copia de la nube. Cancelar conserva los datos."
         }
-        I18nKey::DatabaseSyncNeedsInitialization => "La sincronización necesita inicialización",
-        I18nKey::DatabaseSyncNeedsAdoption => "La sincronización necesita adoptar el remoto",
-        I18nKey::DatabaseSyncRemoteAdoptionBlocked => {
-            "La biblioteca local contiene datos y no puede adoptar esta biblioteca remota"
-        }
-        I18nKey::DatabaseSyncIdentityMismatch => "La identidad de la biblioteca no coincide",
+        I18nKey::DatabaseSyncChooseDirection => "Dirección de sincronización…",
+        I18nKey::DatabaseSyncUseLocal => "Sustituir nube con local",
+        I18nKey::DatabaseSyncUseRemote => "Sustituir local con nube",
+        I18nKey::DatabaseSyncSetupComplete => "Base sustituida; sincronización reanudada",
         I18nKey::DatabaseSyncConflict => "Hay conflictos de sincronización",
         I18nKey::DatabaseSyncPartialFailure => "La sincronización falló parcialmente",
         I18nKey::DatabaseSyncPendingCount => "Nuevos cambios pendientes",
@@ -450,11 +450,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::CheckLocalFiles => "Check Local Files",
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
-        I18nKey::PurgeSyncedDeletions => "Purgar datos eliminados",
-        I18nKey::PurgeDeletedData => "Purgar datos eliminados (local + remoto)",
-        I18nKey::PurgeDeletedDataUnsupported => {
-            "La purga segura de datos eliminados no es compatible actualmente: faltan la marca de agua del dispositivo y el protocolo de retención; continuar rompería la sincronización incremental de dispositivos sin conexión"
-        }
 
         // File Library Sync Dialog
         I18nKey::FileLibraryInitRequiredTitle => "Inicializar almacenamiento remoto de archivos",
@@ -467,11 +462,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::FileLibraryUnidentified => {
             "El almacenamiento remoto contiene archivos desconocidos sin documento de identidad; no se puede sincronizar de forma segura"
         }
-        I18nKey::FileLibraryIdentityMismatch => {
-            "La identidad del almacenamiento remoto no coincide con la base de datos local; sincronización rechazada"
-        }
-
-        // Attachment Instant Restore & Conflict Notifications
         I18nKey::AttachmentRestoring => {
             "Restaurando archivo adjunto desde el almacenamiento remoto..."
         }

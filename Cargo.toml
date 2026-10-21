@@ -48,7 +48,6 @@ parser = { workspace = true }
 i18n = { workspace = true, features = ["gpui"] }
 translate = { workspace = true }
 ai = { workspace = true }
-file = { workspace = true }
 components = { workspace = true }
 latex = { workspace = true }
 anyhow = { workspace = true }

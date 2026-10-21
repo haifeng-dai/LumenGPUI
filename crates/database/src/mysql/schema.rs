@@ -1,11 +1,10 @@
 use super::MySqlManager;
 use anyhow::{Result, anyhow};
-use log::{error, info};
+use log::info;
 use mysql_async::prelude::*;
 
 pub async fn ensure_remote_tables(conn: &mut mysql_async::Conn) -> Result<()> {
     let create_tables = [
-        "CREATE TABLE IF NOT EXISTS library_info (singleton TINYINT NOT NULL DEFAULT 1, library_id VARCHAR(64) NOT NULL, schema_version INT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, PRIMARY KEY (singleton), UNIQUE KEY uq_library_info_id (library_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
         "CREATE TABLE IF NOT EXISTS sync_changes (sequence BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, entity_type VARCHAR(64) NOT NULL, entity_id VARCHAR(255) NOT NULL, version INT NOT NULL, PRIMARY KEY (sequence), INDEX idx_sync_changes_entity (entity_type, entity_id), INDEX idx_sync_changes_sequence (sequence)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
         "CREATE TABLE IF NOT EXISTS literatures (id VARCHAR(64) PRIMARY KEY, title TEXT NOT NULL, year INT, month INT, day INT, type TEXT NOT NULL, publication_id VARCHAR(64), volume TEXT, issue TEXT, pages TEXT, abstract_text MEDIUMTEXT, doi TEXT, arxiv_id TEXT, url TEXT, rating INT DEFAULT 0, reading_status TEXT, is_deleted BOOLEAN DEFAULT 0, version INT DEFAULT 1, created_at BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL DEFAULT 0) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
         "CREATE TABLE IF NOT EXISTS publications (id VARCHAR(64) PRIMARY KEY, name TEXT NOT NULL, publication_type TEXT NOT NULL, abbreviation TEXT, publisher TEXT, ccf_rank TEXT, jcr_rank TEXT, cas_rank TEXT, is_deleted BOOLEAN DEFAULT 0, version INT DEFAULT 1, created_at BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL DEFAULT 0) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
@@ -65,60 +64,18 @@ pub async fn ensure_remote_tables(conn: &mut mysql_async::Conn) -> Result<()> {
     Ok(())
 }
 
-/// 迁移历史远程库中仍为文本的 `created_at`/`updated_at` 列 -> BIGINT（Unix 秒）。
-///
-/// 关键设计（与本地迁移一致）：**逐列检查 information_schema 的真实列类型**，
+/// 用户确认后的开发维护清空，仅替换 Lumen 的业务表和变更清单。
 pub async fn clear_all_data(manager: &MySqlManager) -> Result<()> {
     let (use_remote, host, db_name) = {
         let c = manager.config.read().unwrap();
         (c.use_remote, c.host.clone(), c.database.clone())
     };
     if !use_remote {
-        info!("MySQL: 远程同步未启用，跳过清空操作");
-        return Ok(());
+        return Err(anyhow!("远程数据库未启用，未执行清空"));
     }
-    info!("MySQL: 开始彻底清空远程数据库: {host} (库名: {db_name})");
-    let pool = manager.get_pool().await?;
-    let mut conn = pool.get_conn().await?;
+    info!("MySQL: 清空远程 Lumen 数据: {host} (库名: {db_name})");
+    manager.ensure_remote_tables().await?;
+    manager.replace_sync_snapshot(&[]).await?;
 
-    let tables: Vec<String> = conn
-        .exec(
-            "SELECT table_name FROM information_schema.tables WHERE table_schema = :db",
-            params! { "db" => &db_name },
-        )
-        .await?;
-    info!(
-        "MySQL: [清理阶段] 发现当前数据库中共有 {} 个表",
-        tables.len()
-    );
-
-    info!("MySQL: [清理阶段] 正在禁用外键约束检查...");
-    conn.query_drop("SET FOREIGN_KEY_CHECKS = 0").await?;
-
-    for table in &tables {
-        info!("MySQL: [清理阶段] 正在处理表 '{table}'...");
-        let drop_sql = format!("DROP TABLE IF EXISTS `{table}`");
-        if let Err(e) = conn.query_drop(&drop_sql).await {
-            error!("MySQL: [错误] 删除表 '{table}' 失败: {e}");
-        } else {
-            info!("MySQL: [成功] 表 '{table}' 已删除");
-        }
-    }
-
-    info!("MySQL: [清理阶段] 正在重新启用外键约束检查...");
-    conn.query_drop("SET FOREIGN_KEY_CHECKS = 1").await?;
-
-    info!("MySQL: [清理阶段] 正在重新验证/初始化核心表结构...");
-    ensure_remote_tables(&mut conn).await?;
-
-    info!("MySQL: 远程数据库彻底清空并重置完成");
     Ok(())
-}
-
-/// DB-003 immediate block: physical tombstone purge is unsafe without a
-/// device-watermark / retention protocol. Never issue DELETE on this path.
-pub async fn purge_deleted_data(_manager: &MySqlManager) -> Result<usize> {
-    Err(anyhow!(
-        "remote tombstone purge is currently unsupported: missing device watermark and retention protocol"
-    ))
 }

@@ -1,23 +1,21 @@
 //! 数据库层
 //!
-//! 本地 SQLite CRUD + MySQL 远程同步。
+//! 本地 SQLite CRUD + MySQL 原子读写。同步编排与冲突策略位于 services。
 
 pub mod mysql;
 pub mod sqlite;
 pub mod state;
 pub mod sync_download;
-pub mod sync_merge;
 pub mod sync_upload;
 
 pub use mysql::MySqlManager;
 pub use mysql::{
-    RelationAuthor, RelationFolder, RelationTag, RemoteAnnotationPayload, RemoteLibraryInfo,
-    SyncEntityPayload, VersionedWriteResult,
+    RelationAuthor, RelationFolder, RelationTag, RemoteAnnotationPayload, SyncEntityPayload,
+    VersionedWriteResult,
 };
 pub use sqlite::{
     Database, DatabaseSyncSummary, LocalSyncState, SyncConflict, SyncEntityKey, SyncEntityType,
-    canonical_key, decode_relation_key, object_key_from_attachment_id,
+    canonical_key, decode_relation_key,
 };
 pub use sync_download::{DownloadApplyOutcome, RemoteReadBatch, RemoteRecord};
-pub use sync_merge::MergeOutcome;
 pub use sync_upload::{LocalDirtyRecord, UploadConfirmation};

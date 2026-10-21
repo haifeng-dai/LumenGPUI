@@ -1,19 +1,15 @@
-mod rows;
 mod schema;
 mod sync;
 
-pub use rows::{
-    AttachmentRow, AuthorRow, FeedItemRow, FeedRow, FolderRow, LiteratureRow, PublicationRow,
-    TagRow,
-};
 pub use sync::{
     RelationAuthor, RelationFolder, RelationTag, RemoteAnnotationPayload, RemoteChange,
-    RemoteLibraryInfo, SyncEntityPayload, SyncEntityType, VersionedWriteResult,
+    SyncEntityPayload, VersionedWriteResult,
 };
 
 use anyhow::{Result, anyhow};
 use log::{debug, info};
 use models::DatabaseConfig;
+pub use models::SyncEntityType;
 use mysql_async::{Pool, prelude::*};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -47,20 +43,6 @@ impl MySqlManager {
         drop(p);
         if let Some(old) = old {
             info!("MySQL: 配置已更新，连接池待断开");
-            self.retired_pools.lock().unwrap().push(old);
-            true
-        } else {
-            false
-        }
-    }
-
-    /// 丢弃当前连接池，让下次操作建立新连接。
-    ///
-    /// 旧池留在数据库层，稍后由 [`Self::disconnect_retired_pools`] 异步关闭。
-    pub fn reset_pool(&self) -> bool {
-        let old = self.pool.lock().unwrap().take();
-        if let Some(old) = old {
-            info!("MySQL: 已丢弃当前连接池，等待异步关闭");
             self.retired_pools.lock().unwrap().push(old);
             true
         } else {
@@ -124,16 +106,66 @@ impl MySqlManager {
         Ok(pool)
     }
 
+    fn server_pool(&self) -> Pool {
+        let config = self.get_config();
+        Pool::new(
+            mysql_async::OptsBuilder::default()
+                .ip_or_hostname(config.host)
+                .tcp_port(config.port)
+                .user(Some(config.username))
+                .pass(Some(config.password))
+                .ssl_opts(if config.use_ssl {
+                    Some(mysql_async::SslOpts::default())
+                } else {
+                    None
+                }),
+        )
+    }
+
+    /// Read-only test also works when the selected database does not exist yet.
     pub async fn test_connection(&self) -> Result<()> {
-        let config = self.config.read().unwrap().clone();
-        if config.host.is_empty() {
-            return Err(anyhow!("主机名为空"));
+        let config = self.get_config();
+        if config.host.is_empty() || config.database.is_empty() {
+            return Err(anyhow!("主机名和数据库名不能为空"));
         }
-        info!("MySQL: 正在测试连接到 {}:{}", config.host, config.port);
-        let pool = self.get_pool().await?;
-        let mut conn = pool.get_conn().await?;
-        let _: Option<i32> = conn.query_first("SELECT 1").await?;
-        Ok(())
+        let pool = self.server_pool();
+        let result = async {
+            let mut conn = pool.get_conn().await?;
+            let _: Option<i32> = conn.query_first("SELECT 1").await?;
+            anyhow::Ok(())
+        }
+        .await;
+        let _ = pool.disconnect().await;
+        result
+    }
+
+    /// Only called after explicit initialization/overwrite confirmation.
+    pub async fn ensure_database(&self) -> Result<()> {
+        let name = self.get_config().database;
+        if name.is_empty() || name.contains('\0') {
+            return Err(anyhow!("数据库名无效"));
+        }
+        let pool = self.server_pool();
+        let result = async {
+            let mut conn = pool.get_conn().await?;
+            let existing: Option<String> = conn
+                .exec_first(
+                    "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?",
+                    (&name,),
+                )
+                .await?;
+            if existing.is_none() {
+                conn.query_drop(format!(
+                    "CREATE DATABASE IF NOT EXISTS `{}` CHARACTER SET utf8mb4",
+                    name.replace('`', "``")
+                ))
+                .await?;
+            }
+            anyhow::Ok(())
+        }
+        .await;
+        let _ = pool.disconnect().await;
+        result
     }
 
     pub async fn ensure_remote_tables(&self) -> Result<()> {
@@ -144,10 +176,6 @@ impl MySqlManager {
 
     pub async fn clear_all_data(&self) -> Result<()> {
         schema::clear_all_data(self).await
-    }
-
-    pub async fn purge_deleted_data(&self) -> Result<usize> {
-        schema::purge_deleted_data(self).await
     }
 }
 
@@ -168,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn config_update_and_reset_retire_pools_inside_database() {
+    fn config_update_retires_pool_inside_database() {
         let manager = MySqlManager::new(config("first.example"));
         let first_pool = Pool::new(mysql_async::OptsBuilder::default());
         *manager.pool.lock().unwrap() = Some(first_pool);
@@ -177,11 +205,5 @@ mod tests {
         assert_eq!(manager.get_config().host, "second.example");
         assert!(manager.pool.lock().unwrap().is_none());
         assert_eq!(manager.retired_pools.lock().unwrap().len(), 1);
-
-        let second_pool = Pool::new(mysql_async::OptsBuilder::default());
-        *manager.pool.lock().unwrap() = Some(second_pool);
-        assert!(manager.reset_pool());
-        assert!(manager.pool.lock().unwrap().is_none());
-        assert_eq!(manager.retired_pools.lock().unwrap().len(), 2);
     }
 }

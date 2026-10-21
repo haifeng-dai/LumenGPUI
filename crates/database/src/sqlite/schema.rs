@@ -3,23 +3,6 @@ use rusqlite::{OptionalExtension, Result, params};
 
 use super::Database;
 
-const SYNC_RECORD_TABLES: &[&str] = &[
-    "literatures",
-    "publications",
-    "authors",
-    "literature_authors",
-    "folders",
-    "literature_folders",
-    "tags",
-    "literature_tags",
-    "attachments",
-    "feeds",
-    "feed_items",
-    "literature_citations",
-    "annotations",
-    "literature_notes",
-];
-
 impl Database {
     pub(super) fn init_tables(&self) -> Result<()> {
         debug!("正在初始化数据库表结构...");
@@ -323,7 +306,8 @@ impl Database {
             // 这里同时处理新库和历史库：SQLite 无法为 ALTER TABLE 使用
             // `IF NOT EXISTS`，因此先查询实际列再补齐。
             let mut added_sync_columns = false;
-            for table in SYNC_RECORD_TABLES {
+            for entity in models::SyncEntityType::ALL {
+                let table = entity.as_str();
                 let has_synced_version: bool = conn
                     .query_row(
                         &format!(
@@ -359,7 +343,7 @@ impl Database {
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS file_library_bindings (
                     file_library_id TEXT PRIMARY KEY,
-                    database_library_id TEXT NOT NULL,
+                    database_library_id TEXT NOT NULL DEFAULT '',
                     backend_kind TEXT NOT NULL,
                     backend_fingerprint TEXT NOT NULL,
                     protocol_version INTEGER NOT NULL,
@@ -431,7 +415,8 @@ impl Database {
                 .optional()?;
             if already_migrated.is_none() {
                 if added_sync_columns {
-                    for table in SYNC_RECORD_TABLES {
+                    for entity in models::SyncEntityType::ALL {
+                        let table = entity.as_str();
                         tx.execute(
                             &format!("UPDATE {table} SET is_dirty = 1, synced_version = 0"),
                             [],
@@ -447,66 +432,45 @@ impl Database {
         })
     }
 
-    /// 把历史库中 `created_at`/`updated_at` 文本列转换为 INTEGER（Unix 秒）。
-    ///
-    /// 关键修正（上一版踩的坑）：
     pub(super) fn init_default_data(&self) -> Result<()> {
         debug!("初始化默认数据（内置文件夹和订阅源）");
-        self.with_conn(|conn| {
-            let now = chrono::Local::now().timestamp();
+        self.with_conn(Self::insert_default_data)
+    }
 
-            // 内置文件夹（INSERT OR IGNORE 确保仅首次创建）
-            conn.execute(
+    pub(crate) fn insert_default_data(conn: &rusqlite::Connection) -> Result<()> {
+        let now = chrono::Local::now().timestamp();
+
+        // 内置文件夹（INSERT OR IGNORE 确保仅首次创建）
+        conn.execute(
                 "INSERT OR IGNORE INTO folders (id, name, folder_type, parent_id, is_dirty, is_deleted, version, created_at, updated_at)
                  VALUES (?1, ?2, ?3, NULL, 1, 0, 1, ?4, ?4)",
                 params!["all", "All Literature", "all", now],
             )?;
-            conn.execute(
+        conn.execute(
                 "INSERT OR IGNORE INTO folders (id, name, folder_type, parent_id, is_dirty, is_deleted, version, created_at, updated_at)
                  VALUES (?1, ?2, ?3, NULL, 1, 0, 1, ?4, ?4)",
                 params!["uncategorized", "Uncategorized", "uncategorized", now],
             )?;
-            conn.execute(
+        conn.execute(
                 "INSERT OR IGNORE INTO folders (id, name, folder_type, parent_id, is_dirty, is_deleted, version, created_at, updated_at)
                  VALUES (?1, ?2, ?3, NULL, 1, 0, 1, ?4, ?4)",
                 params!["trash", "Trash", "trash", now],
             )?;
 
-            // 内置订阅源
-            conn.execute(
+        // 内置订阅源
+        conn.execute(
                 "INSERT OR IGNORE INTO feeds (id, name, feed_type, url, update_interval, is_dirty, is_deleted, version, created_at, updated_at)
                  VALUES (?1, ?2, ?3, NULL, 24, 1, 0, 1, ?4, ?4)",
                 params!["all_subs", "All Subscriptions", "rss", now],
             )?;
-            conn.execute(
+        conn.execute(
                 "INSERT OR IGNORE INTO feeds (id, name, feed_type, url, update_interval, is_dirty, is_deleted, version, created_at, updated_at)
                  VALUES (?1, ?2, ?3, NULL, 24, 1, 0, 1, ?4, ?4)",
                 params!["unread", "Unread", "rss", now],
             )?;
 
-            debug!("默认数据初始化完成");
-            Ok(())
-        })
-    }
-    pub(super) fn get_table_names(&self) -> Vec<&'static str> {
-        vec![
-            "literatures",
-            "publications",
-            "authors",
-            "literature_authors",
-            "folders",
-            "literature_folders",
-            "tags",
-            "literature_tags",
-            "attachments",
-            "feeds",
-            "feed_items",
-            "sync_meta",
-            "literature_citations",
-            "annotations",
-            "literature_notes",
-            "sync_conflicts",
-        ]
+        debug!("默认数据初始化完成");
+        Ok(())
     }
 }
 

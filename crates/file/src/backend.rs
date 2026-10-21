@@ -6,21 +6,19 @@ use std::pin::Pin;
 
 /// 远端文件资料库标识
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct FileLibraryIdentity {
     pub protocol_version: u32,
     pub file_library_id: String,
-    pub database_library_id: String,
     pub created_at: i64,
 }
 
 /// 严格解析并校验 FileLibraryIdentity JSON 字符串。
 ///
 /// 要求：
-/// - JSON 必须为对象，正好包含 protocol_version, file_library_id, database_library_id, created_at 四个字段；
-/// - 不允许任何未知字段；
+/// - JSON 包含 protocol_version、file_library_id、created_at；
+/// - 历史 database_library_id 等额外字段忽略，不再绑定数据库；
 /// - protocol_version 必须为 1；
-/// - file_library_id 与 database_library_id 必须为规范小写连字符 UUID；
+/// - file_library_id 必须为规范小写连字符 UUID；
 /// - created_at 必须为 JSON 整数。
 pub fn parse_file_library_identity_json(json_str: &str) -> anyhow::Result<FileLibraryIdentity> {
     let identity: FileLibraryIdentity = serde_json::from_str(json_str)
@@ -34,7 +32,6 @@ pub fn parse_file_library_identity_json(json_str: &str) -> anyhow::Result<FileLi
     }
 
     validate_canonical_uuid(&identity.file_library_id, "file_library_id")?;
-    validate_canonical_uuid(&identity.database_library_id, "database_library_id")?;
 
     Ok(identity)
 }
@@ -208,10 +205,6 @@ mod tests {
             identity.file_library_id,
             "550e8400-e29b-41d4-a716-446655440000"
         );
-        assert_eq!(
-            identity.database_library_id,
-            "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
-        );
         assert_eq!(identity.created_at, 1700000000);
     }
 
@@ -227,7 +220,7 @@ mod tests {
     }
 
     #[test]
-    fn file_library_identity_rejects_unknown_fields() {
+    fn file_library_identity_accepts_legacy_database_binding() {
         let json = r#"{
             "protocol_version": 1,
             "file_library_id": "550e8400-e29b-41d4-a716-446655440000",
@@ -235,7 +228,7 @@ mod tests {
             "created_at": 1700000000,
             "extra_field": "disallowed"
         }"#;
-        assert!(parse_file_library_identity_json(json).is_err());
+        assert!(parse_file_library_identity_json(json).is_ok());
     }
 
     #[test]
@@ -305,7 +298,6 @@ mod tests {
         let identity = FileLibraryIdentity {
             protocol_version: 1,
             file_library_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
-            database_library_id: "6ba7b810-9dad-11d1-80b4-00c04fd430c8".to_string(),
             created_at: 1700000000,
         };
         let json = serde_json::to_string(&identity).unwrap();

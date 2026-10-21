@@ -247,17 +247,15 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncPendingDownload => "Ausstehender Download",
         I18nKey::SyncUnknownDivergence => "Abweichungen",
         I18nKey::SyncUnrecoverable => "Nicht behebbar",
-        I18nKey::DatabaseSyncInProgress => {
-            "Datenbanksynchronisierung wird aktualisiert; Dateisynchronisierung bleibt verfügbar"
+        I18nKey::DatabaseSyncInProgress => "Synchronizing database…",
+        I18nKey::DatabaseSyncNeedsSetup => "Synchronisierungsrichtung wählen",
+        I18nKey::DatabaseSyncSetupDescription => {
+            "Die gewählte Kopie ersetzt alle Lumen-Daten am Ziel, einschließlich dort einzigartiger Einträge. Anhänge bleiben erhalten; fehlende Dateien folgen den Download-Einstellungen. Vor dem Ersetzen der Cloud die Synchronisierung anderer Geräte stoppen und sie anschließend mit der Cloud-Kopie verbinden. Abbrechen behält die Daten bei."
         }
-        I18nKey::DatabaseSyncNeedsInitialization => {
-            "Datenbanksynchronisierung muss initialisiert werden"
-        }
-        I18nKey::DatabaseSyncNeedsAdoption => "Datenbanksynchronisierung muss übernommen werden",
-        I18nKey::DatabaseSyncRemoteAdoptionBlocked => {
-            "Die lokale Bibliothek enthält Daten und kann diese entfernte Bibliothek nicht übernehmen"
-        }
-        I18nKey::DatabaseSyncIdentityMismatch => "Datenbankidentität stimmt nicht überein",
+        I18nKey::DatabaseSyncChooseDirection => "Synchronisierungsrichtung…",
+        I18nKey::DatabaseSyncUseLocal => "Cloud durch lokal ersetzen",
+        I18nKey::DatabaseSyncUseRemote => "Lokal durch Cloud ersetzen",
+        I18nKey::DatabaseSyncSetupComplete => "Datenbank ersetzt; Synchronisierung fortgesetzt",
         I18nKey::DatabaseSyncConflict => "Konflikte bei der Datenbanksynchronisierung",
         I18nKey::DatabaseSyncPartialFailure => "Datenbanksynchronisierung teilweise fehlgeschlagen",
         I18nKey::DatabaseSyncPendingCount => "Ausstehende neue Änderungen",
@@ -448,11 +446,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::CheckLocalFiles => "Check Local Files",
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
-        I18nKey::PurgeSyncedDeletions => "Gelöschte Daten bereinigen",
-        I18nKey::PurgeDeletedData => "Gelöschte Daten vollständig bereinigen (lokal + remote)",
-        I18nKey::PurgeDeletedDataUnsupported => {
-            "Sicheres Bereinigen gelöschter Daten wird derzeit nicht unterstützt: Geräte-Wasserstand und Aufbewahrungsprotokoll fehlen; Fortfahren würde die inkrementelle Synchronisierung offline Geräte zerstören"
-        }
 
         // File Library Sync Dialog
         I18nKey::FileLibraryInitRequiredTitle => "Remote-Dateispeicher initialisieren",
@@ -467,11 +460,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::FileLibraryUnidentified => {
             "Der Remote-Speicher enthält unbekannte Dateien ohne Identitätsnachweis; Synchronisation verweigert"
         }
-        I18nKey::FileLibraryIdentityMismatch => {
-            "Die ID des Remote-Dateispeichers stimmt nicht mit der lokalen Datenbank überein; Synchronisation verweigert"
-        }
-
-        // Attachment Instant Restore & Conflict Notifications
         I18nKey::AttachmentRestoring => {
             "Anhangsdatei wird aus dem Remote-Speicher wiederhergestellt..."
         }

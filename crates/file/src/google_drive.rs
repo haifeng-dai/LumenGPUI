@@ -1084,7 +1084,6 @@ mod tests {
         let id = crate::backend::FileLibraryIdentity {
             protocol_version: 1,
             file_library_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
-            database_library_id: "6ba7b810-9dad-11d1-80b4-00c04fd430c8".to_string(),
             created_at: 100,
         };
 

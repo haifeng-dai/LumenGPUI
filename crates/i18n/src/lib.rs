@@ -363,10 +363,12 @@ pub enum I18nKey {
     SyncUnknownDivergence,
     SyncUnrecoverable,
     DatabaseSyncInProgress,
-    DatabaseSyncNeedsInitialization,
-    DatabaseSyncNeedsAdoption,
-    DatabaseSyncRemoteAdoptionBlocked,
-    DatabaseSyncIdentityMismatch,
+    DatabaseSyncNeedsSetup,
+    DatabaseSyncSetupDescription,
+    DatabaseSyncChooseDirection,
+    DatabaseSyncUseLocal,
+    DatabaseSyncUseRemote,
+    DatabaseSyncSetupComplete,
     DatabaseSyncConflict,
     DatabaseSyncPartialFailure,
     DatabaseSyncPendingLocalChanges,
@@ -407,9 +409,6 @@ pub enum I18nKey {
     CheckLocalFiles,
     ClearCloudDb,
     ClearCloudFiles,
-    PurgeSyncedDeletions,
-    PurgeDeletedData,
-    PurgeDeletedDataUnsupported,
 
     // PDF Viewer
     PdfViewerSettings,
@@ -547,7 +546,6 @@ pub enum I18nKey {
     FileLibraryInitSuccess,
     FileLibraryInitFailed,
     FileLibraryUnidentified,
-    FileLibraryIdentityMismatch,
 
     // Attachment Instant Restore & Conflict Notifications
     AttachmentRestoring,

@@ -1,5 +1,5 @@
 use super::Database;
-use log::{debug, info};
+use log::debug;
 use models::{Annotation, AnnotationColor, AnnotationKind, TextRange};
 use rusqlite::{Result, params};
 use serde_json;
@@ -226,92 +226,6 @@ impl Database {
             }
             debug!("数据库: 获取到 {} 条待同步注释", annotations.len());
             Ok(annotations)
-        })
-    }
-
-    pub fn mark_annotation_synced(&self, id: &str) -> Result<()> {
-        debug!("数据库: 标记注释已同步 (ID: {id})");
-        self.with_conn(|conn| {
-            conn.execute("UPDATE annotations SET is_dirty = 0 WHERE id = ?1", [id])?;
-            Ok(())
-        })
-    }
-
-    /// 原子原语：把远程注释盲目 upsert 到本地（覆盖写或插入）。
-    pub fn apply_remote_annotation(&self, ann: &Annotation) -> Result<()> {
-        let kind_str = match ann.kind {
-            AnnotationKind::Highlight => "Highlight",
-            AnnotationKind::Underline => "Underline",
-            AnnotationKind::Rectangle { .. } => "Rectangle",
-        };
-        let color_str = match ann.color {
-            AnnotationColor::Yellow => "Yellow",
-            AnnotationColor::Red => "Red",
-            AnnotationColor::Green => "Green",
-            AnnotationColor::Blue => "Blue",
-            AnnotationColor::Purple => "Purple",
-            AnnotationColor::Magenta => "Magenta",
-            AnnotationColor::Orange => "Orange",
-            AnnotationColor::Gray => "Gray",
-        };
-        let range_json = ann
-            .range
-            .as_ref()
-            .and_then(|r| serde_json::to_string(r).ok());
-        let (rx, ry, rw, rh) = match ann.kind {
-            AnnotationKind::Rectangle { x, y, w, h } => (Some(x), Some(y), Some(w), Some(h)),
-            _ => (None, None, None, None),
-        };
-        self.with_conn(|conn| {
-            conn.execute(
-                "INSERT OR REPLACE INTO annotations (
-                    id, document_id, page, kind, color, range, note,
-                    rect_x, rect_y, rect_w, rect_h,
-                    created_at, updated_at, version, is_deleted, is_dirty
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-                params![
-                    ann.id,
-                    ann.document_id,
-                    ann.page,
-                    kind_str,
-                    color_str,
-                    range_json,
-                    ann.note,
-                    rx,
-                    ry,
-                    rw,
-                    rh,
-                    ann.created_at,
-                    ann.updated_at,
-                    ann.version,
-                    if ann.is_deleted { 1 } else { 0 },
-                    0, // merged from remote, clean
-                ],
-            )?;
-            Ok(())
-        })
-    }
-
-    /// 原子原语：版本一致且本地无修改时，仅刷新时间戳并清脏标记。
-    pub fn mark_annotation_up_to_date(&self, ann: &Annotation) -> Result<()> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "UPDATE annotations SET updated_at = ?1, is_dirty = 0 WHERE id = ?2",
-                params![ann.updated_at, ann.id],
-            )?;
-            Ok(())
-        })
-    }
-
-    pub fn purge_synced_annotations(&self) -> Result<usize> {
-        info!("数据库: 正在清理已同步的删除注释记录");
-        self.with_conn(|conn| {
-            let count = conn.execute(
-                "DELETE FROM annotations WHERE is_deleted = 1 AND is_dirty = 0",
-                [],
-            )?;
-            info!("数据库: 已清理 {count} 条已同步删除的注释");
-            Ok(count)
         })
     }
 }

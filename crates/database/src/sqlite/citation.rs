@@ -146,35 +146,6 @@ impl Database {
         })
     }
 
-    /// 标记引用记录已同步
-    pub fn mark_citation_synced(&self, source_id: &str, target_id: &str) -> Result<()> {
-        debug!("数据库: 标记引用已同步 ({source_id} -> {target_id})");
-        self.with_conn(|conn| {
-            conn.execute(
-                "UPDATE literature_citations SET is_dirty = 0 WHERE source_id = ?1 AND target_id = ?2",
-                [source_id, target_id],
-            )?;
-            Ok(())
-        })
-    }
-
-    /// 原子原语：把远程引用盲目 upsert 到本地（覆盖写或插入）。
-    pub fn apply_remote_citation(&self, remote: &Citation) -> Result<()> {
-        self.with_conn(|conn| {
-            let n = conn.execute(
-                "UPDATE literature_citations SET is_deleted = ?3, version = ?4, updated_at = ?5, is_dirty = 0 WHERE source_id = ?1 AND target_id = ?2",
-                params![&remote.source_id, &remote.target_id, remote.is_deleted, remote.version, &remote.updated_at],
-            )?;
-            if n == 0 {
-                conn.execute(
-                    "INSERT INTO literature_citations (source_id, target_id, is_deleted, version, updated_at, is_dirty) VALUES (?1, ?2, ?3, ?4, ?5, 0)",
-                    params![&remote.source_id, &remote.target_id, remote.is_deleted, remote.version, &remote.updated_at],
-                )?;
-            }
-            Ok(())
-        })
-    }
-
     /// 合并引用关系：将源文献的引用关系迁移到目标文献
     pub fn merge_citations(&self, source_id: &str, target_id: &str) -> Result<()> {
         info!("数据库: 正在合并引用关系 ({source_id} -> {target_id})");
@@ -240,18 +211,6 @@ impl Database {
             }
 
             Ok(())
-        })
-    }
-
-    pub fn purge_synced_citations(&self) -> Result<usize> {
-        info!("数据库: 正在清理已同步的删除引用记录");
-        self.with_conn(|conn| {
-            let count = conn.execute(
-                "DELETE FROM literature_citations WHERE is_deleted = 1 AND is_dirty = 0",
-                [],
-            )?;
-            info!("数据库: 已清理 {count} 条已同步删除的引用");
-            Ok(count)
         })
     }
 }

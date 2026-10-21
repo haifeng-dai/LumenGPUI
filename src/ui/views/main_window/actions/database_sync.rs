@@ -1,19 +1,17 @@
 use crate::ui::notification::{NotificationType, show_notification};
 use components::{IconName, add_drag_behavior};
-use database;
 use gpui::prelude::*;
-use gpui::{AnyElement, FontWeight, SharedString, Window, div, px, rems, size};
+use gpui::{FontWeight, SharedString, Window, div, px, rems, size};
 use gpui_component::{
-    ActiveTheme, Icon,
+    ActiveTheme, Disableable, Icon,
     button::{Button, ButtonVariants},
     h_flex, v_flex,
 };
 use i18n::{I18nKey, t};
+use models::sync::{DatabaseSyncSummary, SyncConflict};
 use services::{
     app::MainApp,
-    database_sync::{
-        IdentityDecision, IdentityPlan, UiDatabaseSyncConflict, UiDatabaseSyncSummary,
-    },
+    database_sync::{DatabaseSetupDirection, DatabaseSyncTarget},
     sync::DatabaseSyncStatus,
 };
 use std::sync::Arc;
@@ -25,37 +23,7 @@ impl super::super::MainWindow {
         cx: &mut Context<Self>,
     ) {
         match status {
-            DatabaseSyncStatus::NeedsRemoteInitialization => {
-                self.open_database_sync_identity(IdentityDecision::NeedsRemoteInitialization, cx)
-            }
-            DatabaseSyncStatus::NeedsRemoteAdoption => {
-                let app = self.app.clone();
-                let this = cx.entity().downgrade();
-                cx.spawn(async move |_, cx| {
-                    if let Ok(decision @ IdentityDecision::NeedsRemoteAdoption { .. }) =
-                        app.database_sync_preflight().await
-                        && let Some(this) = this.upgrade()
-                    {
-                        let _ = this.update(cx, |this, cx| {
-                            this.open_database_sync_identity(decision, cx)
-                        });
-                    }
-                    anyhow::Ok(())
-                })
-                .detach();
-            }
-            DatabaseSyncStatus::RemoteAdoptionBlockedByLocalData => self
-                .open_database_sync_identity(
-                    IdentityDecision::RemoteAdoptionBlockedByLocalData,
-                    cx,
-                ),
-            DatabaseSyncStatus::IdentityMismatch => self.open_database_sync_identity(
-                IdentityDecision::Mismatch {
-                    local_id: String::new(),
-                    remote_id: String::new(),
-                },
-                cx,
-            ),
+            DatabaseSyncStatus::NeedsSetup => self.open_database_setup(cx),
             DatabaseSyncStatus::Conflict => self.open_database_sync_conflicts(cx),
             DatabaseSyncStatus::PartialFailure
             | DatabaseSyncStatus::PendingLocalChanges
@@ -68,10 +36,23 @@ impl super::super::MainWindow {
         }
     }
 
-    fn open_database_sync_identity(&mut self, decision: IdentityDecision, cx: &mut Context<Self>) {
+    fn open_database_setup(&mut self, cx: &mut Context<Self>) {
+        let target = match self.app.database_sync_target() {
+            Ok(target) => target,
+            Err(error) => {
+                show_notification(NotificationType::Error, error.to_string(), cx);
+                return;
+            }
+        };
         let app = self.app.clone();
-        self.open_modal_window(size(px(520.), px(260.)), cx, move |_window, _cx| {
-            DatabaseSyncIdentityDialog::new(app, decision)
+        self.open_modal_window(size(px(640.), px(430.)), cx, move |_window, _cx| {
+            DatabaseSetupDialog {
+                app,
+                target,
+                error: None,
+                busy: false,
+                completed: false,
+            }
         });
     }
 
@@ -108,11 +89,11 @@ impl super::super::MainWindow {
 
 struct FileSyncConflictDialog {
     app: Arc<MainApp>,
-    conflicts: Vec<database::sqlite::AttachmentFileConflict>,
+    conflicts: Vec<models::file_sync::AttachmentFileConflict>,
 }
 
 impl FileSyncConflictDialog {
-    fn new(app: Arc<MainApp>, conflicts: Vec<database::sqlite::AttachmentFileConflict>) -> Self {
+    fn new(app: Arc<MainApp>, conflicts: Vec<models::file_sync::AttachmentFileConflict>) -> Self {
         Self { app, conflicts }
     }
 }
@@ -350,124 +331,70 @@ impl Render for FileSyncConflictDialog {
     }
 }
 
-struct DatabaseSyncIdentityDialog {
+struct DatabaseSetupDialog {
     app: Arc<MainApp>,
-    decision: IdentityDecision,
+    target: DatabaseSyncTarget,
     error: Option<String>,
+    busy: bool,
     completed: bool,
 }
 
-impl DatabaseSyncIdentityDialog {
-    fn new(app: Arc<MainApp>, decision: IdentityDecision) -> Self {
-        Self {
-            app,
-            decision,
-            error: None,
-            completed: false,
+impl DatabaseSetupDialog {
+    fn confirm(&mut self, direction: DatabaseSetupDirection, cx: &mut Context<Self>) {
+        if self.busy || self.completed {
+            return;
         }
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let app = self.app.clone();
+        let target = self.target.clone();
+        cx.spawn(async move |this, cx| {
+            let result = app.confirm_database_setup(target, direction).await;
+            let _ = this.update(cx, |dialog, cx| {
+                dialog.busy = false;
+                match result {
+                    Ok(()) => dialog.completed = true,
+                    Err(error) => dialog.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+            anyhow::Ok(())
+        })
+        .detach();
     }
 }
 
-impl Render for DatabaseSyncIdentityDialog {
+impl Render for DatabaseSetupDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let lang = self.app.current_language();
-        let decision = self.decision.clone();
-        let message = match &decision {
-            IdentityDecision::NeedsRemoteInitialization => {
-                t(I18nKey::DatabaseSyncNeedsInitialization, lang).to_string()
-            }
-            IdentityDecision::NeedsRemoteAdoption { library_id } => format!(
-                "{} ({library_id})",
-                t(I18nKey::DatabaseSyncNeedsAdoption, lang)
-            ),
-            IdentityDecision::Mismatch { .. } => {
-                t(I18nKey::DatabaseSyncIdentityMismatch, lang).to_string()
-            }
-            IdentityDecision::RemoteAdoptionBlockedByLocalData => {
-                t(I18nKey::DatabaseSyncRemoteAdoptionBlocked, lang).to_string()
-            }
-            IdentityDecision::Ready { .. } => t(I18nKey::DatabaseSyncInProgress, lang).to_string(),
-        };
-        let explanation = self.error.clone().unwrap_or_else(|| match decision {
-            IdentityDecision::Mismatch { .. } => {
-                t(I18nKey::DatabaseSyncIdentityMismatch, lang).to_string()
-            }
-            IdentityDecision::RemoteAdoptionBlockedByLocalData => {
-                t(I18nKey::DatabaseSyncRemoteAdoptionBlocked, lang).to_string()
-            }
-            _ => t(I18nKey::DatabaseSyncInProgress, lang).to_string(),
-        });
-        let can_confirm = matches!(
-            self.decision,
-            IdentityDecision::NeedsRemoteInitialization
-                | IdentityDecision::NeedsRemoteAdoption { .. }
-        );
-        let app = self.app.clone();
-        let this = cx.entity().downgrade();
-        let decision_for_click = self.decision.clone();
-        let confirm: AnyElement = if can_confirm && !self.completed {
-            Button::new("database-sync-confirm")
-                .label(t(I18nKey::Confirm, lang))
-                .primary()
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    let app = app.clone();
-                    let this = this.clone();
-                    let decision = decision_for_click.clone();
-                    cx.spawn(async move |_, cx| {
-                        let result: anyhow::Result<IdentityPlan> = match decision {
-                            IdentityDecision::NeedsRemoteInitialization => {
-                                app.confirm_remote_initialization().await
-                            }
-                            IdentityDecision::NeedsRemoteAdoption { .. } => {
-                                app.confirm_remote_adoption().await
-                            }
-                            _ => unreachable!(),
-                        };
-                        match result {
-                            Ok(_) => {
-                                if let Some(this) = this.upgrade() {
-                                    let _ = this.update(cx, |dialog, cx| {
-                                        dialog.completed = true;
-                                        cx.notify();
-                                    });
-                                }
-                            }
-                            Err(error) => {
-                                if let Some(this) = this.upgrade() {
-                                    let _ = this.update(cx, |dialog, cx| {
-                                        dialog.error = Some(error.to_string());
-                                        cx.notify();
-                                    });
-                                }
-                            }
-                        }
-                        anyhow::Ok(())
-                    })
-                    .detach();
-                }))
-                .into_any_element()
+        let message = if self.completed {
+            I18nKey::DatabaseSyncSetupComplete
+        } else if self.busy {
+            I18nKey::DatabaseSyncInProgress
         } else {
-            div().into_any_element()
+            I18nKey::DatabaseSyncSetupDescription
         };
         v_flex()
             .size_full()
             .relative()
             .child(add_drag_behavior(
                 div()
-                    .id("database-sync-identity-drag-overlay")
+                    .id("database-setup-drag")
                     .absolute()
                     .top_0()
                     .left_0()
                     .right_0()
-                    .h(px(40.0)),
+                    .h(px(40.)),
                 window,
                 cx,
             ))
             .child(
                 h_flex().h(rems(2.5)).justify_end().px_4().child(
-                    Button::new("database-sync-identity-close")
+                    Button::new("database-setup-close")
                         .ghost()
+                        .disabled(self.busy)
                         .child(Icon::new(IconName::Close).size(rems(0.75)))
                         .occlude()
                         .on_click(|_, window, _| window.remove_window()),
@@ -475,35 +402,62 @@ impl Render for DatabaseSyncIdentityDialog {
             )
             .p_6()
             .gap_4()
-            .child(div().font_weight(FontWeight::BOLD).child(message))
+            .child(
+                div()
+                    .font_weight(FontWeight::BOLD)
+                    .child(t(I18nKey::DatabaseSyncNeedsSetup, lang)),
+            )
+            .child(div().text_sm().child(self.target.label.clone()))
             .child(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(explanation),
+                    .child(t(message, lang)),
             )
+            .when_some(self.error.clone(), |el, error| {
+                el.child(div().text_sm().text_color(theme.danger).child(error))
+            })
             .child(
                 h_flex()
+                    .flex_wrap()
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("database-sync-cancel")
+                        Button::new("database-setup-cancel")
                             .label(t(I18nKey::Cancel, lang))
                             .ghost()
+                            .disabled(self.busy)
                             .on_click(|_, window, _| window.remove_window()),
                     )
-                    .child(confirm),
+                    .when(!self.completed, |el| {
+                        el.child(
+                            Button::new("database-setup-local")
+                                .label(t(I18nKey::DatabaseSyncUseLocal, lang))
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.confirm(DatabaseSetupDirection::UseLocal, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("database-setup-remote")
+                                .label(t(I18nKey::DatabaseSyncUseRemote, lang))
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.confirm(DatabaseSetupDirection::UseRemote, cx)
+                                })),
+                        )
+                    }),
             )
     }
 }
 
 struct DatabaseSyncConflictDialog {
     app: Arc<MainApp>,
-    conflicts: Vec<UiDatabaseSyncConflict>,
+    conflicts: Vec<SyncConflict>,
 }
 
 impl DatabaseSyncConflictDialog {
-    fn new(app: Arc<MainApp>, conflicts: Vec<UiDatabaseSyncConflict>) -> Self {
+    fn new(app: Arc<MainApp>, conflicts: Vec<SyncConflict>) -> Self {
         Self { app, conflicts }
     }
 }
@@ -698,11 +652,11 @@ impl Render for DatabaseSyncConflictDialog {
 
 struct DatabaseSyncSummaryDialog {
     app: Arc<MainApp>,
-    summary: Option<UiDatabaseSyncSummary>,
+    summary: Option<DatabaseSyncSummary>,
 }
 
 impl DatabaseSyncSummaryDialog {
-    fn new(app: Arc<MainApp>, summary: Option<UiDatabaseSyncSummary>) -> Self {
+    fn new(app: Arc<MainApp>, summary: Option<DatabaseSyncSummary>) -> Self {
         Self { app, summary }
     }
 }

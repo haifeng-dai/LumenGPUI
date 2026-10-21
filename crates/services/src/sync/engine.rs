@@ -10,7 +10,8 @@
 //! 不再顺带 `request_sync`，避免同步成功后无限重触发）。
 
 use crate::database_sync::{
-    DatabaseSyncRunResult, DatabaseSyncService, DownloadResult, IdentityDecision, IdentityPlan,
+    DatabaseSetupDirection, DatabaseSyncRunResult, DatabaseSyncService, DatabaseSyncTarget,
+    DownloadResult,
 };
 use crate::runtime::RUNTIME;
 use crate::sync::attachments::{FileLibraryPreflight, FileRoundSummary, FileSyncService};
@@ -19,11 +20,12 @@ use crate::sync::progress::{
     FileSyncSummaryView, SyncStateInner,
 };
 use anyhow::Result;
-use database::sqlite::FileSyncSummary;
-use database::{Database, DatabaseSyncSummary, SyncConflict};
+use database::Database;
 use file::LocalFileManager;
 use log::{debug, error, info};
 use models::config::AppConfig;
+use models::file_sync::FileSyncSummary;
+use models::sync::{DatabaseSyncSummary, SyncConflict};
 use std::{
     sync::{
         Arc,
@@ -110,9 +112,8 @@ fn apply_persistent_file_conflict_overlay(
         return status;
     }
     match status {
-        FileSyncStatus::WaitingForDatabaseIdentity
+        FileSyncStatus::WaitingForDatabaseSetup
         | FileSyncStatus::InitializationRequired
-        | FileSyncStatus::IdentityMismatch
         | FileSyncStatus::UnidentifiedRemote
         | FileSyncStatus::Disabled
         | FileSyncStatus::Error(FileSyncErrorKind::SummaryPersistFailed)
@@ -129,10 +130,9 @@ fn overall_outcome(status: &FileSyncStatus) -> &'static str {
         FileSyncStatus::Waiting => "waiting",
         FileSyncStatus::Error(_) => "failed",
         FileSyncStatus::Disabled => "disabled",
-        FileSyncStatus::WaitingForDatabaseIdentity => "waiting_database_identity",
+        FileSyncStatus::WaitingForDatabaseSetup => "waiting_database_setup",
         FileSyncStatus::InitializationRequired => "initialization_required",
         FileSyncStatus::UnidentifiedRemote => "unidentified_remote",
-        FileSyncStatus::IdentityMismatch => "identity_mismatch",
         // Idle/Syncing 不应作为一轮的终态出现，单列以便发现问题
         FileSyncStatus::Idle | FileSyncStatus::Syncing => "unexpected_terminal_state",
     }
@@ -157,7 +157,9 @@ fn database_sync_result_fields(result: &DatabaseSyncRunResult) -> String {
         .as_ref()
         .map(|value| value.superseded)
         .unwrap_or(0);
-    let outcome = if result.failures == 0 && superseded == 0 && regressions == 0 {
+    let outcome = if result.setup_required {
+        "setup_required"
+    } else if result.failures == 0 && superseded == 0 && regressions == 0 {
         "complete"
     } else {
         "partial_failure"
@@ -228,7 +230,7 @@ pub struct SyncService {
     /// 用于确定性注入持久化失败，不依赖文件系统权限等平台语义。
     #[cfg(test)]
     summary_persist_override:
-        Option<Arc<dyn Fn(&database::sqlite::FileSyncSummary) -> Result<()> + Send + Sync>>,
+        Option<Arc<dyn Fn(&models::file_sync::FileSyncSummary) -> Result<()> + Send + Sync>>,
 }
 
 impl std::fmt::Debug for SyncService {
@@ -268,7 +270,7 @@ impl SyncService {
         file_sync.set_on_demand(on_demand);
 
         let manager = Arc::new(database::MySqlManager::new(config.database.clone()));
-        let database_sync = DatabaseSyncService::with_progress(
+        let database_sync = DatabaseSyncService::new(
             db.clone(),
             manager,
             sync_state.clone(),
@@ -547,24 +549,17 @@ impl SyncService {
                 }
             }
         } else {
-            // FileOnly 不同步业务记录，但仍必须只读确认当前 MySQL 资料库身份。
+            // FileOnly 通过已确认目标的门禁，不传输数据库记录。
             DatabaseDisposition::Disabled
         };
 
-        // 2. 由数据库 disposition 推导本轮文件变更策略（Full）；FileOnly 直接 allow_all
+        // 2. Full 与 FileOnly 均受数据库目标确认状态约束。
         let policy = if mode == SyncMode::Full {
             FileMutationPolicy::from_disposition(disposition)
         } else {
             self.file_only_mutation_policy().await
         };
-        if mode == SyncMode::Full
-            && matches!(
-                disposition,
-                DatabaseDisposition::InitializationRequired
-                    | DatabaseDisposition::AdoptionRequired
-                    | DatabaseDisposition::IdentityMismatch
-            )
-        {
+        if mode == SyncMode::Full && matches!(disposition, DatabaseDisposition::SetupRequired) {
             *self.auto_sync_paused.lock().await = true;
         }
 
@@ -622,22 +617,22 @@ impl SyncService {
         );
     }
 
-    /// FileOnly may skip record transfer, never database identity validation.
-    /// Any unavailable, uninitialized, adoptable, mismatched, or failed
-    /// identity preflight blocks every file mutation and recovery action.
+    /// FileOnly shares the same confirmed-target gate as database transfer.
     async fn file_only_mutation_policy(&self) -> FileMutationPolicy {
-        let identity = if self.database_sync.remote_database_enabled() {
-            self.database_sync.preflight_identity().await.ok()
-        } else {
-            None
-        };
-        Self::file_only_policy_for_identity(identity.as_ref())
+        Self::file_only_policy_for_setup(
+            self.database_sync.remote_database_enabled()
+                && self
+                    .database_sync
+                    .needs_setup()
+                    .is_ok_and(|required| !required),
+        )
     }
 
-    fn file_only_policy_for_identity(identity: Option<&IdentityDecision>) -> FileMutationPolicy {
-        match identity {
-            Some(IdentityDecision::Ready { .. }) => FileMutationPolicy::allow_all(),
-            None | Some(_) => FileMutationPolicy::block_mutations_and_recovery(),
+    fn file_only_policy_for_setup(ready: bool) -> FileMutationPolicy {
+        if ready {
+            FileMutationPolicy::allow_all()
+        } else {
+            FileMutationPolicy::block_mutations_and_recovery()
         }
     }
 
@@ -722,60 +717,13 @@ impl SyncService {
     }
 
     /// COORD-001: 数据库同步结果 → 类型化 disposition。
-    /// 优先级：failures > identity 阻断 > 版本回退 > 冲突（保守禁删） > superseded > CompleteReady。
+    /// 优先级：等待选择 > 失败 > 版本回退 > 冲突（禁删） > 新修改 > 完成。
     fn disposition_from_db_result(result: &DatabaseSyncRunResult) -> DatabaseDisposition {
-        // 阶段错误优先
+        if result.setup_required || matches!(result.download, Some(DownloadResult::SetupRequired)) {
+            return DatabaseDisposition::SetupRequired;
+        }
         if result.failures > 0 {
-            // identity 结果若已类型化，优先呈现身份阻断（可操作）
-            if let Some(identity) = result.identity.as_ref() {
-                match identity {
-                    IdentityDecision::NeedsRemoteInitialization => {
-                        return DatabaseDisposition::InitializationRequired;
-                    }
-                    IdentityDecision::NeedsRemoteAdoption { .. } => {
-                        return DatabaseDisposition::AdoptionRequired;
-                    }
-                    IdentityDecision::RemoteAdoptionBlockedByLocalData => {
-                        return DatabaseDisposition::IdentityMismatch;
-                    }
-                    IdentityDecision::Mismatch { .. } => {
-                        return DatabaseDisposition::IdentityMismatch;
-                    }
-                    IdentityDecision::Ready { .. } => {}
-                }
-            }
-            if matches!(result.download, Some(DownloadResult::IdentityRequired)) {
-                return DatabaseDisposition::InitializationRequired;
-            }
-            if matches!(result.download, Some(DownloadResult::IdentityMismatch)) {
-                return DatabaseDisposition::IdentityMismatch;
-            }
             return DatabaseDisposition::PartialFailure;
-        }
-
-        match result.identity.as_ref() {
-            Some(IdentityDecision::NeedsRemoteInitialization) => {
-                return DatabaseDisposition::InitializationRequired;
-            }
-            Some(IdentityDecision::NeedsRemoteAdoption { .. }) => {
-                return DatabaseDisposition::AdoptionRequired;
-            }
-            Some(IdentityDecision::RemoteAdoptionBlockedByLocalData) => {
-                return DatabaseDisposition::IdentityMismatch;
-            }
-            Some(IdentityDecision::Mismatch { .. }) => {
-                return DatabaseDisposition::IdentityMismatch;
-            }
-            _ => {}
-        }
-        match result.download.as_ref() {
-            Some(DownloadResult::IdentityRequired) => {
-                return DatabaseDisposition::InitializationRequired;
-            }
-            Some(DownloadResult::IdentityMismatch) => {
-                return DatabaseDisposition::IdentityMismatch;
-            }
-            _ => {}
         }
 
         if result.download.as_ref().is_some_and(
@@ -911,12 +859,15 @@ impl SyncService {
         self.database_sync.test_mysql_config(config).await
     }
 
-    /// UI-facing database synchronization operations.
-    pub async fn database_sync_preflight(&self) -> Result<IdentityDecision> {
-        self.database_sync.preflight_identity().await
+    pub fn database_sync_target(&self) -> Result<DatabaseSyncTarget> {
+        self.database_sync.target()
     }
 
-    pub async fn confirm_remote_initialization(&self) -> Result<IdentityPlan> {
+    pub async fn confirm_database_setup(
+        &self,
+        target: DatabaseSyncTarget,
+        direction: DatabaseSetupDirection,
+    ) -> Result<()> {
         if !self.is_sync_enabled() {
             anyhow::bail!("synchronization is disabled");
         }
@@ -924,24 +875,11 @@ impl SyncService {
             .coordinator_lock
             .try_lock()
             .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        let plan = self.database_sync.confirm_remote_initialization().await?;
+        *self.auto_sync_paused.lock().await = true;
+        self.database_sync.confirm_setup(&target, direction).await?;
         *self.auto_sync_paused.lock().await = false;
         self.run_sync(SyncMode::Full, guard).await;
-        Ok(plan)
-    }
-
-    pub async fn confirm_remote_adoption(&self) -> Result<IdentityPlan> {
-        if !self.is_sync_enabled() {
-            anyhow::bail!("synchronization is disabled");
-        }
-        let guard = self
-            .coordinator_lock
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        let plan = self.database_sync.confirm_remote_adoption().await?;
-        *self.auto_sync_paused.lock().await = false;
-        self.run_sync(SyncMode::Full, guard).await;
-        Ok(plan)
+        Ok(())
     }
 
     pub fn list_database_sync_conflicts(&self) -> Result<Vec<SyncConflict>> {
@@ -949,18 +887,15 @@ impl SyncService {
     }
 
     /// UI-002: 列出全部未解决文件冲突（跨 file library）。
-    pub fn list_all_file_conflicts(&self) -> Result<Vec<database::sqlite::AttachmentFileConflict>> {
+    pub fn list_all_file_conflicts(
+        &self,
+    ) -> Result<Vec<models::file_sync::AttachmentFileConflict>> {
         self.db.list_all_file_conflicts().map_err(Into::into)
     }
 
-    async fn require_ready_database_identity(&self) -> Result<()> {
-        if !self.database_sync.remote_database_enabled()
-            || !matches!(
-                self.database_sync.preflight_identity().await?,
-                IdentityDecision::Ready { .. }
-            )
-        {
-            anyhow::bail!("当前数据库资料库身份未就绪");
+    fn require_database_ready(&self) -> Result<()> {
+        if !self.database_sync.remote_database_enabled() || self.database_sync.needs_setup()? {
+            anyhow::bail!("请先选择数据库同步方向");
         }
         Ok(())
     }
@@ -975,7 +910,7 @@ impl SyncService {
             .coordinator_lock
             .try_lock()
             .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        self.require_ready_database_identity().await?;
+        self.require_database_ready()?;
         self.file_sync
             .resolve_conflict_keep_local(attachment_id, file_library_id, reason)
             .await?;
@@ -994,7 +929,7 @@ impl SyncService {
             .coordinator_lock
             .try_lock()
             .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        self.require_ready_database_identity().await?;
+        self.require_database_ready()?;
         self.file_sync
             .resolve_conflict_take_remote(attachment_id, file_library_id, reason)
             .await?;
@@ -1013,7 +948,7 @@ impl SyncService {
             .coordinator_lock
             .try_lock()
             .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        self.require_ready_database_identity().await?;
+        self.require_database_ready()?;
         let resolved = self
             .file_sync
             .recheck_conflict(attachment_id, file_library_id, reason)
@@ -1034,10 +969,18 @@ impl SyncService {
         entity_type: &str,
         entity_id: &str,
     ) -> Result<()> {
+        let _guard = self
+            .coordinator_lock
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
         self.database_sync.choose_remote(entity_type, entity_id)
     }
 
     pub fn keep_local_database_conflict(&self, entity_type: &str, entity_id: &str) -> Result<()> {
+        let _guard = self
+            .coordinator_lock
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
         self.database_sync
             .keep_local_or_merged(entity_type, entity_id)
     }
@@ -1046,36 +989,79 @@ impl SyncService {
         self.database_sync.last_summary()
     }
 
+    /// 开发维护入口：调用方完成用户确认后，在协调锁内原子清空本地数据。
+    pub fn clear_local_database(&self) -> Result<()> {
+        let _guard = self
+            .coordinator_lock
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
+        let mut paused = self
+            .auto_sync_paused
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("synchronization state is busy"))?;
+        self.db.clear_local_data()?;
+        *paused = true;
+        if let Ok(mut state) = self.sync_state.lock() {
+            *state = SyncStateInner::new();
+            state.database_sync_status = if self.database_sync.remote_database_enabled() {
+                DatabaseSyncStatus::NeedsSetup
+            } else {
+                DatabaseSyncStatus::Idle
+            };
+            state.file_sync_status = FileSyncStatus::WaitingForDatabaseSetup;
+            state.refresh_composite(0, 0, 0, 0, 0);
+        }
+        (self.notify_data)();
+        (self.notify_ui)();
+        Ok(())
+    }
+
     pub async fn clear_remote_database(&self) -> Result<()> {
-        info!("存储管理: 开始清空远端数据库...");
+        let _guard = self
+            .coordinator_lock
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
+        *self.auto_sync_paused.lock().await = true;
+        self.db.begin_database_setup()?;
         self.database_sync.clear_remote_data().await?;
         self.db.reset_database_sync_state_after_remote_clear()?;
-        self.db.clear_attachment_etags()?;
-        info!("存储管理: 远端数据库清空完成，本地已标记全量重推");
+        if let Ok(mut state) = self.sync_state.lock() {
+            state.database_sync_status = DatabaseSyncStatus::NeedsSetup;
+        }
+        (self.notify_ui)();
+        Ok(())
+    }
+
+    pub fn clear_local_files(&self) -> Result<()> {
+        let _guard = self
+            .coordinator_lock
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
+        let mut paused = self
+            .auto_sync_paused
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("synchronization state is busy"))?;
+        *paused = true;
+        self.file_manager.trash_all()?;
+        (self.notify_data)();
+        (self.notify_ui)();
         Ok(())
     }
 
     pub async fn clear_remote_files(&self) -> Result<()> {
-        self.file_sync.clear_remote_files().await
-    }
-
-    /// DB-003: block combined remote+local tombstone physical purge.
-    /// Must not run local `purge_all_deleted` after the remote step is blocked.
-    pub async fn purge_deleted_data(&self) -> Result<usize> {
-        match self.database_sync.purge_deleted_data().await {
-            Err(error) => {
-                error!("存储管理: [Purge] 已阻断不安全的 tombstone 物理清理: {error}");
-                Err(error)
-            }
-            Ok(count) => {
-                // Defense in depth: never allow a successful remote purge to
-                // fall through into local physical deletion in this call.
-                error!("存储管理: [Purge] 远端清理意外成功，拒绝继续本地清理 count={count}");
-                Err(anyhow::anyhow!(
-                    "remote tombstone purge is currently unsupported"
-                ))
-            }
+        let _guard = self
+            .coordinator_lock
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
+        *self.auto_sync_paused.lock().await = true;
+        self.file_sync.clear_remote_files().await?;
+        if let Ok(mut state) = self.sync_state.lock() {
+            state.file_sync_status = FileSyncStatus::Idle;
+            state.refresh_composite(self.db.list_sync_conflicts()?.len(), 0, 0, 0, 0);
         }
+        (self.notify_data)();
+        (self.notify_ui)();
+        Ok(())
     }
 
     pub async fn file_library_preflight(&self) -> crate::sync::attachments::FileLibraryPreflight {
@@ -1085,19 +1071,41 @@ impl SyncService {
     pub async fn confirm_file_library_initialization(
         &self,
     ) -> Result<crate::sync::attachments::FileRoundSummary> {
+        let _guard = self
+            .coordinator_lock
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
+        self.require_database_ready()?;
         self.file_sync.confirm_file_library_initialization().await
     }
 
     pub async fn download_single_attachment(&self, attachment_id: &str) -> Result<bool> {
-        self.file_sync
-            .download_single_attachment(attachment_id)
+        self.prepare_attachment_for_open(attachment_id)
             .await
+            .map(|_| true)
     }
 
     pub async fn prepare_attachment_for_open(
         &self,
         attachment_id: &str,
     ) -> Result<crate::sync::attachments::PreparedAttachment> {
+        // Existing local bytes can be opened offline. Recovery must not race
+        // a database replacement or use a target still awaiting confirmation.
+        if self
+            .db
+            .get_attachment(attachment_id)?
+            .is_some_and(|att| !att.is_deleted && std::path::Path::new(&att.file_path).is_file())
+        {
+            return self
+                .file_sync
+                .prepare_attachment_for_open(attachment_id)
+                .await;
+        }
+        let _guard = self
+            .coordinator_lock
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
+        self.require_database_ready()?;
         self.file_sync
             .prepare_attachment_for_open(attachment_id)
             .await
@@ -1120,15 +1128,15 @@ mod tests {
         apply_persistent_file_conflict_overlay, database_sync_result_fields, overall_outcome,
     };
     use crate::database_sync::{
-        DatabaseSyncRunResult, DatabaseSyncService, DownloadResult, IdentityDecision, UploadResult,
+        DatabaseSyncRunResult, DatabaseSyncService, DownloadResult, UploadResult,
     };
     use crate::sync::attachments::{FileLibraryPreflight, FileRoundSummary, FileSyncService};
     use crate::sync::progress::{
         DatabaseDisposition, FileMutationPolicy, FileSyncErrorKind, FileSyncStatus, SyncStateInner,
     };
     use database::Database;
-    use database::sqlite::FileSyncSummary;
     use file::LocalFileManager;
+    use models::file_sync::FileSyncSummary;
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1149,7 +1157,6 @@ mod tests {
         FileRoundSummary {
             preflight: FileLibraryPreflight::Ready {
                 file_library_id: "flib-1".to_string(),
-                database_library_id: "db-1".to_string(),
             },
             uploaded,
             downloaded,
@@ -1167,97 +1174,48 @@ mod tests {
     #[test]
     fn disposition_from_db_result_maps_failures_to_typed_disposition() {
         assert_eq!(
-            SyncService::disposition_from_db_result(&DatabaseSyncRunResult {
-                download: None,
-                upload: None,
-                identity: Some(IdentityDecision::Ready {
-                    full_snapshot_required: false
-                }),
-                failures: 0,
-                ..Default::default()
-            }),
+            SyncService::disposition_from_db_result(&DatabaseSyncRunResult::default()),
             DatabaseDisposition::CompleteReady
         );
         assert_eq!(
             SyncService::disposition_from_db_result(&DatabaseSyncRunResult {
-                download: None,
-                upload: None,
-                identity: Some(IdentityDecision::Ready {
-                    full_snapshot_required: false
-                }),
-                failures: 2,
-                ..Default::default()
-            }),
-            DatabaseDisposition::PartialFailure
-        );
-        // COORD-001: identity 阻断
-        assert_eq!(
-            SyncService::disposition_from_db_result(&DatabaseSyncRunResult {
-                identity: Some(IdentityDecision::NeedsRemoteInitialization),
+                setup_required: true,
                 failures: 1,
                 ..Default::default()
             }),
-            DatabaseDisposition::InitializationRequired
+            DatabaseDisposition::SetupRequired
         );
         assert_eq!(
             SyncService::disposition_from_db_result(&DatabaseSyncRunResult {
-                identity: Some(IdentityDecision::NeedsRemoteAdoption {
-                    library_id: "r".into()
-                }),
+                failures: 1,
                 ..Default::default()
             }),
-            DatabaseDisposition::AdoptionRequired
+            DatabaseDisposition::PartialFailure
         );
         assert_eq!(
             SyncService::disposition_from_db_result(&DatabaseSyncRunResult {
-                identity: Some(IdentityDecision::Mismatch {
-                    local_id: "a".into(),
-                    remote_id: "b".into()
-                }),
-                ..Default::default()
-            }),
-            DatabaseDisposition::IdentityMismatch
-        );
-        // 冲突 → 保守 PartialFailure（禁删）
-        assert_eq!(
-            SyncService::disposition_from_db_result(&DatabaseSyncRunResult {
-                identity: Some(IdentityDecision::Ready {
-                    full_snapshot_required: false
-                }),
                 download: Some(DownloadResult::Applied {
                     records: 0,
                     conflicts: 2,
-                    version_regressions: 0,
+                    version_regressions: 0
                 }),
                 ..Default::default()
             }),
             DatabaseDisposition::PartialFailure
         );
-        // 回退
         assert_eq!(
             SyncService::disposition_from_db_result(&DatabaseSyncRunResult {
-                identity: Some(IdentityDecision::Ready {
-                    full_snapshot_required: false
-                }),
                 download: Some(DownloadResult::Applied {
                     records: 0,
                     conflicts: 0,
-                    version_regressions: 1,
+                    version_regressions: 1
                 }),
                 ..Default::default()
             }),
             DatabaseDisposition::RemoteVersionRegression
         );
-        // 策略矩阵
-        assert!(DatabaseDisposition::CompleteReady.allows_remote_delete());
-        assert!(!DatabaseDisposition::PartialFailure.allows_remote_delete());
-        assert!(DatabaseDisposition::PartialFailure.allows_confirmed_file_upload());
-        assert!(!DatabaseDisposition::IdentityMismatch.allows_confirmed_file_upload());
-        assert!(!DatabaseDisposition::Disabled.allows_confirmed_file_upload());
-        assert!(!DatabaseDisposition::Disabled.allows_file_recovery());
-        let policy = FileMutationPolicy::from_disposition(DatabaseDisposition::PendingLocalChanges);
-        assert!(policy.allow_confirmed_upload);
-        assert!(!policy.allow_confirmed_delete);
+        assert!(!DatabaseDisposition::SetupRequired.allows_confirmed_file_upload());
+        assert!(!DatabaseDisposition::SetupRequired.allows_file_recovery());
     }
 
     #[test]
@@ -1330,8 +1288,8 @@ mod tests {
             FileSyncStatus::Complete
         );
         assert_eq!(
-            apply_persistent_file_conflict_overlay(FileSyncStatus::IdentityMismatch, 5),
-            FileSyncStatus::IdentityMismatch
+            apply_persistent_file_conflict_overlay(FileSyncStatus::WaitingForDatabaseSetup, 5),
+            FileSyncStatus::WaitingForDatabaseSetup
         );
 
         // preflight 非 Ready → 直接映射身份/禁用状态，不覆盖为 Complete
@@ -1361,7 +1319,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let db = Arc::new(Database::new(":memory:").unwrap());
         let att_id = "00000000-0000-0000-0000-000000000001";
-        db.upsert_file_conflict(&database::sqlite::AttachmentFileConflict {
+        db.upsert_file_conflict(&models::file_sync::AttachmentFileConflict {
             attachment_id: att_id.into(),
             file_library_id: "flib-1".into(),
             object_key: format!("objects/v1/{att_id}"),
@@ -1381,7 +1339,21 @@ mod tests {
             notify_ui.clone(),
         );
         let sync_state = Arc::new(std::sync::Mutex::new(SyncStateInner::new()));
-        let database_sync = DatabaseSyncService::new(db.clone());
+        let database_sync = DatabaseSyncService::new(
+            db.clone(),
+            Arc::new(database::MySqlManager::new(models::DatabaseConfig {
+                use_remote: false,
+                host: "unconfigured.invalid".into(),
+                port: 3306,
+                database: "lumen".into(),
+                username: "".into(),
+                password: "".into(),
+                use_ssl: false,
+            })),
+            Arc::new(std::sync::Mutex::new(SyncStateInner::new())),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
         let (sync_trigger, _rx) = tokio::sync::mpsc::channel(1);
         let service = SyncService {
             db: db.clone(),
@@ -1502,7 +1474,21 @@ mod tests {
             db: db.clone(),
             file_manager,
             file_sync: Arc::new(file_sync),
-            database_sync: Arc::new(DatabaseSyncService::new(db.clone())),
+            database_sync: Arc::new(DatabaseSyncService::new(
+                db.clone(),
+                Arc::new(database::MySqlManager::new(models::DatabaseConfig {
+                    use_remote: false,
+                    host: "unconfigured.invalid".into(),
+                    port: 3306,
+                    database: "lumen".into(),
+                    username: "".into(),
+                    password: "".into(),
+                    use_ssl: false,
+                })),
+                Arc::new(std::sync::Mutex::new(SyncStateInner::new())),
+                Arc::new(|| {}),
+                Arc::new(|| {}),
+            )),
             auto_sync_paused: Arc::new(tokio::sync::Mutex::new(false)),
             sync_enabled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             sync_trigger: tx,
@@ -1607,21 +1593,13 @@ mod tests {
     }
 
     #[test]
-    fn file_only_requires_a_ready_database_identity() {
+    fn file_only_requires_a_confirmed_database_target() {
         assert_eq!(
-            SyncService::file_only_policy_for_identity(Some(&IdentityDecision::Ready {
-                full_snapshot_required: false,
-            })),
+            SyncService::file_only_policy_for_setup(true),
             FileMutationPolicy::allow_all()
         );
         assert_eq!(
-            SyncService::file_only_policy_for_identity(Some(
-                &IdentityDecision::NeedsRemoteInitialization,
-            )),
-            FileMutationPolicy::block_mutations_and_recovery()
-        );
-        assert_eq!(
-            SyncService::file_only_policy_for_identity(None),
+            SyncService::file_only_policy_for_setup(false),
             FileMutationPolicy::block_mutations_and_recovery()
         );
     }
@@ -1803,8 +1781,8 @@ mod tests {
         // 阻断/禁用状态必须单列，不得记为 complete
         assert_eq!(overall_outcome(&FileSyncStatus::Disabled), "disabled");
         assert_eq!(
-            overall_outcome(&FileSyncStatus::WaitingForDatabaseIdentity),
-            "waiting_database_identity"
+            overall_outcome(&FileSyncStatus::WaitingForDatabaseSetup),
+            "waiting_database_setup"
         );
         assert_eq!(
             overall_outcome(&FileSyncStatus::InitializationRequired),
@@ -1815,8 +1793,8 @@ mod tests {
             "unidentified_remote"
         );
         assert_eq!(
-            overall_outcome(&FileSyncStatus::IdentityMismatch),
-            "identity_mismatch"
+            overall_outcome(&FileSyncStatus::WaitingForDatabaseSetup),
+            "waiting_database_setup"
         );
         // 终态不应出现的 Idle/Syncing 也不得记为 complete
         assert_eq!(

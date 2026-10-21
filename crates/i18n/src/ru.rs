@@ -249,15 +249,15 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncPendingDownload => "Ожидают загрузки",
         I18nKey::SyncUnknownDivergence => "Расхождения",
         I18nKey::SyncUnrecoverable => "Неустранимые",
-        I18nKey::DatabaseSyncInProgress => {
-            "Синхронизация базы данных обновляется; синхронизация файлов доступна"
+        I18nKey::DatabaseSyncInProgress => "Synchronizing database…",
+        I18nKey::DatabaseSyncNeedsSetup => "Выберите направление синхронизации",
+        I18nKey::DatabaseSyncSetupDescription => {
+            "Выбранная копия заменит все данные Lumen в месте назначения, включая уникальные записи. Файлы вложений сохраняются; отсутствующие загружаются согласно настройкам. Перед заменой облака остановите синхронизацию на других устройствах, затем подключите их заново с облачной копией. Отмена сохраняет данные."
         }
-        I18nKey::DatabaseSyncNeedsInitialization => "Требуется инициализация синхронизации",
-        I18nKey::DatabaseSyncNeedsAdoption => "Требуется принять удалённую базу",
-        I18nKey::DatabaseSyncRemoteAdoptionBlocked => {
-            "Локальная библиотека содержит данные и не может принять другую удалённую библиотеку"
-        }
-        I18nKey::DatabaseSyncIdentityMismatch => "Идентификатор библиотеки не совпадает",
+        I18nKey::DatabaseSyncChooseDirection => "Направление синхронизации…",
+        I18nKey::DatabaseSyncUseLocal => "Заменить облако локальной копией",
+        I18nKey::DatabaseSyncUseRemote => "Заменить локальные данные облаком",
+        I18nKey::DatabaseSyncSetupComplete => "База заменена; синхронизация возобновлена",
         I18nKey::DatabaseSyncConflict => "Конфликты синхронизации базы данных",
         I18nKey::DatabaseSyncPartialFailure => "Частичная ошибка синхронизации",
         I18nKey::DatabaseSyncPendingCount => "Новые ожидающие изменения",
@@ -449,11 +449,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::CheckLocalFiles => "Check Local Files",
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
-        I18nKey::PurgeSyncedDeletions => "Очистить удалённые данные",
-        I18nKey::PurgeDeletedData => "Полностью очистить удалённые данные (локально и удалённо)",
-        I18nKey::PurgeDeletedDataUnsupported => {
-            "Безопасная очистка удалённых данных сейчас не поддерживается: отсутствуют протоколы водяного знака устройства и срока хранения; продолжение сломает инкрементальную синхронизацию офлайн-устройств"
-        }
 
         // File Library Sync Dialog
         I18nKey::FileLibraryInitRequiredTitle => "Инициализация удалённого хранилища файлов",
@@ -466,11 +461,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::FileLibraryUnidentified => {
             "В удалённом хранилище обнаружены неизвестные файлы без идентификатора; синхронизация невозможна"
         }
-        I18nKey::FileLibraryIdentityMismatch => {
-            "Идентификатор удалённого хранилища файлов не совпадает с локальной базой данных; синхронизация отклонена"
-        }
-
-        // Attachment Instant Restore & Conflict Notifications
         I18nKey::AttachmentRestoring => "Восстановление файла вложения из удалённого хранилища...",
         I18nKey::AttachmentPendingDownloadNotice => {
             "Вложение ожидает загрузки по требованию; попытка мгновенного восстановления"

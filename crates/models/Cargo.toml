@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
 gpui = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }

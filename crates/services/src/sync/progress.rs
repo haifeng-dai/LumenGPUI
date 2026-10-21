@@ -49,8 +49,8 @@ impl FileSyncErrorKind {
 /// 文件同步独立状态。
 ///
 /// 与数据库状态分开保存与展示，禁止互相覆盖。
-/// `InitializationRequired` / `IdentityMismatch` / `UnidentifiedRemote` /
-/// `WaitingForDatabaseIdentity` / `Disabled` 与 `FileLibraryPreflight` 一一对应，
+/// `InitializationRequired` / `UnidentifiedRemote` /
+/// `WaitingForDatabaseSetup` / `Disabled` 与 `FileLibraryPreflight` 一一对应，
 /// 由 `from_preflight` 固定映射（测试锁定）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileSyncStatus {
@@ -64,10 +64,9 @@ pub enum FileSyncStatus {
     /// STATE-001: 仅等待数据库确认或按需下载，不得显示 Complete
     Waiting,
     Error(FileSyncErrorKind),
-    WaitingForDatabaseIdentity,
+    WaitingForDatabaseSetup,
     InitializationRequired,
     UnidentifiedRemote,
-    IdentityMismatch,
 }
 
 impl FileSyncStatus {
@@ -78,11 +77,10 @@ impl FileSyncStatus {
     pub fn from_preflight(preflight: &FileLibraryPreflight) -> Self {
         match preflight {
             FileLibraryPreflight::BackendDisabled => Self::Disabled,
-            FileLibraryPreflight::WaitingForDatabaseIdentity => Self::WaitingForDatabaseIdentity,
+            FileLibraryPreflight::WaitingForDatabaseSetup => Self::WaitingForDatabaseSetup,
             FileLibraryPreflight::InitializationRequired => Self::InitializationRequired,
             FileLibraryPreflight::UnidentifiedRemote => Self::UnidentifiedRemote,
             // ID 只用于判定，不进入状态（脱敏）
-            FileLibraryPreflight::IdentityMismatch { .. } => Self::IdentityMismatch,
             FileLibraryPreflight::Ready { .. } => Self::Syncing,
             // 原始错误信息不进入状态（脱敏）
             FileLibraryPreflight::Error(_) => Self::Error(FileSyncErrorKind::PreflightFailed),
@@ -100,22 +98,10 @@ impl FileSyncStatus {
             Self::NeedsAttention => "needs_attention",
             Self::Waiting => "waiting",
             Self::Error(_) => "error",
-            Self::WaitingForDatabaseIdentity => "waiting_for_database_identity",
+            Self::WaitingForDatabaseSetup => "waiting_for_database_setup",
             Self::InitializationRequired => "initialization_required",
             Self::UnidentifiedRemote => "unidentified_remote",
-            Self::IdentityMismatch => "identity_mismatch",
         }
-    }
-
-    /// 是否属于身份阻断状态（不得写成 Idle）。
-    pub fn is_identity_blocked(&self) -> bool {
-        matches!(
-            self,
-            Self::InitializationRequired
-                | Self::IdentityMismatch
-                | Self::UnidentifiedRemote
-                | Self::WaitingForDatabaseIdentity
-        )
     }
 
     /// 由持久化的 `state` / `reason` 还原类型化状态。
@@ -130,10 +116,12 @@ impl FileSyncStatus {
             "partial_failure" => Self::PartialFailure,
             "needs_attention" => Self::NeedsAttention,
             "waiting" => Self::Waiting,
-            "waiting_for_database_identity" => Self::WaitingForDatabaseIdentity,
+            "waiting_for_database_setup" | "waiting_for_database_identity" => {
+                Self::WaitingForDatabaseSetup
+            }
             "initialization_required" => Self::InitializationRequired,
             "unidentified_remote" => Self::UnidentifiedRemote,
-            "identity_mismatch" => Self::IdentityMismatch,
+            "identity_mismatch" => Self::WaitingForDatabaseSetup,
             "error" => Self::Error(match reason {
                 Some("backend_disabled") => FileSyncErrorKind::BackendDisabled,
                 Some("list_failed") => FileSyncErrorKind::ListFailed,
@@ -163,12 +151,8 @@ pub enum DatabaseDisposition {
     PendingLocalChanges,
     /// DB-004: remote versions regressed below local synced_version
     RemoteVersionRegression,
-    /// 需要用户确认远端初始化
-    InitializationRequired,
-    /// 需要用户确认远端采纳
-    AdoptionRequired,
-    /// 远端 database_library_id 与本地不一致
-    IdentityMismatch,
+    /// 首次接入或切换目标，等待用户选择覆盖方向。
+    SetupRequired,
     /// 数据库同步阶段错误
     Error,
 }
@@ -181,13 +165,7 @@ impl DatabaseDisposition {
 
     /// 文件恢复下载：身份阻断/未配置远端时禁止；失败/冲突/回退仍允许只读恢复。
     pub fn allows_file_recovery(&self) -> bool {
-        !matches!(
-            self,
-            Self::InitializationRequired
-                | Self::AdoptionRequired
-                | Self::IdentityMismatch
-                | Self::Disabled
-        )
+        !matches!(self, Self::SetupRequired | Self::Disabled)
     }
 
     /// COORD-001: 已确认附件对象的条件上传/更新。
@@ -203,20 +181,6 @@ impl DatabaseDisposition {
                 | Self::Error
         )
     }
-
-    pub fn category(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::CompleteReady => "complete_ready",
-            Self::PartialFailure => "partial_failure",
-            Self::PendingLocalChanges => "pending_local_changes",
-            Self::RemoteVersionRegression => "remote_version_regression",
-            Self::InitializationRequired => "initialization_required",
-            Self::AdoptionRequired => "adoption_required",
-            Self::IdentityMismatch => "identity_mismatch",
-            Self::Error => "error",
-        }
-    }
 }
 
 /// 本轮文件变更策略，替换粗粒度的上传/删除布尔开关。
@@ -225,7 +189,7 @@ impl DatabaseDisposition {
 /// COORD-001 矩阵：
 /// - CompleteReady: 确认上传 + 确认删除 + 恢复
 /// - PartialFailure / Pending / Regression / Error: 确认上传，禁止删除，允许恢复
-/// - Identity* / Disabled: 禁止确认上传/删除；恢复见 `allow_file_recovery`
+/// - SetupRequired / Disabled: 禁止确认上传/删除；恢复见 `allow_file_recovery`
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileMutationPolicy {
     pub allow_confirmed_upload: bool,
@@ -245,6 +209,7 @@ impl FileMutationPolicy {
     }
 
     /// 禁止变更（上传/删除），仍允许安全恢复 — 用于策略测试与部分失败语义。
+    #[cfg(test)]
     pub fn deny_all() -> Self {
         Self {
             allow_confirmed_upload: false,
@@ -298,7 +263,7 @@ impl FileSyncSummaryView {
     /// 由 database 持久化 DTO 映射为类型化 UI 视图。
     ///
     /// `state` 类别无法识别时返回错误，不得静默降级为 Idle/Complete。
-    pub fn from_persisted(summary: &database::sqlite::FileSyncSummary) -> anyhow::Result<Self> {
+    pub fn from_persisted(summary: &models::file_sync::FileSyncSummary) -> anyhow::Result<Self> {
         let state = FileSyncStatus::from_state_name(&summary.state, summary.reason.as_deref())
             .ok_or_else(|| anyhow::anyhow!("未知的文件同步状态类别，拒绝降级展示"))?;
         Ok(Self {
@@ -324,10 +289,7 @@ impl FileSyncSummaryView {
 pub enum DatabaseSyncStatus {
     Idle,
     Syncing,
-    NeedsRemoteInitialization,
-    NeedsRemoteAdoption,
-    RemoteAdoptionBlockedByLocalData,
-    IdentityMismatch,
+    NeedsSetup,
     Conflict,
     PartialFailure,
     PendingLocalChanges,
@@ -340,7 +302,7 @@ pub enum DatabaseSyncStatus {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncCompositeFlags {
     pub running: bool,
-    pub identity_blocked: bool,
+    pub setup_blocked: bool,
     pub partial_failure_count: usize,
     pub database_conflict_count: usize,
     pub file_conflict_count: usize,
@@ -359,19 +321,13 @@ impl SyncCompositeFlags {
         unrecoverable: usize,
         partial_failures: usize,
     ) -> Self {
-        let identity_blocked = matches!(
-            db,
-            DatabaseSyncStatus::NeedsRemoteInitialization
-                | DatabaseSyncStatus::NeedsRemoteAdoption
-                | DatabaseSyncStatus::RemoteAdoptionBlockedByLocalData
-                | DatabaseSyncStatus::IdentityMismatch
-        ) || matches!(
-            file,
-            FileSyncStatus::WaitingForDatabaseIdentity
-                | FileSyncStatus::InitializationRequired
-                | FileSyncStatus::IdentityMismatch
-                | FileSyncStatus::UnidentifiedRemote
-        );
+        let setup_blocked = matches!(db, DatabaseSyncStatus::NeedsSetup)
+            || matches!(
+                file,
+                FileSyncStatus::WaitingForDatabaseSetup
+                    | FileSyncStatus::InitializationRequired
+                    | FileSyncStatus::UnidentifiedRemote
+            );
         let running =
             matches!(db, DatabaseSyncStatus::Syncing) || matches!(file, FileSyncStatus::Syncing);
         let last_error_category = match db {
@@ -383,7 +339,7 @@ impl SyncCompositeFlags {
         };
         Self {
             running,
-            identity_blocked,
+            setup_blocked,
             partial_failure_count: partial_failures,
             database_conflict_count: db_conflicts,
             file_conflict_count: file_conflicts,
@@ -395,7 +351,7 @@ impl SyncCompositeFlags {
 
     /// 是否存在任何需要用户关注的非空 flags。
     pub fn has_attention(&self) -> bool {
-        self.identity_blocked
+        self.setup_blocked
             || self.partial_failure_count > 0
             || self.database_conflict_count > 0
             || self.file_conflict_count > 0
@@ -459,7 +415,7 @@ impl Default for SyncStateInner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use database::sqlite::FileSyncSummary;
+    use models::file_sync::FileSyncSummary;
 
     // ---------- FileLibraryPreflight → FileSyncStatus 一一映射 ----------
 
@@ -470,8 +426,8 @@ mod tests {
             FileSyncStatus::Disabled
         );
         assert_eq!(
-            FileSyncStatus::from_preflight(&FileLibraryPreflight::WaitingForDatabaseIdentity),
-            FileSyncStatus::WaitingForDatabaseIdentity
+            FileSyncStatus::from_preflight(&FileLibraryPreflight::WaitingForDatabaseSetup),
+            FileSyncStatus::WaitingForDatabaseSetup
         );
         assert_eq!(
             FileSyncStatus::from_preflight(&FileLibraryPreflight::InitializationRequired),
@@ -484,7 +440,6 @@ mod tests {
         assert_eq!(
             FileSyncStatus::from_preflight(&FileLibraryPreflight::Ready {
                 file_library_id: "flib-A".to_string(),
-                database_library_id: "dblib-1".to_string(),
             }),
             FileSyncStatus::Syncing
         );
@@ -492,15 +447,6 @@ mod tests {
 
     #[test]
     fn file_sync_status_mapping_drops_sensitive_payloads() {
-        // IdentityMismatch 的两个 library ID 不得进入状态
-        let mismatched = FileSyncStatus::from_preflight(&FileLibraryPreflight::IdentityMismatch {
-            local_db_lib_id: "local-secret".to_string(),
-            remote_db_lib_id: "remote-secret".to_string(),
-        });
-        assert_eq!(mismatched, FileSyncStatus::IdentityMismatch);
-        assert!(!format!("{mismatched:?}").contains("local-secret"));
-        assert!(!format!("{mismatched:?}").contains("remote-secret"));
-
         // 原始错误信息不得进入状态
         let errored = FileSyncStatus::from_preflight(&FileLibraryPreflight::Error(
             "connection refused at /secret/path".to_string(),
@@ -510,17 +456,6 @@ mod tests {
             FileSyncStatus::Error(FileSyncErrorKind::PreflightFailed)
         );
         assert!(!format!("{errored:?}").contains("/secret/path"));
-    }
-
-    #[test]
-    fn file_sync_status_identity_blocked_variants() {
-        assert!(FileSyncStatus::InitializationRequired.is_identity_blocked());
-        assert!(FileSyncStatus::IdentityMismatch.is_identity_blocked());
-        assert!(FileSyncStatus::UnidentifiedRemote.is_identity_blocked());
-        assert!(FileSyncStatus::WaitingForDatabaseIdentity.is_identity_blocked());
-        assert!(!FileSyncStatus::Complete.is_identity_blocked());
-        assert!(!FileSyncStatus::PartialFailure.is_identity_blocked());
-        assert!(!FileSyncStatus::Idle.is_identity_blocked());
     }
 
     // ---------- state / reason 编解码 ----------
@@ -535,10 +470,9 @@ mod tests {
             FileSyncStatus::PartialFailure,
             FileSyncStatus::NeedsAttention,
             FileSyncStatus::Waiting,
-            FileSyncStatus::WaitingForDatabaseIdentity,
+            FileSyncStatus::WaitingForDatabaseSetup,
             FileSyncStatus::InitializationRequired,
             FileSyncStatus::UnidentifiedRemote,
-            FileSyncStatus::IdentityMismatch,
             FileSyncStatus::Error(FileSyncErrorKind::ListFailed),
             FileSyncStatus::Error(FileSyncErrorKind::SummaryPersistFailed),
         ];
@@ -571,9 +505,9 @@ mod tests {
         assert!(!DatabaseDisposition::PartialFailure.allows_remote_delete());
         assert!(!DatabaseDisposition::Error.allows_remote_delete());
         assert!(!DatabaseDisposition::Disabled.allows_remote_delete());
-        assert!(!DatabaseDisposition::InitializationRequired.allows_remote_delete());
-        assert!(!DatabaseDisposition::AdoptionRequired.allows_remote_delete());
-        assert!(!DatabaseDisposition::IdentityMismatch.allows_remote_delete());
+        assert!(!DatabaseDisposition::SetupRequired.allows_remote_delete());
+        assert!(!DatabaseDisposition::SetupRequired.allows_remote_delete());
+        assert!(!DatabaseDisposition::SetupRequired.allows_remote_delete());
         assert!(!DatabaseDisposition::RemoteVersionRegression.allows_remote_delete());
         assert!(DatabaseDisposition::RemoteVersionRegression.allows_file_recovery());
     }
@@ -584,9 +518,9 @@ mod tests {
         assert!(DatabaseDisposition::CompleteReady.allows_file_recovery());
         assert!(DatabaseDisposition::PartialFailure.allows_file_recovery());
         assert!(DatabaseDisposition::Error.allows_file_recovery());
-        assert!(!DatabaseDisposition::InitializationRequired.allows_file_recovery());
-        assert!(!DatabaseDisposition::AdoptionRequired.allows_file_recovery());
-        assert!(!DatabaseDisposition::IdentityMismatch.allows_file_recovery());
+        assert!(!DatabaseDisposition::SetupRequired.allows_file_recovery());
+        assert!(!DatabaseDisposition::SetupRequired.allows_file_recovery());
+        assert!(!DatabaseDisposition::SetupRequired.allows_file_recovery());
         // COORD-001: Disabled 不得冒充 CompleteReady
         assert!(!DatabaseDisposition::Disabled.allows_file_recovery());
         assert!(!DatabaseDisposition::Disabled.allows_confirmed_file_upload());
@@ -609,10 +543,10 @@ mod tests {
         assert_eq!(state.database_sync_status, DatabaseSyncStatus::Conflict);
         assert_eq!(state.file_sync_status, FileSyncStatus::NeedsAttention);
 
-        state.database_sync_status = DatabaseSyncStatus::IdentityMismatch;
-        state.file_sync_status = FileSyncStatus::WaitingForDatabaseIdentity;
+        state.database_sync_status = DatabaseSyncStatus::NeedsSetup;
+        state.file_sync_status = FileSyncStatus::WaitingForDatabaseSetup;
         state.refresh_composite(1, 0, 0, 0, 0);
-        assert!(state.composite.identity_blocked);
+        assert!(state.composite.setup_blocked);
         assert_eq!(state.composite.database_conflict_count, 1);
     }
 
@@ -630,7 +564,7 @@ mod tests {
         assert!(errored.allow_confirmed_upload);
         assert!(!errored.allow_confirmed_delete);
 
-        let mismatch = FileMutationPolicy::from_disposition(DatabaseDisposition::IdentityMismatch);
+        let mismatch = FileMutationPolicy::from_disposition(DatabaseDisposition::SetupRequired);
         assert!(!mismatch.allow_confirmed_upload);
         assert!(!mismatch.allow_confirmed_delete);
         assert!(!mismatch.allow_file_recovery);

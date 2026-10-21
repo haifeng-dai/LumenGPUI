@@ -237,11 +237,15 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncPendingDownload => "待下載",
         I18nKey::SyncUnknownDivergence => "分歧",
         I18nKey::SyncUnrecoverable => "無法恢復",
-        I18nKey::DatabaseSyncInProgress => "資料庫同步進行中",
-        I18nKey::DatabaseSyncNeedsInitialization => "資料庫同步需要初始化確認",
-        I18nKey::DatabaseSyncNeedsAdoption => "資料庫同步需要採用遠端資料庫",
-        I18nKey::DatabaseSyncRemoteAdoptionBlocked => "本機資料庫已有資料，不能採用另一遠端資料庫",
-        I18nKey::DatabaseSyncIdentityMismatch => "資料庫身分不匹配",
+        I18nKey::DatabaseSyncInProgress => "正在同步資料庫…",
+        I18nKey::DatabaseSyncNeedsSetup => "請選擇資料庫同步方向",
+        I18nKey::DatabaseSyncSetupDescription => {
+            "以本機為準會清空並取代雲端全部 Lumen 資料；以雲端為準會取代本機全部文獻、筆記、註記等資料。目標端獨有的紀錄也會刪除。附件檔案保留，缺少的附件依目前下載設定還原。重建雲端前請關閉其他裝置的同步；完成後在其他裝置選擇以雲端為準重新接入。取消不會取代任何資料。"
+        }
+        I18nKey::DatabaseSyncChooseDirection => "同步方向…",
+        I18nKey::DatabaseSyncUseLocal => "以本機覆蓋雲端",
+        I18nKey::DatabaseSyncUseRemote => "以雲端覆蓋本機",
+        I18nKey::DatabaseSyncSetupComplete => "資料庫取代完成，已恢復增量同步",
         I18nKey::DatabaseSyncConflict => "資料庫同步存在衝突",
         I18nKey::DatabaseSyncPartialFailure => "資料庫同步部分失敗",
         I18nKey::DatabaseSyncPendingCount => "待同步的新修改",
@@ -417,11 +421,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::CheckLocalFiles => "校對本機檔案",
         I18nKey::ClearCloudDb => "清空雲端數據庫",
         I18nKey::ClearCloudFiles => "清空雲端檔案",
-        I18nKey::PurgeSyncedDeletions => "清理已刪除資料",
-        I18nKey::PurgeDeletedData => "徹底清理已刪除資料（本機+遠端）",
-        I18nKey::PurgeDeletedDataUnsupported => {
-            "目前不支援安全清理已刪除資料：缺少裝置水位與保留期協定，繼續執行會破壞離線裝置增量同步"
-        }
 
         // File Library Sync Dialog
         I18nKey::FileLibraryInitRequiredTitle => "初始化遠端檔案儲存",
@@ -432,11 +431,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::FileLibraryInitSuccess => "遠端檔案儲存初始化成功",
         I18nKey::FileLibraryInitFailed => "遠端檔案儲存初始化失敗",
         I18nKey::FileLibraryUnidentified => "遠端儲存存在非空未知內容但缺失識別檔案，無法安全同步",
-        I18nKey::FileLibraryIdentityMismatch => {
-            "遠端檔案儲存綁定的資料庫 ID 與目前資料庫不相符，同步已拒絕"
-        }
-
-        // Attachment Instant Restore & Conflict Notifications
         I18nKey::AttachmentRestoring => "正在從遠端復原附件檔案...",
         I18nKey::AttachmentPendingDownloadNotice => "該附件處於隨選下載佇列中，正在嘗試即時復原",
         I18nKey::AttachmentUnrecoverableMissingNotice => "遠端物件不存在，該檔案無法復原",

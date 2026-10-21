@@ -1,130 +1,17 @@
 use rusqlite::{OptionalExtension, Result, Transaction, params};
-use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 use super::Database;
 
-const LIBRARY_ID_KEY: &str = "database_sync_library_id";
+const TARGET_KEY: &str = "database_sync_target";
+const SETUP_PENDING_KEY: &str = "database_sync_setup_pending";
 const LAST_SEQUENCE_KEY: &str = "database_sync_last_sequence";
-const REMOTE_FINGERPRINT_KEY: &str = "database_sync_remote_fingerprint";
 const LAST_SUMMARY_KEY: &str = "database_sync_last_summary";
 
-/// 本地资料库级别的同步位置。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LocalSyncState {
-    pub library_id: Option<String>,
-    pub last_sequence: i64,
-    pub remote_fingerprint: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DatabaseSyncSummary {
-    pub uploaded: usize,
-    #[serde(default)]
-    pub superseded: usize,
-    pub downloaded: usize,
-    pub conflicts: usize,
-    pub failures: usize,
-    /// DB-004: remote.version < synced_version observations this run.
-    #[serde(default)]
-    pub version_regressions: usize,
-    pub complete: bool,
-    pub updated_at: i64,
-    pub identity_error: Option<String>,
-}
-
-/// 持久化的整条记录冲突。记录内容在数据库层保持 JSON 文本，业务层负责反序列化和裁决。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SyncConflict {
-    pub entity_type: String,
-    pub entity_id: String,
-    pub local_record: String,
-    pub remote_record: String,
-    pub remote_version: i64,
-    pub detected_at: i64,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SyncEntityType {
-    Literature,
-    Publication,
-    Author,
-    LiteratureAuthor,
-    Folder,
-    LiteratureFolder,
-    Tag,
-    LiteratureTag,
-    Attachment,
-    Feed,
-    FeedItem,
-    Citation,
-    Annotation,
-    LiteratureNote,
-}
-
-impl SyncEntityType {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Literature => "literatures",
-            Self::Publication => "publications",
-            Self::Author => "authors",
-            Self::LiteratureAuthor => "literature_authors",
-            Self::Folder => "folders",
-            Self::LiteratureFolder => "literature_folders",
-            Self::Tag => "tags",
-            Self::LiteratureTag => "literature_tags",
-            Self::Attachment => "attachments",
-            Self::Feed => "feeds",
-            Self::FeedItem => "feed_items",
-            Self::Citation => "literature_citations",
-            Self::Annotation => "annotations",
-            Self::LiteratureNote => "literature_notes",
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SyncEntityKey {
-    Id(String),
-    Relation { left: String, right: String },
-}
-
-/// Canonical persisted key. Relation IDs are length-prefixed UTF-8 values.
-pub fn canonical_key(key: &SyncEntityKey) -> String {
-    match key {
-        SyncEntityKey::Id(id) => id.clone(),
-        SyncEntityKey::Relation { left, right } => {
-            format!("r1:{}:{}{}:{}", left.len(), left, right.len(), right)
-        }
-    }
-}
-
-pub fn decode_relation_key(value: &str) -> std::result::Result<(String, String), String> {
-    let rest = value
-        .strip_prefix("r1:")
-        .ok_or_else(|| "unsupported relation key version".to_string())?;
-    let (left_len, rest) = rest
-        .split_once(':')
-        .ok_or_else(|| "missing relation key length".to_string())?;
-    let left_len = left_len
-        .parse::<usize>()
-        .map_err(|_| "invalid relation key length".to_string())?;
-    if rest.len() < left_len || !rest.is_char_boundary(left_len) {
-        return Err("truncated relation key".to_string());
-    }
-    let left = &rest[..left_len];
-    let rest = &rest[left_len..];
-    let (right_len, right) = rest
-        .split_once(':')
-        .ok_or_else(|| "missing relation key value".to_string())?;
-    let right_len = right_len
-        .parse::<usize>()
-        .map_err(|_| "invalid relation key length".to_string())?;
-    if right.len() != right_len || !right.is_char_boundary(right_len) {
-        return Err("invalid relation key byte length".to_string());
-    }
-    Ok((left.to_string(), right.to_string()))
-}
+pub use models::sync::{
+    DatabaseSyncSummary, LocalSyncState, SyncConflict, SyncEntityKey, SyncEntityType,
+    canonical_key, decode_relation_key,
+};
 
 impl Database {
     pub fn get_database_sync_summary(&self) -> Result<Option<DatabaseSyncSummary>> {
@@ -254,201 +141,42 @@ impl Database {
     }
     pub fn get_local_sync_state(&self) -> Result<LocalSyncState> {
         self.with_conn(|conn| {
-            let library_id = conn
-                .query_row(
-                    "SELECT value FROM sync_meta WHERE key = ?1",
-                    [LIBRARY_ID_KEY],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let last_sequence = conn
-                .query_row(
-                    "SELECT value FROM sync_meta WHERE key = ?1",
-                    [LAST_SEQUENCE_KEY],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?
-                .map(|value| value.parse().unwrap_or(0))
-                .unwrap_or(0);
-            let remote_fingerprint = conn
-                .query_row(
-                    "SELECT value FROM sync_meta WHERE key = ?1",
-                    [REMOTE_FINGERPRINT_KEY],
-                    |row| row.get(0),
-                )
-                .optional()?;
+            let get = |key: &str| {
+                conn.query_row("SELECT value FROM sync_meta WHERE key = ?1", [key], |row| {
+                    row.get::<_, String>(0)
+                })
+                .optional()
+            };
             Ok(LocalSyncState {
-                library_id,
-                last_sequence,
-                remote_fingerprint,
+                last_sequence: get(LAST_SEQUENCE_KEY)?
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0),
+                target: get(TARGET_KEY)?,
+                setup_pending: get(SETUP_PENDING_KEY)?.as_deref() == Some("1"),
             })
         })
     }
 
-    /// Returns true only for the untouched local database created with the
-    /// built-in default folders and feeds. This is a fact query for the
-    /// services-layer identity planner; it does not decide whether adoption
-    /// is allowed.
-    pub fn is_pristine_library(&self) -> Result<bool> {
+    /// Persist before an explicitly confirmed replacement. A crash or failure
+    /// leaves normal synchronization blocked until the user chooses again.
+    pub fn begin_database_setup(&self) -> Result<u64> {
         self.with_conn(|conn| {
-            let business_tables = [
-                "literatures",
-                "publications",
-                "authors",
-                "literature_authors",
-                "literature_folders",
-                "tags",
-                "literature_tags",
-                "attachments",
-                "feed_items",
-                "literature_citations",
-                "annotations",
-                "literature_notes",
-                "sync_conflicts",
-                "file_library_bindings",
-                "attachment_file_baselines",
-                "attachment_file_conflicts",
-                "attachment_pending_downloads",
-            ];
-            for table in business_tables {
-                let count: i64 =
-                    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                        row.get(0)
-                    })?;
-                if count != 0 {
-                    return Ok(false);
-                }
-            }
-
-            let folders: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM folders
-                 WHERE (id = 'all' AND name = 'All Literature' AND folder_type = 'all'
-                        AND parent_id IS NULL AND is_deleted = 0 AND version = 1)
-                    OR (id = 'uncategorized' AND name = 'Uncategorized'
-                        AND folder_type = 'uncategorized' AND parent_id IS NULL
-                        AND is_deleted = 0 AND version = 1)
-                    OR (id = 'trash' AND name = 'Trash' AND folder_type = 'trash'
-                        AND parent_id IS NULL AND is_deleted = 0 AND version = 1)",
-                [],
-                |row| row.get(0),
-            )?;
-            if folders != 3 {
-                return Ok(false);
-            }
-            let folder_total: i64 =
-                conn.query_row("SELECT COUNT(*) FROM folders", [], |row| row.get(0))?;
-            if folder_total != 3 {
-                return Ok(false);
-            }
-
-            let feeds: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM feeds
-                 WHERE (id = 'all_subs' AND name = 'All Subscriptions'
-                        AND feed_type = 'rss' AND url IS NULL AND update_interval = 24
-                        AND is_deleted = 0 AND version = 1)
-                    OR (id = 'unread' AND name = 'Unread' AND feed_type = 'rss'
-                        AND url IS NULL AND update_interval = 24
-                        AND is_deleted = 0 AND version = 1)",
-                [],
-                |row| row.get(0),
-            )?;
-            if feeds != 2 {
-                return Ok(false);
-            }
-            let feed_total: i64 =
-                conn.query_row("SELECT COUNT(*) FROM feeds", [], |row| row.get(0))?;
-            Ok(feed_total == 2)
+            conn.execute("INSERT INTO sync_meta (key,value) VALUES (?1,'1') ON CONFLICT(key) DO UPDATE SET value='1'", [SETUP_PENDING_KEY])?;
+            Ok(conn.total_changes())
         })
-    }
-
-    pub fn set_local_library_id(&self, library_id: &str) -> Result<()> {
-        self.set_sync_meta(LIBRARY_ID_KEY, library_id)
     }
 
     pub fn set_last_sequence(&self, sequence: i64) -> Result<()> {
         self.set_sync_meta(LAST_SEQUENCE_KEY, &sequence.to_string())
     }
 
-    pub fn set_remote_fingerprint(&self, fingerprint: &str) -> Result<()> {
-        self.set_sync_meta(REMOTE_FINGERPRINT_KEY, fingerprint)
-    }
-
-    /// Reset the local database synchronization position after an explicit
-    /// remote database clear.  The user-confirmed library identity is kept,
-    /// while every local row is conservatively scheduled for a fresh upload.
-    /// Attachment file synchronization state is intentionally untouched.
+    /// Explicit remote clear invalidates the old position and requires a
+    /// fresh user choice; business data and attachment files are retained.
     pub fn reset_database_sync_state_after_remote_clear(&self) -> Result<()> {
         self.with_transaction(|tx| {
-            for table in [
-                "literatures",
-                "publications",
-                "authors",
-                "literature_authors",
-                "folders",
-                "literature_folders",
-                "tags",
-                "literature_tags",
-                "attachments",
-                "feeds",
-                "feed_items",
-                "literature_citations",
-                "annotations",
-                "literature_notes",
-            ] {
-                tx.execute(
-                    &format!("UPDATE {table} SET is_dirty = 1, synced_version = 0"),
-                    [],
-                )?;
-            }
-            tx.execute(
-                "DELETE FROM sync_meta WHERE key IN (?1, ?2)",
-                params![LAST_SEQUENCE_KEY, REMOTE_FINGERPRINT_KEY],
-            )?;
-            tx.execute("DELETE FROM sync_conflicts", [])?;
+            tx.execute("DELETE FROM sync_meta WHERE key IN (?1, ?2)", params![LAST_SEQUENCE_KEY, TARGET_KEY])?;
+            tx.execute("INSERT INTO sync_meta (key,value) VALUES (?1,'1') ON CONFLICT(key) DO UPDATE SET value='1'", [SETUP_PENDING_KEY])?;
             Ok(())
-        })
-    }
-
-    /// Persist the identity and sync position together. This is used only
-    /// after a user-confirmed identity decision or a successful snapshot.
-    pub fn set_identity_state(
-        &self,
-        library_id: &str,
-        fingerprint: &str,
-        last_sequence: i64,
-    ) -> Result<()> {
-        self.with_transaction(|tx| {
-            for (key, value) in [
-                (LIBRARY_ID_KEY, library_id.to_string()),
-                (REMOTE_FINGERPRINT_KEY, fingerprint.to_string()),
-                (LAST_SEQUENCE_KEY, last_sequence.to_string()),
-            ] {
-                tx.execute(
-                    "INSERT INTO sync_meta (key, value) VALUES (?1, ?2)
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    params![key, value],
-                )?;
-            }
-            Ok(())
-        })
-    }
-
-    /// 在同一 SQLite 事务中应用一批远程记录并推进下载位置。
-    ///
-    /// 具体记录的盲写由后续阶段的类型化数据库原语提供；此处只提供
-    /// 不会让 `last_sequence` 独自前进的事务边界。
-    pub fn apply_remote_batch<F, R>(&self, last_sequence: i64, apply: F) -> Result<R>
-    where
-        F: FnOnce(&Transaction<'_>) -> Result<R>,
-    {
-        self.with_transaction(|tx| {
-            let result = apply(tx)?;
-            tx.execute(
-                "INSERT INTO sync_meta (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                params![LAST_SEQUENCE_KEY, last_sequence.to_string()],
-            )?;
-            Ok(result)
         })
     }
 
@@ -494,18 +222,6 @@ impl Database {
                     })
                 })?
                 .collect()
-        })
-    }
-
-    pub fn has_sync_conflict(&self, entity_type: &str, entity_id: &str) -> Result<bool> {
-        self.with_conn(|conn| {
-            conn.query_row(
-                "SELECT 1 FROM sync_conflicts WHERE entity_type = ?1 AND entity_id = ?2 LIMIT 1",
-                params![entity_type, entity_id],
-                |_| Ok(()),
-            )
-            .optional()
-            .map(|value| value.is_some())
         })
     }
 
@@ -636,15 +352,6 @@ mod tests {
     use crate::{Database, SyncEntityKey, SyncEntityType, canonical_key, decode_relation_key};
 
     #[test]
-    fn pristine_library_allows_only_untouched_defaults() {
-        let db = Database::new(":memory:").unwrap();
-        assert!(db.is_pristine_library().unwrap());
-
-        db.create_tag("user tag", None).unwrap();
-        assert!(!db.is_pristine_library().unwrap());
-    }
-
-    #[test]
     fn local_sync_state_and_conflicts_are_persistent() {
         let db = Database::new(":memory:").unwrap();
         assert_eq!(
@@ -652,14 +359,15 @@ mod tests {
             LocalSyncState::default()
         );
 
-        db.set_local_library_id("library-a").unwrap();
+        db.set_sync_meta("database_sync_target", "target-a")
+            .unwrap();
         db.set_last_sequence(42).unwrap();
         assert_eq!(
             db.get_local_sync_state().unwrap(),
             LocalSyncState {
-                library_id: Some("library-a".to_string()),
+                target: Some("target-a".to_string()),
                 last_sequence: 42,
-                remote_fingerprint: None,
+                setup_pending: false,
             }
         );
 
@@ -675,26 +383,6 @@ mod tests {
         assert_eq!(db.list_sync_conflicts().unwrap(), vec![conflict]);
 
         db.delete_sync_conflict("literature", "item-1").unwrap();
-        assert!(db.list_sync_conflicts().unwrap().is_empty());
-    }
-
-    #[test]
-    fn failed_remote_batch_does_not_advance_sequence() {
-        let db = Database::new(":memory:").unwrap();
-        db.set_last_sequence(4).unwrap();
-
-        let result = db.apply_remote_batch(5, |tx| {
-            tx.execute(
-                "INSERT INTO sync_conflicts
-                 (entity_type, entity_id, local_record, remote_record, remote_version, detected_at)
-                 VALUES ('literature', 'rolled-back', '{}', '{}', 1, 1)",
-                [],
-            )?;
-            Err::<(), _>(rusqlite::Error::InvalidQuery)
-        });
-
-        assert!(result.is_err());
-        assert_eq!(db.get_local_sync_state().unwrap().last_sequence, 4);
         assert!(db.list_sync_conflicts().unwrap().is_empty());
     }
 
@@ -843,33 +531,6 @@ mod tests {
             .is_err()
         );
         assert_eq!(db.list_sync_conflicts().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn remote_clear_resets_database_position_without_forgetting_identity() {
-        let db = Database::new(":memory:").unwrap();
-        let tag = db.create_tag("local", None).unwrap();
-        db.set_identity_state("library", "fingerprint", 42).unwrap();
-        db.confirm_uploaded_snapshot(
-            SyncEntityType::Tag,
-            &SyncEntityKey::Id(tag.id.clone()),
-            1,
-            0,
-            7,
-        )
-        .unwrap();
-
-        db.reset_database_sync_state_after_remote_clear().unwrap();
-
-        let state = db.get_local_sync_state().unwrap();
-        assert_eq!(state.library_id.as_deref(), Some("library"));
-        assert_eq!(state.last_sequence, 0);
-        assert_eq!(state.remote_fingerprint, None);
-        assert_eq!(
-            db.get_download_state(SyncEntityType::Tag, &SyncEntityKey::Id(tag.id))
-                .unwrap(),
-            Some((0, true))
-        );
     }
 
     #[test]

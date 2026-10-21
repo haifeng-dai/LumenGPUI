@@ -245,15 +245,17 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncPendingDownload => "Pending download",
         I18nKey::SyncUnknownDivergence => "Divergence",
         I18nKey::SyncUnrecoverable => "Unrecoverable",
-        I18nKey::DatabaseSyncInProgress => {
-            "Database sync is being upgraded; file sync remains available"
+        I18nKey::DatabaseSyncInProgress => "Synchronizing database…",
+        I18nKey::DatabaseSyncNeedsSetup => "Choose database sync direction",
+        I18nKey::DatabaseSyncSetupDescription => {
+            "Use local replaces all Lumen data in the cloud. Use cloud replaces all local literature, notes, annotations and other library records. Records unique to the destination are deleted. Attachment files are kept; missing files follow your download settings. Stop sync on other devices before replacing the cloud, then reconnect them using the cloud copy. Cancel does not replace any data."
         }
-        I18nKey::DatabaseSyncNeedsInitialization => "Database sync needs initialization",
-        I18nKey::DatabaseSyncNeedsAdoption => "Database sync needs remote adoption",
-        I18nKey::DatabaseSyncRemoteAdoptionBlocked => {
-            "Local library contains data and cannot adopt this remote library"
+        I18nKey::DatabaseSyncChooseDirection => "Sync direction…",
+        I18nKey::DatabaseSyncUseLocal => "Replace cloud with local",
+        I18nKey::DatabaseSyncUseRemote => "Replace local with cloud",
+        I18nKey::DatabaseSyncSetupComplete => {
+            "Database replacement completed; incremental sync resumed"
         }
-        I18nKey::DatabaseSyncIdentityMismatch => "Database library identity mismatch",
         I18nKey::DatabaseSyncConflict => "Database sync has conflicts",
         I18nKey::DatabaseSyncPartialFailure => "Database sync partially failed",
         I18nKey::DatabaseSyncPendingCount => "New changes pending",
@@ -298,11 +300,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::CheckLocalFiles => "Check Local Files",
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
-        I18nKey::PurgeSyncedDeletions => "Purge Deleted Data",
-        I18nKey::PurgeDeletedData => "Purge Deleted Data (Local + Remote)",
-        I18nKey::PurgeDeletedDataUnsupported => {
-            "Safe purge of deleted data is currently unsupported: device watermark and retention protocol are missing; continuing would break incremental sync for offline devices"
-        }
 
         // PDF Viewer
         I18nKey::PdfViewerSettings => "PDF Viewer Settings",
@@ -461,11 +458,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::FileLibraryUnidentified => {
             "Remote storage contains non-empty unrecognized files without an identity document; cannot synchronize safely"
         }
-        I18nKey::FileLibraryIdentityMismatch => {
-            "Remote file storage identity does not match current local database library; synchronization refused"
-        }
-
-        // Attachment Instant Restore & Conflict Notifications
         I18nKey::AttachmentRestoring => "Restoring attachment file from remote...",
         I18nKey::AttachmentPendingDownloadNotice => {
             "Attachment is pending on-demand download; attempting instant restore"

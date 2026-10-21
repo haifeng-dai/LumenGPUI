@@ -12,14 +12,6 @@ use uuid::Uuid;
 type AuthorRelationTuple = (String, String, Option<i32>, bool, i32);
 type CommonRelationTuple = (String, String, bool, i32);
 
-struct RelationUpsertData {
-    lit_id: String,
-    target_id: String,
-    sort_order: Option<i32>,
-    is_deleted: bool,
-    version: i32,
-}
-
 #[cfg(test)]
 mod generation_tests {
     use super::*;
@@ -479,76 +471,6 @@ impl Database {
             debug!("数据库: 成功加载 {} 条脏数据文献记录", literatures.len());
             Ok(literatures)
         })
-    }
-
-    pub fn mark_literature_synced(&self, id: &str) -> Result<()> {
-        debug!("数据库: 正在标记文献已同步 (ID: {id})");
-        self.with_conn(|conn| {
-            let rows = conn.execute("UPDATE literatures SET is_dirty = 0 WHERE id = ?1", [id])?;
-            if rows == 0 {
-                warn!("数据库: 标记同步失败，未找到 ID 为 {id} 的记录");
-            } else {
-                debug!("数据库: 文献 {id} 已标记为同步状态");
-            }
-            Ok(())
-        })
-    }
-
-    pub fn purge_synced_deletions(&self) -> Result<usize> {
-        info!("数据库: 正在清理已同步的删除记录");
-        self.with_transaction(|tx| {
-            let mut total = 0;
-            total += tx.execute(
-                "DELETE FROM literatures WHERE is_deleted = 1 AND is_dirty = 0",
-                [],
-            )?;
-            total += tx.execute(
-                "DELETE FROM literature_authors WHERE is_deleted = 1 AND is_dirty = 0",
-                [],
-            )?;
-            total += tx.execute(
-                "DELETE FROM literature_folders WHERE is_deleted = 1 AND is_dirty = 0",
-                [],
-            )?;
-            total += tx.execute(
-                "DELETE FROM literature_tags WHERE is_deleted = 1 AND is_dirty = 0",
-                [],
-            )?;
-            total += tx.execute(
-                "DELETE FROM literature_notes WHERE is_deleted = 1 AND is_dirty = 0",
-                [],
-            )?;
-            info!("数据库: 清理完成，共删除 {total} 条已同步的物理记录");
-            Ok(total)
-        })
-    }
-
-    /// 原子原语：把远程文献盲目 upsert 到本地（覆盖写）。
-    pub fn apply_remote_literature(&self, remote: &Literature) -> Result<()> {
-        self.with_conn(|conn| self.insert_literature_internal(conn, remote))
-    }
-
-    /// 原子原语：版本一致本地无修改时，仅刷新时间戳并清脏标记。
-    pub fn mark_literature_up_to_date(&self, remote: &Literature) -> Result<()> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "UPDATE literatures SET updated_at = ?1, is_dirty = 0 WHERE id = ?2",
-                params![remote.updated_at, remote.id],
-            )?;
-            Ok(())
-        })
-    }
-
-    fn insert_literature_internal(&self, conn: &Connection, lit: &Literature) -> Result<()> {
-        debug!("数据库: 正在执行内部文献插入/更新 (ID: {})", lit.id);
-        // 处理出版源
-        let publication_id = Self::set_publication(conn, lit.publication.as_ref())?;
-
-        conn.execute(
-            "INSERT OR REPLACE INTO literatures (id, title, year, month, day, type, publication_id, volume, issue, pages, abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, is_deleted, version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 0, ?17, ?18, ?19, ?20)",
-            params![lit.id, lit.title, lit.year, lit.month, lit.day, serde_json::to_string(&lit.literature_type).unwrap_or_default().trim_matches('"'), publication_id, lit.volume, lit.issue, lit.pages, lit.abstract_text, lit.doi, lit.arxiv_id, lit.url, lit.rating, lit.reading_status.to_string(), lit.is_deleted, lit.version, lit.created_at, lit.updated_at],
-        )?;
-        Ok(())
     }
 
     fn map_literature_row(conn: &Connection, row: &Row) -> Result<Literature> {
@@ -1057,76 +979,6 @@ impl Database {
         })
     }
 
-    pub fn mark_relation_synced(&self, table: &str, lit_id: &str, target_id: &str) -> Result<()> {
-        debug!(
-            "数据库: 正在标记关联关系已同步 (Table: {table}, LiteratureID: {lit_id}, TargetID: {target_id})"
-        );
-        let id_col = match table {
-            "literature_authors" => "author_id",
-            "literature_folders" => "folder_id",
-            "literature_tags" => "tag_id",
-            _ => return Err(rusqlite::Error::InvalidQuery),
-        };
-        let sql =
-            format!("UPDATE {table} SET is_dirty = 0 WHERE literature_id = ?1 AND {id_col} = ?2");
-        self.with_conn(|conn| {
-            let rows = conn.execute(&sql, [lit_id, target_id])?;
-            if rows == 0 {
-                warn!("数据库: 标记关联同步失败，未找到匹配记录 (Table: {table}, LiteratureID: {lit_id}, TargetID: {target_id})");
-            } else {
-                debug!("数据库: 关联关系标记同步成功");
-            }
-            Ok(())
-        })
-    }
-
-    /// 原子原语：把远程关联盲目 upsert 到本地（覆盖写或插入）。
-    pub fn apply_remote_relation(
-        &self,
-        table: &str,
-        lit_id: &str,
-        target_id: &str,
-        sort_order: Option<i32>,
-        is_deleted: bool,
-        version: i32,
-    ) -> Result<()> {
-        self.with_conn(|conn| {
-            self.upsert_relation_internal(
-                conn,
-                table,
-                RelationUpsertData {
-                    lit_id: lit_id.to_string(),
-                    target_id: target_id.to_string(),
-                    sort_order,
-                    is_deleted,
-                    version,
-                },
-            )
-        })
-    }
-
-    /// 原子原语：关联版本一致且本地无修改时，仅清除 dirty 标记。
-    pub fn mark_relation_up_to_date(
-        &self,
-        table: &str,
-        lit_id: &str,
-        target_id: &str,
-    ) -> Result<()> {
-        let id_col = match table {
-            "literature_authors" => "author_id",
-            "literature_folders" => "folder_id",
-            "literature_tags" => "tag_id",
-            _ => return Err(rusqlite::Error::InvalidQuery),
-        };
-        self.with_conn(|conn| {
-            let sql = format!(
-                "UPDATE {table} SET is_dirty = 0 WHERE literature_id = ?1 AND {id_col} = ?2"
-            );
-            conn.execute(&sql, [lit_id, target_id])?;
-            Ok(())
-        })
-    }
-
     /// 合并文献关联关系（将源文献的关联迁移到目标文献）
     pub fn merge_literature_relations(&self, source_id: &str, target_id: &str) -> Result<()> {
         info!("数据库: 开始合并文献关联关系 ({source_id} -> {target_id})");
@@ -1197,32 +1049,6 @@ impl Database {
 
             Ok(())
         })
-    }
-
-    fn upsert_relation_internal(
-        &self,
-        conn: &Connection,
-        table: &str,
-        data: RelationUpsertData,
-    ) -> Result<()> {
-        debug!(
-            "数据库: 正在执行内部关联 Upsert (Table: {}, LiteratureID: {}, TargetID: {})",
-            table, data.lit_id, data.target_id
-        );
-        let now = Local::now().timestamp();
-        match table {
-            "literature_authors" => {
-                conn.execute("INSERT OR REPLACE INTO literature_authors (literature_id, author_id, sort_order, is_dirty, is_deleted, version, updated_at) VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)", params![data.lit_id, data.target_id, data.sort_order.unwrap_or(0), data.is_deleted, data.version, now])?;
-            }
-            "literature_folders" => {
-                conn.execute("INSERT OR REPLACE INTO literature_folders (literature_id, folder_id, is_dirty, is_deleted, version, updated_at) VALUES (?1, ?2, 0, ?3, ?4, ?5)", params![data.lit_id, data.target_id, data.is_deleted, data.version, now])?;
-            }
-            "literature_tags" => {
-                conn.execute("INSERT OR REPLACE INTO literature_tags (literature_id, tag_id, is_dirty, is_deleted, version, updated_at) VALUES (?1, ?2, 0, ?3, ?4, ?5)", params![data.lit_id, data.target_id, data.is_deleted, data.version, now])?;
-            }
-            _ => {}
-        }
-        Ok(())
     }
 
     /// 内部方法：合并文献标签关联

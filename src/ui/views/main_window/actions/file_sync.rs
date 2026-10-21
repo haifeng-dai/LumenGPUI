@@ -54,9 +54,6 @@ impl Render for FileLibraryIdentityDialog {
             FileLibraryPreflight::UnidentifiedRemote => {
                 t(I18nKey::FileLibraryUnidentified, lang).to_string()
             }
-            FileLibraryPreflight::IdentityMismatch { .. } => {
-                t(I18nKey::FileLibraryIdentityMismatch, lang).to_string()
-            }
             FileLibraryPreflight::Error(e) => e.clone(),
             _ => String::new(),
         };
@@ -68,13 +65,6 @@ impl Render for FileLibraryIdentityDialog {
             FileLibraryPreflight::UnidentifiedRemote => {
                 t(I18nKey::FileLibraryUnidentified, lang).to_string()
             }
-            FileLibraryPreflight::IdentityMismatch {
-                local_db_lib_id,
-                remote_db_lib_id,
-            } => format!(
-                "{}\n(Local: {local_db_lib_id}, Remote: {remote_db_lib_id})",
-                t(I18nKey::FileLibraryIdentityMismatch, lang)
-            ),
             FileLibraryPreflight::Error(e) => e.clone(),
             _ => String::new(),
         });

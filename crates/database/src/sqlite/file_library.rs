@@ -1,117 +1,17 @@
 use super::Database;
 use rusqlite::{OptionalExtension, Result, params};
-use serde::{Deserialize, Serialize};
 
 /// `sync_meta` 中持久化文件同步最近一轮结果的固定 key。
 const FILE_SYNC_LAST_SUMMARY_KEY: &str = "file_sync_last_summary";
 
-/// 文件同步最近一轮结果的纯持久化 DTO。
-///
-/// database 只负责保存/读取与 JSON round-trip，不决定状态、不裁决计数。
-/// `state` / `reason` 为 services 写入的脱敏类别，禁止出现路径、文件名、
-/// object key、URL、版本、hash、账号或 Token。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileSyncSummary {
-    pub uploaded: usize,
-    pub downloaded: usize,
-    pub deleted: usize,
-    pub skipped: usize,
-    pub waiting: usize,
-    pub pending_download: usize,
-    pub unrecoverable_missing: usize,
-    pub conflicts: usize,
-    pub unknown_divergence: usize,
-    pub failures: usize,
-    /// services 编码的脱敏状态类别（如 `complete` / `partial_failure` / `error`）
-    pub state: String,
-    /// services 编码的脱敏原因类别；成功轮次为 `None`
-    pub reason: Option<String>,
-    /// 本轮 run_id（与总轮次日志共用）
-    pub run_id: String,
-    /// 本轮所属文件库；身份未知时为 `None`
-    pub file_library_id: Option<String>,
-    pub updated_at: i64,
-}
+pub use models::file_sync::{
+    AttachmentFileBaseline, AttachmentFileConflict, AttachmentPendingDownload,
+    AttachmentSyncSnapshot, FileLibraryBinding, FileSyncSummary,
+};
 
-/// 附件确认状态快照，供 services 逐项裁决上传/删除门槛。
-///
-/// 由一次查询批量返回，禁止 N+1。database 不做确认裁决。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttachmentSyncSnapshot {
-    pub id: String,
-    pub version: i64,
-    pub synced_version: i64,
-    pub is_dirty: bool,
-    pub is_deleted: bool,
-    pub file_path: String,
-    pub file_name: String,
-}
-
-/// 文件资料库绑定信息
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileLibraryBinding {
-    pub file_library_id: String,
-    pub database_library_id: String,
-    pub backend_kind: String,
-    pub backend_fingerprint: String,
-    pub protocol_version: u32,
-    pub confirmed_at: i64,
-}
-
-/// 附件在特定文件资料库下的基准线状态
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttachmentFileBaseline {
-    pub attachment_id: String,
-    pub file_library_id: String,
-    pub object_key: String,
-    pub remote_version: String,
-    pub local_sha256: String,
-    pub local_presence: bool,
-    pub last_success_at: i64,
-}
-
-/// 附件文件对象冲突 / 未知版本分歧记录
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttachmentFileConflict {
-    pub attachment_id: String,
-    pub file_library_id: String,
-    pub object_key: String,
-    pub remote_version: String,
-    pub local_sha256: String,
-    pub reason: String,
-    pub created_at: i64,
-}
-
-/// 按需下载登记记录
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttachmentPendingDownload {
-    pub attachment_id: String,
-    pub file_library_id: String,
-    pub object_key: String,
-    pub remote_version: String,
-    pub created_at: i64,
-}
-
-/// 纯函数：根据有效的 Attachment ID 生成唯一的对象键。
-///
-/// 格式为 `objects/v1/<attachment_id>`。
-/// 必须是有效 UUID 字符串；空值、含路径分隔符、控制字符或非 UUID 返回错误。
-pub fn object_key_from_attachment_id(attachment_id: &str) -> Result<String, rusqlite::Error> {
-    if attachment_id.is_empty()
-        || attachment_id.contains('/')
-        || attachment_id.contains('\\')
-        || attachment_id
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace())
-    {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
-    let parsed = uuid::Uuid::parse_str(attachment_id).map_err(|_| rusqlite::Error::InvalidQuery)?;
-    let canonical = parsed.to_string();
-    if canonical != attachment_id.to_ascii_lowercase() {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
-    Ok(format!("objects/v1/{canonical}"))
+fn object_key_from_attachment_id(attachment_id: &str) -> Result<String> {
+    models::file_sync::object_key_from_attachment_id(attachment_id)
+        .map_err(|_| rusqlite::Error::InvalidQuery)
 }
 
 impl Database {
@@ -132,23 +32,22 @@ impl Database {
         })
     }
 
-    /// 插入或更新文件库绑定
+    /// 插入或更新文件库绑定。历史 NOT NULL 的 database_library_id 列写空值，
+    /// 不再参与绑定；无需为删除辅助列重建用户数据库。
     pub fn upsert_file_library_binding(&self, binding: &FileLibraryBinding) -> Result<()> {
         self.with_conn(|conn| {
             conn.execute(
                 "INSERT INTO file_library_bindings (
                     file_library_id, database_library_id, backend_kind,
                     backend_fingerprint, protocol_version, confirmed_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                ) VALUES (?1, '', ?2, ?3, ?4, ?5)
                 ON CONFLICT(file_library_id) DO UPDATE SET
-                    database_library_id = excluded.database_library_id,
                     backend_kind = excluded.backend_kind,
                     backend_fingerprint = excluded.backend_fingerprint,
                     protocol_version = excluded.protocol_version,
                     confirmed_at = excluded.confirmed_at",
                 params![
                     binding.file_library_id,
-                    binding.database_library_id,
                     binding.backend_kind,
                     binding.backend_fingerprint,
                     binding.protocol_version,
@@ -166,17 +65,16 @@ impl Database {
     ) -> Result<Option<FileLibraryBinding>> {
         self.with_conn(|conn| {
             conn.query_row(
-                "SELECT file_library_id, database_library_id, backend_kind, backend_fingerprint, protocol_version, confirmed_at
+                "SELECT file_library_id, backend_kind, backend_fingerprint, protocol_version, confirmed_at
                  FROM file_library_bindings WHERE file_library_id = ?1",
                 [file_library_id],
                 |row| {
                     Ok(FileLibraryBinding {
                         file_library_id: row.get(0)?,
-                        database_library_id: row.get(1)?,
-                        backend_kind: row.get(2)?,
-                        backend_fingerprint: row.get(3)?,
-                        protocol_version: row.get(4)?,
-                        confirmed_at: row.get(5)?,
+                        backend_kind: row.get(1)?,
+                        backend_fingerprint: row.get(2)?,
+                        protocol_version: row.get(3)?,
+                        confirmed_at: row.get(4)?,
                     })
                 },
             )
@@ -192,17 +90,16 @@ impl Database {
     ) -> Result<Option<FileLibraryBinding>> {
         self.with_conn(|conn| {
             conn.query_row(
-                "SELECT file_library_id, database_library_id, backend_kind, backend_fingerprint, protocol_version, confirmed_at
+                "SELECT file_library_id, backend_kind, backend_fingerprint, protocol_version, confirmed_at
                  FROM file_library_bindings WHERE backend_kind = ?1 AND backend_fingerprint = ?2",
                 params![backend_kind, backend_fingerprint],
                 |row| {
                     Ok(FileLibraryBinding {
                         file_library_id: row.get(0)?,
-                        database_library_id: row.get(1)?,
-                        backend_kind: row.get(2)?,
-                        backend_fingerprint: row.get(3)?,
-                        protocol_version: row.get(4)?,
-                        confirmed_at: row.get(5)?,
+                        backend_kind: row.get(1)?,
+                        backend_fingerprint: row.get(2)?,
+                        protocol_version: row.get(3)?,
+                        confirmed_at: row.get(4)?,
                     })
                 },
             )
@@ -575,21 +472,6 @@ impl Database {
         })
     }
 
-    /// 删除特定附件、特定文件库下的所有冲突记录
-    pub fn delete_all_file_conflicts(
-        &self,
-        attachment_id: &str,
-        file_library_id: &str,
-    ) -> Result<()> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "DELETE FROM attachment_file_conflicts WHERE attachment_id = ?1 AND file_library_id = ?2",
-                params![attachment_id, file_library_id],
-            )?;
-            Ok(())
-        })
-    }
-
     /// 列出特定文件库下的所有文件冲突记录
     pub fn list_file_conflicts(
         &self,
@@ -924,7 +806,6 @@ mod tests {
 
         let binding_a = FileLibraryBinding {
             file_library_id: "flib-A".to_string(),
-            database_library_id: "dblib-1".to_string(),
             backend_kind: "webdav".to_string(),
             backend_fingerprint: "fp-a".to_string(),
             protocol_version: 1,
@@ -932,7 +813,6 @@ mod tests {
         };
         let binding_b = FileLibraryBinding {
             file_library_id: "flib-B".to_string(),
-            database_library_id: "dblib-1".to_string(),
             backend_kind: "google_drive".to_string(),
             backend_fingerprint: "fp-b".to_string(),
             protocol_version: 1,
@@ -1027,7 +907,6 @@ mod tests {
 
         let binding = FileLibraryBinding {
             file_library_id: "flib-atomic".to_string(),
-            database_library_id: "dblib-1".to_string(),
             backend_kind: "webdav".to_string(),
             backend_fingerprint: "fp".to_string(),
             protocol_version: 1,
@@ -1481,7 +1360,6 @@ mod tests {
         for lib in ["flib-A", "flib-B"] {
             db.upsert_file_library_binding(&FileLibraryBinding {
                 file_library_id: lib.to_string(),
-                database_library_id: "dblib-1".to_string(),
                 backend_kind: "webdav".to_string(),
                 backend_fingerprint: "fp".to_string(),
                 protocol_version: 1,
@@ -1576,7 +1454,6 @@ mod tests {
         for library_id in ["old-a", "old-b"] {
             db.upsert_file_library_binding(&FileLibraryBinding {
                 file_library_id: library_id.to_string(),
-                database_library_id: "db-a".to_string(),
                 backend_kind: "webdav".to_string(),
                 backend_fingerprint: library_id.to_string(),
                 protocol_version: 1,

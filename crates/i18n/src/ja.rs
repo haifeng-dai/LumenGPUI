@@ -247,15 +247,15 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncPendingDownload => "ダウンロード待ち",
         I18nKey::SyncUnknownDivergence => "不一致",
         I18nKey::SyncUnrecoverable => "復元不可",
-        I18nKey::DatabaseSyncInProgress => {
-            "データベース同期をアップグレード中です。ファイル同期は利用できます"
+        I18nKey::DatabaseSyncInProgress => "Synchronizing database…",
+        I18nKey::DatabaseSyncNeedsSetup => "データベース同期の方向を選択",
+        I18nKey::DatabaseSyncSetupDescription => {
+            "選択したコピーで宛先のすべての Lumen データを置き換えます。宛先だけにあるレコードも削除されます。添付ファイルは保持され、不足分はダウンロード設定に従います。クラウドを置き換える前に他の端末の同期を停止し、完了後はクラウドのコピーで再接続してください。キャンセルしてもデータは変更されません。"
         }
-        I18nKey::DatabaseSyncNeedsInitialization => "データベース同期の初期化が必要です",
-        I18nKey::DatabaseSyncNeedsAdoption => "リモートデータベースの採用が必要です",
-        I18nKey::DatabaseSyncRemoteAdoptionBlocked => {
-            "ローカル資料庫にデータがあるため、別のリモート資料庫は採用できません"
-        }
-        I18nKey::DatabaseSyncIdentityMismatch => "データベースの識別子が一致しません",
+        I18nKey::DatabaseSyncChooseDirection => "同期の方向…",
+        I18nKey::DatabaseSyncUseLocal => "ローカルでクラウドを置換",
+        I18nKey::DatabaseSyncUseRemote => "クラウドでローカルを置換",
+        I18nKey::DatabaseSyncSetupComplete => "置換が完了し、同期を再開しました",
         I18nKey::DatabaseSyncConflict => "データベース同期に競合があります",
         I18nKey::DatabaseSyncPartialFailure => "データベース同期が一部失敗しました",
         I18nKey::DatabaseSyncPendingCount => "同期待ちの新しい変更",
@@ -441,11 +441,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::CheckLocalFiles => "Check Local Files",
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
-        I18nKey::PurgeSyncedDeletions => "削除済みデータを整理",
-        I18nKey::PurgeDeletedData => "削除済みデータを完全に整理（ローカル + リモート）",
-        I18nKey::PurgeDeletedDataUnsupported => {
-            "削除済みデータの安全な整理は現在サポートされていません。デバイスの水位と保持期間プロトコルがなく、続行するとオフラインデバイスの増分同期が壊れます"
-        }
 
         // File Library Sync Dialog
         I18nKey::FileLibraryInitRequiredTitle => "リモートファイルストレージの初期化",
@@ -458,11 +453,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::FileLibraryUnidentified => {
             "リモートストレージに識別不能なファイルが存在します。安全のため同期できません"
         }
-        I18nKey::FileLibraryIdentityMismatch => {
-            "リモートファイルストレージのライブラリ ID がローカルと一致しません。同期を拒否しました"
-        }
-
-        // Attachment Instant Restore & Conflict Notifications
         I18nKey::AttachmentRestoring => "リモートから添付ファイルを復元中...",
         I18nKey::AttachmentPendingDownloadNotice => {
             "オンデマンドダウンロード待ちです。即時復元を試行しています"

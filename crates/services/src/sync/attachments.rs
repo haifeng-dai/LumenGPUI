@@ -7,13 +7,13 @@ use crate::runtime::RUNTIME;
 use crate::sync::progress::FileMutationPolicy;
 use anyhow::{Result, anyhow};
 use database::Database;
-use database::sqlite::{
-    AttachmentFileBaseline, AttachmentFileConflict, AttachmentPendingDownload,
-    AttachmentSyncSnapshot, FileLibraryBinding,
-};
 use file::{
     AttachmentBackend, DeleteObjectResult, FileLibraryIdentity, LibraryInspection,
     LocalFileManager, UpdateObjectResult, UploadObjectResult,
+};
+use models::file_sync::{
+    AttachmentFileBaseline, AttachmentFileConflict, AttachmentPendingDownload,
+    AttachmentSyncSnapshot, FileLibraryBinding,
 };
 use sha2::{Digest, Sha256};
 
@@ -32,29 +32,21 @@ use std::sync::{
 pub enum FileLibraryPreflight {
     /// 后端未启用
     BackendDisabled,
-    /// 缺少本地数据库 Library ID，等待数据库同步初始化
-    WaitingForDatabaseIdentity,
+    /// 等待用户完成数据库同步设置
+    WaitingForDatabaseSetup,
     /// 远端明确为空且未初始化，需要用户确认初始化
     InitializationRequired,
     /// 远端存在未知内容但缺失 Identity 文件，不可识别
     UnidentifiedRemote,
-    /// 远端 Identity 中的 Database Library ID 与本地不一致
-    IdentityMismatch {
-        local_db_lib_id: String,
-        remote_db_lib_id: String,
-    },
     /// 远端已正确初始化且匹配，就绪执行文件同步
-    Ready {
-        file_library_id: String,
-        database_library_id: String,
-    },
+    Ready { file_library_id: String },
     /// 探测发生网络或解析错误
     Error(String),
 }
 
 /// 单个附件的文件同步动作计划
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FileActionPlan {
+enum FileActionPlan {
     /// 活跃且本地存在，远端对象不存在：Create-Only 上传
     Upload {
         attachment_id: String,
@@ -103,13 +95,6 @@ pub enum FileActionPlan {
         object_key: String,
         remote_version: String,
         local_sha256: String,
-    },
-    /// 按需下载登记（on-demand 场景）
-    PendingDownload {
-        attachment_id: String,
-        object_key: String,
-        remote_version: String,
-        target_file_name: String,
     },
 }
 
@@ -165,7 +150,6 @@ pub struct PreparedAttachment {
 pub enum PrepareAttachmentErrorKind {
     UnrecoverableMissing,
     Conflict,
-    IdentityMismatch,
     BackendUnavailable,
     LocalWrite,
     InvalidState,
@@ -213,7 +197,6 @@ fn prepare_error(kind: PrepareAttachmentErrorKind, message: impl Into<String>) -
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ReadyFileLibrary {
     file_library_id: String,
-    database_library_id: String,
     backend_kind: String,
     backend_fingerprint: String,
 }
@@ -230,7 +213,7 @@ enum FirstSeenComparisonOutcome {
 }
 
 /// 附件同步服务
-pub struct FileSyncService {
+pub(crate) struct FileSyncService {
     db: Arc<Database>,
     file_manager: LocalFileManager,
     backend: Arc<tokio::sync::Mutex<Box<dyn AttachmentBackend>>>,
@@ -249,7 +232,7 @@ impl std::fmt::Debug for FileSyncService {
 }
 
 impl FileSyncService {
-    pub fn new(
+    pub(crate) fn new(
         db: Arc<Database>,
         file_manager: LocalFileManager,
         backend: Box<dyn AttachmentBackend>,
@@ -266,24 +249,24 @@ impl FileSyncService {
         }
     }
 
-    pub async fn swap_backend(&self, backend: Box<dyn AttachmentBackend>) {
+    pub(crate) async fn swap_backend(&self, backend: Box<dyn AttachmentBackend>) {
         info!("存储管理: [File] 正在更换后端适配器");
         let mut b = self.backend.lock().await;
         *b = backend;
         info!("存储管理: [File] 后端适配器更换完成");
     }
 
-    pub fn set_on_demand(&self, on_demand: bool) {
+    pub(crate) fn set_on_demand(&self, on_demand: bool) {
         debug!("存储管理: [File] 设置按需下载模式: {on_demand}");
         self.on_demand.store(on_demand, Ordering::Relaxed);
     }
 
-    pub fn is_on_demand(&self) -> bool {
+    pub(crate) fn is_on_demand(&self) -> bool {
         self.on_demand.load(Ordering::Relaxed)
     }
 
     /// 查询指定附件在当前 backend 精确绑定文件资料库中的同步/冲突状态。
-    pub async fn get_attachment_sync_issue(
+    pub(crate) async fn get_attachment_sync_issue(
         &self,
         attachment_id: &str,
     ) -> Result<Option<AttachmentSyncIssue>> {
@@ -294,7 +277,7 @@ impl FileSyncService {
     }
 
     /// 查询指定附件在显式指定文件资料库中的同步/冲突状态（不猜测“当前库”）。
-    pub fn sync_issue_in_library(
+    pub(crate) fn sync_issue_in_library(
         &self,
         attachment_id: &str,
         file_library_id: &str,
@@ -338,7 +321,7 @@ impl FileSyncService {
     /// backend switch. This never touches remote objects or attachment
     /// records; the next backend is deliberately treated as a new file
     /// library and establishes its own baseline.
-    pub fn forget_file_library_state(&self) -> Result<()> {
+    pub(crate) fn forget_file_library_state(&self) -> Result<()> {
         self.db.clear_all_file_library_state()?;
         Ok(())
     }
@@ -391,7 +374,7 @@ impl FileSyncService {
     }
 
     /// Resolve one conflict by explicitly keeping the current local bytes.
-    pub async fn resolve_conflict_keep_local(
+    pub(crate) async fn resolve_conflict_keep_local(
         &self,
         attachment_id: &str,
         file_library_id: &str,
@@ -440,7 +423,7 @@ impl FileSyncService {
 
     /// Resolve one conflict by explicitly replacing the local file with the
     /// current remote bytes, after validating both snapshots again.
-    pub async fn resolve_conflict_take_remote(
+    pub(crate) async fn resolve_conflict_take_remote(
         &self,
         attachment_id: &str,
         file_library_id: &str,
@@ -505,7 +488,7 @@ impl FileSyncService {
 
     /// Re-read both sides. Equal bytes establish a new baseline; unequal
     /// bytes refresh the conflict snapshot without choosing either side.
-    pub async fn recheck_conflict(
+    pub(crate) async fn recheck_conflict(
         &self,
         attachment_id: &str,
         file_library_id: &str,
@@ -580,17 +563,8 @@ impl FileSyncService {
     }
 
     async fn ready_file_library(&self) -> Result<ReadyFileLibrary> {
-        let (file_library_id, database_library_id) = match self.preflight().await {
-            FileLibraryPreflight::Ready {
-                file_library_id,
-                database_library_id,
-            } => (file_library_id, database_library_id),
-            FileLibraryPreflight::IdentityMismatch { .. } => {
-                return Err(prepare_error(
-                    PrepareAttachmentErrorKind::IdentityMismatch,
-                    "文件资料库身份不匹配",
-                ));
-            }
+        let file_library_id = match self.preflight().await {
+            FileLibraryPreflight::Ready { file_library_id } => file_library_id,
             FileLibraryPreflight::BackendDisabled => {
                 return Err(prepare_error(
                     PrepareAttachmentErrorKind::BackendUnavailable,
@@ -598,7 +572,7 @@ impl FileSyncService {
                 ));
             }
             FileLibraryPreflight::InitializationRequired
-            | FileLibraryPreflight::WaitingForDatabaseIdentity
+            | FileLibraryPreflight::WaitingForDatabaseSetup
             | FileLibraryPreflight::UnidentifiedRemote => {
                 return Err(prepare_error(
                     PrepareAttachmentErrorKind::InvalidState,
@@ -619,9 +593,7 @@ impl FileSyncService {
                 "缺少当前文件库绑定",
             )
         })?;
-        if binding.file_library_id != file_library_id
-            || binding.database_library_id != database_library_id
-        {
+        if binding.file_library_id != file_library_id {
             return Err(prepare_error(
                 PrepareAttachmentErrorKind::InvalidState,
                 "当前文件库绑定与本轮探测不一致",
@@ -630,7 +602,6 @@ impl FileSyncService {
 
         Ok(ReadyFileLibrary {
             file_library_id,
-            database_library_id,
             backend_kind: binding.backend_kind,
             backend_fingerprint: binding.backend_fingerprint,
         })
@@ -657,12 +628,12 @@ impl FileSyncService {
         Ok(backend)
     }
 
-    pub async fn backend(&self) -> tokio::sync::MutexGuard<'_, Box<dyn AttachmentBackend>> {
+    pub(crate) async fn backend(&self) -> tokio::sync::MutexGuard<'_, Box<dyn AttachmentBackend>> {
         self.backend.lock().await
     }
 
     /// 执行只读 Preflight 探测，确定当前文件资料库状态
-    pub async fn preflight(&self) -> FileLibraryPreflight {
+    pub(crate) async fn preflight(&self) -> FileLibraryPreflight {
         let backend = self.backend().await;
         if !backend.is_enabled() {
             return FileLibraryPreflight::BackendDisabled;
@@ -676,10 +647,9 @@ impl FileSyncService {
             }
         };
 
-        let local_db_lib_id = match local_sync_state.library_id {
-            Some(id) => id,
-            None => return FileLibraryPreflight::WaitingForDatabaseIdentity,
-        };
+        if local_sync_state.target.is_none() || local_sync_state.setup_pending {
+            return FileLibraryPreflight::WaitingForDatabaseSetup;
+        }
 
         let inspection = match backend.inspect_library().await {
             Ok(insp) => insp,
@@ -693,55 +663,40 @@ impl FileSyncService {
             LibraryInspection::MissingEmpty => FileLibraryPreflight::InitializationRequired,
             LibraryInspection::MissingNonEmpty => FileLibraryPreflight::UnidentifiedRemote,
             LibraryInspection::Present(remote_identity) => {
-                if remote_identity.database_library_id != local_db_lib_id {
-                    FileLibraryPreflight::IdentityMismatch {
-                        local_db_lib_id,
-                        remote_db_lib_id: remote_identity.database_library_id,
+                let backend_fp = match backend.configuration_fingerprint().await {
+                    Ok(fp) => fp,
+                    Err(e) => {
+                        return FileLibraryPreflight::Error(format!("获取 backend 指纹失败: {e}"));
                     }
-                } else {
-                    // 使用 backend 自己生成的配置指纹（含 endpoint/path/账户，不含密码）
-                    let backend_fp = match backend.configuration_fingerprint().await {
-                        Ok(fp) => fp,
-                        Err(e) => {
-                            error!("存储管理: [Preflight] 获取 backend 指纹失败: {e}");
-                            return FileLibraryPreflight::Error(format!(
-                                "获取 backend 指纹失败: {e}"
-                            ));
-                        }
-                    };
-                    let binding = FileLibraryBinding {
-                        file_library_id: remote_identity.file_library_id.clone(),
-                        database_library_id: remote_identity.database_library_id.clone(),
-                        backend_kind: backend.name().to_string(),
-                        backend_fingerprint: backend_fp,
-                        protocol_version: remote_identity.protocol_version,
-                        confirmed_at: remote_identity.created_at,
-                    };
-                    if let Err(e) = self.db.upsert_file_library_binding(&binding) {
-                        error!("存储管理: [Preflight] 记录本地资料库绑定失败: {e}");
-                        return FileLibraryPreflight::Error(format!("记录本地绑定失败: {e}"));
-                    }
-
-                    FileLibraryPreflight::Ready {
-                        file_library_id: remote_identity.file_library_id,
-                        database_library_id: remote_identity.database_library_id,
-                    }
+                };
+                let binding = FileLibraryBinding {
+                    file_library_id: remote_identity.file_library_id.clone(),
+                    backend_kind: backend.name().to_string(),
+                    backend_fingerprint: backend_fp,
+                    protocol_version: remote_identity.protocol_version,
+                    confirmed_at: remote_identity.created_at,
+                };
+                if let Err(e) = self.db.upsert_file_library_binding(&binding) {
+                    return FileLibraryPreflight::Error(format!("记录本地绑定失败: {e}"));
+                }
+                FileLibraryPreflight::Ready {
+                    file_library_id: remote_identity.file_library_id,
                 }
             }
         }
     }
 
     /// 用户显式确认后，在远端条件初始化空文件资料库
-    pub async fn confirm_file_library_initialization(&self) -> Result<FileRoundSummary> {
+    pub(crate) async fn confirm_file_library_initialization(&self) -> Result<FileRoundSummary> {
         let backend = self.backend().await;
         if !backend.is_enabled() {
             return Err(anyhow!("文件同步后端未启用"));
         }
 
         let local_sync_state = self.db.get_local_sync_state()?;
-        let local_db_lib_id = local_sync_state
-            .library_id
-            .ok_or_else(|| anyhow!("缺少本地数据库资料库绑定，无法初始化文件库"))?;
+        if local_sync_state.target.is_none() || local_sync_state.setup_pending {
+            return Err(anyhow!("请先完成数据库同步设置"));
+        }
 
         // 严格重新 inspect 确认远端依然为空
         let inspection = backend.inspect_library().await?;
@@ -756,7 +711,6 @@ impl FileSyncService {
         let identity = FileLibraryIdentity {
             protocol_version: 1,
             file_library_id: new_file_library_id.clone(),
-            database_library_id: local_db_lib_id.clone(),
             created_at: now,
         };
 
@@ -766,7 +720,6 @@ impl FileSyncService {
         let backend_fp = backend.configuration_fingerprint().await?;
         let binding = FileLibraryBinding {
             file_library_id: new_file_library_id.clone(),
-            database_library_id: local_db_lib_id,
             backend_kind: backend.name().to_string(),
             backend_fingerprint: backend_fp,
             protocol_version: 1,
@@ -785,20 +738,16 @@ impl FileSyncService {
     ///
     /// `policy` 由协调器依据数据库 disposition 推导（Full）或 `allow_all`（FileOnly）；
     /// 逐附件 `database_confirmed` 仍由 planner 内部计算，二者共同决定上传/删除门槛。
-    pub async fn sync_file_library_round(
+    pub(crate) async fn sync_file_library_round(
         &self,
         policy: FileMutationPolicy,
     ) -> Result<FileRoundSummary> {
         let preflight = self.preflight().await;
-        let (file_library_id, _db_lib_id) = match &preflight {
-            FileLibraryPreflight::Ready {
-                file_library_id,
-                database_library_id,
-            } => (file_library_id.clone(), database_library_id.clone()),
-            other => {
-                info!("存储管理: [Round] 文件同步前置检查未就绪: {other:?}");
+        let file_library_id = match &preflight {
+            FileLibraryPreflight::Ready { file_library_id } => file_library_id.clone(),
+            _ => {
                 return Ok(FileRoundSummary {
-                    preflight: other.clone(),
+                    preflight,
                     uploaded: 0,
                     downloaded: 0,
                     deleted: 0,
@@ -813,7 +762,6 @@ impl FileSyncService {
             }
         };
 
-        // 1. 获取远端对象列表
         let backend = self.backend().await;
         let remote_entries = backend.list_objects().await?;
         drop(backend);
@@ -1231,9 +1179,6 @@ impl FileSyncService {
                 FileActionPlan::UnrecoverableMissing { .. } => {
                     unrecoverable_missing += 1;
                 }
-                FileActionPlan::PendingDownload { .. } => {
-                    pending_download += 1;
-                }
                 FileActionPlan::WaitingForDatabaseConfirmation { .. } => {
                     waiting += 1;
                 }
@@ -1404,7 +1349,7 @@ impl FileSyncService {
     /// 9. 完整计算 temp SHA-256 哈希；
     /// 10. 原子替换前再次复核目标路径状态：若此时出现普通文件绝不覆盖，进行内容比对或记录未知分歧；
     /// 11. 原子落地文件后更新 SQLite baseline 及 Attachment，成功后删除当前库 pending。
-    pub async fn prepare_attachment_for_open(
+    pub(crate) async fn prepare_attachment_for_open(
         &self,
         attachment_id: &str,
     ) -> Result<PreparedAttachment> {
@@ -1434,14 +1379,8 @@ impl FileSyncService {
         }
 
         let ready = self.ready_file_library().await?;
-        if ready.database_library_id.is_empty() {
-            return Err(prepare_error(
-                PrepareAttachmentErrorKind::InvalidState,
-                "文件资料库身份为空",
-            ));
-        }
         let file_library_id = ready.file_library_id.clone();
-        let object_key = database::sqlite::object_key_from_attachment_id(attachment_id)
+        let object_key = models::file_sync::object_key_from_attachment_id(attachment_id)
             .map_err(|_| prepare_error(PrepareAttachmentErrorKind::InvalidState, "无效对象键"))?;
 
         let backend = self.checked_backend(&ready).await?;
@@ -1636,13 +1575,6 @@ impl FileSyncService {
         }
     }
 
-    /// 安全即时下载单个附件（内部委托给 prepare_attachment_for_open）
-    pub async fn download_single_attachment(&self, attachment_id: &str) -> Result<bool> {
-        self.prepare_attachment_for_open(attachment_id)
-            .await
-            .map(|_| true)
-    }
-
     /// FILE-002: 下载临时文件安全落地（prepare 与常规轮次共用）。
     ///
     /// 规则：
@@ -1795,7 +1727,11 @@ impl FileSyncService {
     }
 
     /// 触发执行完整附件同步轮次（仅供 engine 调用）
-    pub async fn test_backend_config(&self, name: &str, config_json: &str) -> anyhow::Result<()> {
+    pub(crate) async fn test_backend_config(
+        &self,
+        name: &str,
+        config_json: &str,
+    ) -> anyhow::Result<()> {
         info!("存储管理: [File] 正在测试后端配置 ({name})");
         let backend = file::create_backend(name, config_json);
         if !backend.is_enabled() {
@@ -1809,7 +1745,7 @@ impl FileSyncService {
     ///
     /// 固定顺序：list_objects 成功 → 每项 delete_object 成功 → preflight Ready
     /// → delete_file_library_state 成功 → Ok。任一步骤失败立即返回 Error。
-    pub async fn clear_remote_files(&self) -> anyhow::Result<()> {
+    pub(crate) async fn clear_remote_files(&self) -> anyhow::Result<()> {
         info!("存储管理: 开始清空远端文件 (开发工具)...");
 
         let backend = self.backend().await;
@@ -1919,7 +1855,7 @@ fn snapshot_database_confirmed(snap: &AttachmentSyncSnapshot) -> bool {
 ///
 /// 上传与 tombstone 删除必须逐附件核验 `database_confirmed`；
 /// 数据库 PartialFailure/Error/身份阻断由 `policy` 的 `allow_confirmed_delete` 统一禁止删除。
-pub fn plan_file_actions(
+fn plan_file_actions(
     snapshots: &[AttachmentSyncSnapshot],
     baselines: &HashMap<String, AttachmentFileBaseline>,
     remote_objects: &HashMap<String, String>,
@@ -1928,7 +1864,7 @@ pub fn plan_file_actions(
     let mut plans = Vec::with_capacity(snapshots.len());
 
     for snap in snapshots {
-        let object_key = match database::sqlite::object_key_from_attachment_id(&snap.id) {
+        let object_key = match models::file_sync::object_key_from_attachment_id(&snap.id) {
             Ok(k) => k,
             Err(_) => {
                 plans.push(FileActionPlan::UnrecoverableMissing {
@@ -3427,7 +3363,6 @@ mod tests {
     // ---------- 首次见库安全比较：可控测试后端（仅存在于测试模块） ----------
 
     const TEST_FILE_LIBRARY_ID: &str = "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b";
-    const TEST_DB_LIBRARY_ID: &str = "db-lib-test-1";
 
     struct TestRemoteObject {
         content: Vec<u8>,
@@ -3496,7 +3431,6 @@ mod tests {
                 Ok(LibraryInspection::Present(FileLibraryIdentity {
                     protocol_version: 1,
                     file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
-                    database_library_id: TEST_DB_LIBRARY_ID.to_string(),
                     created_at: 0,
                 }))
             })
@@ -3690,7 +3624,7 @@ mod tests {
     fn create_test_service(dir: &Path, backend: TestBackend) -> FileSyncService {
         // 默认使用内存数据库；需要模拟数据库写入失败的测试传入文件路径
         let db = Arc::new(Database::new(":memory:").unwrap());
-        db.set_local_library_id(TEST_DB_LIBRARY_ID).unwrap();
+        db.set_sync_meta("database_sync_target", "test").unwrap();
         let file_manager = LocalFileManager::new(dir).unwrap();
         let notify_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         FileSyncService::new(db, file_manager, Box::new(backend), notify_ui)
@@ -3715,7 +3649,7 @@ mod tests {
         backend: TestBackend,
     ) -> FileSyncService {
         let db = Arc::new(Database::new(db_path).unwrap());
-        db.set_local_library_id(TEST_DB_LIBRARY_ID).unwrap();
+        db.set_sync_meta("database_sync_target", "test").unwrap();
         let file_manager = LocalFileManager::new(dir).unwrap();
         let notify_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         FileSyncService::new(db, file_manager, Box::new(backend), notify_ui)
@@ -4094,7 +4028,6 @@ mod tests {
             summary.preflight,
             FileLibraryPreflight::Ready {
                 file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
-                database_library_id: TEST_DB_LIBRARY_ID.to_string(),
             }
         );
         assert_eq!(summary.skipped, 1, "两端一致仅建立 baseline，计入 skipped");
@@ -4804,7 +4737,6 @@ mod tests {
             .db
             .upsert_file_library_binding(&FileLibraryBinding {
                 file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
-                database_library_id: TEST_DB_LIBRARY_ID.to_string(),
                 backend_kind: "test".to_string(),
                 backend_fingerprint: "test-fingerprint".to_string(),
                 protocol_version: 1,
@@ -4815,7 +4747,6 @@ mod tests {
             .db
             .upsert_file_library_binding(&FileLibraryBinding {
                 file_library_id: "flib-other-backend".to_string(),
-                database_library_id: TEST_DB_LIBRARY_ID.to_string(),
                 backend_kind: "webdav".to_string(),
                 backend_fingerprint: "other-fingerprint".to_string(),
                 protocol_version: 1,
@@ -4879,7 +4810,6 @@ mod tests {
             .db
             .upsert_file_library_binding(&FileLibraryBinding {
                 file_library_id: "flib-stale".to_string(),
-                database_library_id: TEST_DB_LIBRARY_ID.to_string(),
                 backend_kind: "test".to_string(),
                 backend_fingerprint: "stale-fingerprint".to_string(),
                 protocol_version: 1,

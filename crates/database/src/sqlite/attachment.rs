@@ -183,14 +183,6 @@ impl Database {
         })
     }
 
-    pub fn mark_attachment_synced(&self, id: &str) -> Result<()> {
-        debug!("数据库: 标记附件为已同步 (ID: {id})");
-        self.with_conn(|conn| {
-            conn.execute("UPDATE attachments SET is_dirty = 0 WHERE id = ?1", [id])?;
-            Ok(())
-        })
-    }
-
     /// 根据文件路径查询附件
     ///
     /// 注意: macOS 文件系统返回的路径是 NFD 格式，而数据库中存储的是 NFC 格式，
@@ -269,57 +261,6 @@ impl Database {
             )?;
             Ok(())
         })
-    }
-
-    /// 清理已同步的删除记录，并返回这些记录的文件路径以便删除物理文件
-    pub fn purge_synced_attachments(&self) -> Result<Vec<String>> {
-        info!("数据库: 正在清理已同步的删除附件记录");
-        self.with_conn(|conn| {
-            let mut paths = Vec::new();
-            let mut stmt = conn.prepare(
-                "SELECT file_path FROM attachments WHERE is_deleted = 1 AND is_dirty = 0",
-            )?;
-            let rows = stmt.query_map([], |row| row.get(0))?;
-            for path in rows {
-                paths.push(path?);
-            }
-
-            let count = conn.execute(
-                "DELETE FROM attachments WHERE is_deleted = 1 AND is_dirty = 0",
-                [],
-            )?;
-            info!("数据库: 已从数据库中彻底删除 {count} 条附件记录");
-            Ok(paths)
-        })
-    }
-
-    /// 原子原语：把远程附件盲目 upsert 到本地（覆盖写）。
-    pub fn apply_remote_attachment(&self, remote: &Attachment) -> Result<()> {
-        self.with_conn(|conn| self.insert_attachment_internal(conn, remote))
-    }
-
-    /// 原子原语：版本一致本地无修改时，仅刷新时间戳/etag 并清脏标记。
-    pub fn mark_attachment_up_to_date(&self, remote: &Attachment) -> Result<()> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "UPDATE attachments SET updated_at = ?1, is_dirty = 0, etag = ?2 WHERE id = ?3",
-                params![remote.updated_at, remote.etag, remote.id],
-            )?;
-            Ok(())
-        })
-    }
-
-    fn insert_attachment_internal(
-        &self,
-        conn: &rusqlite::Connection,
-        att: &Attachment,
-    ) -> Result<()> {
-        debug!("数据库: 正在执行内部附件插入 (ID: {})", att.id);
-        conn.execute(
-            "INSERT OR REPLACE INTO attachments (id, literature_id, file_path, file_name, file_size, mime_type, etag, is_main, is_dirty, is_deleted, version, created_at, updated_at, hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-            params![att.id, att.literature_id, att.file_path, att.file_name, att.file_size as i64, att.mime_type, att.etag, att.is_main, 0, att.is_deleted, att.version, att.created_at, att.updated_at, att.hash],
-        )?;
-        Ok(())
     }
 
     /// 合并附件：将源文献的附件迁移到目标文献
@@ -510,7 +451,14 @@ mod tests {
         assert_eq!(dirty[0].hash, Some("hash-reg".to_string()));
 
         // Mark synced and verify
-        db.mark_attachment_synced("att-reg").unwrap();
+        db.confirm_uploaded_snapshot(
+            crate::SyncEntityType::Attachment,
+            &crate::SyncEntityKey::Id("att-reg".into()),
+            1,
+            0,
+            1,
+        )
+        .unwrap();
         let dirty_after = db.get_dirty_attachments().unwrap();
         assert_eq!(dirty_after.len(), 0);
 

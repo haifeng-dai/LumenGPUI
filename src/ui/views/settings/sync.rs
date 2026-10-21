@@ -388,7 +388,7 @@ impl SettingsWindow {
                                                 cx.spawn(move |cx: &mut AsyncApp| {
                                                     let mut ax = cx.clone();
                                                     async move {
-                                                        let result = file::google_drive::complete_oauth_flow(
+                                                        let result = services::app::MainApp::authorize_google_drive(
                                                             &cfg.google_drive.client_id,
                                                             &cfg.google_drive.client_secret,
                                                         )
@@ -820,6 +820,8 @@ impl SettingsWindow {
                                         }
                                     }),
                             )
+                            .when(cfg!(debug_assertions), |this| {
+                                this
                             .child(
                                 Button::new("clear-local-db")
                                     .label(t(I18nKey::ClearLocalDb, l))
@@ -872,7 +874,7 @@ impl SettingsWindow {
                                                 cx,
                                             ),
                                             Ok(true) => {
-                                                if let Err(e) = app.file_manager.trash_all() {
+                                                if let Err(e) = app.clear_local_files() {
                                                     error!("清空本地文件失败: {e}");
                                                     show_notification(
                                                         NotificationType::Error,
@@ -895,6 +897,7 @@ impl SettingsWindow {
                                         }
                                     }),
                             )
+                            })
                             .child(
                                 Button::new("check-local-files")
                                     .label(t(I18nKey::CheckLocalFiles, l))
@@ -930,6 +933,8 @@ impl SettingsWindow {
                                         }
                                     }),
                             )
+                            .when(cfg!(debug_assertions), |this| {
+                                this
                             .child(
                                 Button::new("clear-cloud-db")
                                     .label(t(I18nKey::ClearCloudDb, l))
@@ -1001,52 +1006,7 @@ impl SettingsWindow {
                                         }
                                     }),
                             )
-                            .child(
-                                Button::new("purge-synced-deletions")
-                                    .label(t(I18nKey::PurgeSyncedDeletions, l))
-                                    .small()
-                                    .text_color(cx.theme().danger)
-                                    .on_click({
-                                        let app = app.clone();
-                                        move |_, _, cx| match app.begin_dangerous_op("purge_synced") {
-                                            Ok(false) => show_notification(
-                                                NotificationType::Warning,
-                                                "危险操作：请在 30 秒内再次点击以确认清理已同步删除数据",
-                                                cx,
-                                            ),
-                                            Ok(true) => match app.purge_synced_deletions() {
-                                                Ok(n) => show_notification(
-                                                    NotificationType::Success,
-                                                    format!("清理已删除数据完成，共 {n} 条"),
-                                                    cx,
-                                                ),
-                                                Err(e) => show_notification(
-                                                    NotificationType::Error,
-                                                    format!("清理已删除数据失败: {e}"),
-                                                    cx,
-                                                ),
-                                            },
-                                            Err(e) => show_notification(
-                                                NotificationType::Error,
-                                                e.to_string(),
-                                                cx,
-                                            ),
-                                        }
-                                    }),
-                            )
-                            .child(
-                                Button::new("purge-deleted-data")
-                                    .label(t(I18nKey::PurgeDeletedData, l))
-                                    .small()
-                                    .text_color(cx.theme().danger)
-                                    .on_click(move |_, _, cx| {
-                                        show_notification(
-                                            NotificationType::Warning,
-                                            t(I18nKey::PurgeDeletedDataUnsupported, l),
-                                            cx,
-                                        );
-                                    }),
-                            )
+                            })
                             .into_any_element()
                     }
                 }))

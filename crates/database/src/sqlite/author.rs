@@ -1,5 +1,5 @@
 use super::Database;
-use log::{debug, info};
+use log::debug;
 use models::Author;
 use rusqlite::{Connection, OptionalExtension, Result, params};
 
@@ -50,58 +50,6 @@ impl Database {
             for a in iter { authors.push(a?); }
             debug!("数据库: 获取到 {} 个待同步作者", authors.len());
             Ok(authors)
-        })
-    }
-
-    pub fn mark_author_synced(&self, id: &str) -> Result<()> {
-        debug!("数据库: 标记作者为已同步 (ID: {id})");
-        self.with_conn(|conn| {
-            conn.execute("UPDATE authors SET is_dirty = 0 WHERE id = ?1", [id])?;
-            Ok(())
-        })
-    }
-
-    /// 原子原语：把远程作者盲目 upsert 到本地（覆盖写或插入）。
-    pub fn apply_remote_author(&self, remote: &Author) -> Result<()> {
-        self.with_conn(|conn| Self::insert_author_internal(conn, remote))
-    }
-
-    /// 原子原语：版本一致且本地无修改时，仅刷新时间戳并清脏标记。
-    pub fn mark_author_up_to_date(&self, remote: &Author) -> Result<()> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "UPDATE authors SET updated_at = ?1, is_dirty = 0 WHERE id = ?2",
-                params![remote.updated_at, remote.id],
-            )?;
-            Ok(())
-        })
-    }
-
-    fn insert_author_internal(conn: &Connection, author: &Author) -> Result<()> {
-        let existing = conn
-            .query_row(
-                "SELECT created_at FROM authors WHERE id=?1",
-                [&author.id],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()?;
-        if let Some(created_at) = existing {
-            conn.execute("UPDATE authors SET first_name=?1,last_name=?2,middle_name=?3,is_dirty=0,is_deleted=?4,version=?5,created_at=?6,updated_at=?7 WHERE id=?8", params![author.first_name,author.last_name,author.middle_name,author.is_deleted,author.version,created_at,author.updated_at,author.id])?;
-        } else {
-            conn.execute("INSERT INTO authors (id, first_name, last_name, middle_name, is_dirty, is_deleted, version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8)", params![author.id, author.first_name, author.last_name, author.middle_name, author.is_deleted, author.version.max(1), author.created_at, author.updated_at])?;
-        }
-        Ok(())
-    }
-
-    pub fn purge_synced_authors(&self) -> Result<usize> {
-        info!("数据库: 正在清理已同步的删除作者记录");
-        self.with_conn(|conn| {
-            let count = conn.execute(
-                "DELETE FROM authors WHERE is_deleted = 1 AND is_dirty = 0",
-                [],
-            )?;
-            info!("数据库: 已清理 {count} 个已同步删除的作者");
-            Ok(count)
         })
     }
 }

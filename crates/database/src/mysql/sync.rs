@@ -77,63 +77,7 @@ where
     result
 }
 
-/// 变化清单支持的实体类别。使用枚举避免把调用方的任意字符串拼进 SQL。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SyncEntityType {
-    Literature,
-    Publication,
-    Author,
-    LiteratureAuthor,
-    Folder,
-    LiteratureFolder,
-    Tag,
-    LiteratureTag,
-    Attachment,
-    Feed,
-    FeedItem,
-    Citation,
-    Annotation,
-    LiteratureNote,
-}
-
-impl SyncEntityType {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Literature => "literatures",
-            Self::Publication => "publications",
-            Self::Author => "authors",
-            Self::LiteratureAuthor => "literature_authors",
-            Self::Folder => "folders",
-            Self::LiteratureFolder => "literature_folders",
-            Self::Tag => "tags",
-            Self::LiteratureTag => "literature_tags",
-            Self::Attachment => "attachments",
-            Self::Feed => "feeds",
-            Self::FeedItem => "feed_items",
-            Self::Citation => "literature_citations",
-            Self::Annotation => "annotations",
-            Self::LiteratureNote => "literature_notes",
-        }
-    }
-
-    /// 主键列顺序，关系表使用复合主键。
-    pub const fn key_columns(self) -> &'static [&'static str] {
-        match self {
-            Self::LiteratureAuthor => &["literature_id", "author_id"],
-            Self::LiteratureFolder => &["literature_id", "folder_id"],
-            Self::LiteratureTag => &["literature_id", "tag_id"],
-            Self::Citation => &["source_id", "target_id"],
-            _ => &["id"],
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RemoteLibraryInfo {
-    pub library_id: String,
-    pub schema_version: i32,
-    pub created_at: i64,
-}
+use crate::SyncEntityType;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RemoteChange {
@@ -679,7 +623,7 @@ impl MySqlManager {
             })
             .await?;
             let mut records = Vec::new();
-            for entity in all_sync_entities() {
+            for entity in SyncEntityType::ALL {
                 let operation = format!("snapshot_read_entity_rows_{}", entity.as_str());
                 records.extend(
                     trace_mysql_operation(run_id, &operation, || async {
@@ -758,7 +702,7 @@ impl MySqlManager {
             let last_sequence = folded.1;
             let mut records = Vec::new();
             for change in folded.0 {
-                let entity = all_sync_entities().into_iter().find(|e| e.as_str() == change.entity_type).ok_or_else(|| anyhow!("unknown remote entity type"))?;
+                let entity = SyncEntityType::ALL.into_iter().find(|e| e.as_str() == change.entity_type).ok_or_else(|| anyhow!("unknown remote entity type"))?;
                 let operation = format!("incremental_read_entity_rows_{}", entity.as_str());
                 let rows = trace_mysql_operation(run_id, &operation, || async {
                     read_entity_rows(&mut conn, entity, Some(&change.entity_id)).await
@@ -920,98 +864,61 @@ impl MySqlManager {
         })
     }
 
-    pub async fn get_library_info(&self) -> Result<Option<RemoteLibraryInfo>> {
-        self.get_library_info_with_context(None).await
-    }
-
-    pub async fn get_library_info_with_context(
-        &self,
-        run_id: Option<&str>,
-    ) -> Result<Option<RemoteLibraryInfo>> {
+    /// Replace all Lumen records in one transaction after explicit user
+    /// confirmation. Unrelated tables are left alone. Versions start at 1;
+    /// every source row receives a change-log entry for subsequent sync.
+    pub async fn replace_sync_snapshot(&self, records: &[crate::RemoteRecord]) -> Result<i64> {
         let pool = self.get_pool().await?;
         let mut conn = pool.get_conn().await?;
-        let row: Option<(String, i32, i64)> = trace_mysql_operation(run_id, "get_library_info", || async {
-            conn.exec_first(
-                "SELECT library_id, schema_version, created_at FROM library_info WHERE singleton = 1",
-                (),
-            )
-            .await
-            .map_err(Into::into)
-        }).await?;
-        Ok(row.map(
-            |(library_id, schema_version, created_at)| RemoteLibraryInfo {
-                library_id,
-                schema_version,
-                created_at,
-            },
-        ))
-    }
-
-    pub async fn initialize_library_info(&self, info: &RemoteLibraryInfo) -> Result<()> {
-        let pool = self.get_pool().await?;
-        let mut conn = pool.get_conn().await?;
-        let existing: Option<String> = conn
-            .exec_first(
-                "SELECT library_id FROM library_info WHERE singleton = 1",
-                (),
+        let mut tx = conn.start_transaction(TxOpts::default()).await?;
+        for entity in SyncEntityType::ALL.iter().rev() {
+            tx.query_drop(format!("DELETE FROM `{}`", entity.as_str()))
+                .await?;
+        }
+        tx.query_drop("DELETE FROM sync_changes").await?;
+        for (index, record) in records.iter().enumerate() {
+            let entity = SyncEntityType::ALL
+                .into_iter()
+                .find(|entity| entity.as_str() == record.entity_type.as_str())
+                .ok_or_else(|| anyhow!("unsupported sync entity"))?;
+            let (table, _, columns) = entity_spec(entity);
+            let value = if entity == SyncEntityType::Annotation {
+                crate::sync_download::normalize_annotation_payload(&record.payload, index)?.1
+            } else {
+                record.payload.clone()
+            };
+            validate_fields(&value, columns)?;
+            let fields = columns
+                .iter()
+                .map(|c| format!("`{c}`"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let values = columns
+                .iter()
+                .map(|c| format!(":{c}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            tx.exec_drop(
+                format!("INSERT INTO `{table}` ({fields}) VALUES ({values})"),
+                typed_params(&value, columns, 1),
             )
             .await?;
-        if let Some(existing) = existing {
-            if existing != info.library_id {
-                return Err(anyhow!("remote library identity mismatch"));
-            }
-            return Ok(());
+            let key = record
+                .canonical_key()
+                .ok_or_else(|| anyhow!("sync record has no key"))?;
+            tx.exec_drop(
+                "INSERT INTO sync_changes (entity_type,entity_id,version) VALUES (?,?,1)",
+                (entity.as_str(), key),
+            )
+            .await?;
         }
-        conn.exec_drop(
-            "INSERT INTO library_info (singleton, library_id, schema_version, created_at)
-             VALUES (1, :id, :schema, :created)",
-            mysql_async::params! {
-                "id" => &info.library_id,
-                "schema" => info.schema_version,
-                "created" => info.created_at,
-            },
-        )
-        .await?;
-        Ok(())
+        let sequence: i64 = tx
+            .query_first("SELECT COALESCE(MAX(sequence),0) FROM sync_changes")
+            .await?
+            .unwrap_or(0);
+        tx.commit().await?;
+        Ok(sequence)
     }
-
-    pub async fn list_changes_after(&self, sequence: u64, limit: u32) -> Result<Vec<RemoteChange>> {
-        let pool = self.get_pool().await?;
-        let mut conn = pool.get_conn().await?;
-        conn.exec_map(
-            "SELECT sequence, entity_type, entity_id, version
-             FROM sync_changes WHERE sequence > :sequence
-             ORDER BY sequence LIMIT :limit",
-            mysql_async::params! { "sequence" => sequence, "limit" => limit },
-            |(sequence, entity_type, entity_id, version)| RemoteChange {
-                sequence,
-                entity_type,
-                entity_id,
-                version,
-            },
-        )
-        .await
-        .map_err(Into::into)
-    }
-}
-
-fn all_sync_entities() -> [SyncEntityType; 14] {
-    [
-        SyncEntityType::Literature,
-        SyncEntityType::Publication,
-        SyncEntityType::Author,
-        SyncEntityType::LiteratureAuthor,
-        SyncEntityType::Folder,
-        SyncEntityType::LiteratureFolder,
-        SyncEntityType::Tag,
-        SyncEntityType::LiteratureTag,
-        SyncEntityType::Attachment,
-        SyncEntityType::Feed,
-        SyncEntityType::FeedItem,
-        SyncEntityType::Citation,
-        SyncEntityType::Annotation,
-        SyncEntityType::LiteratureNote,
-    ]
 }
 
 fn fold_changes(changes: Vec<RemoteChange>, input: u64) -> (Vec<RemoteChange>, u64) {
@@ -1080,7 +987,7 @@ async fn read_entity_rows(
                 .ok_or_else(|| anyhow!("missing remote column {column}"))?;
             payload.insert((*column).to_string(), mysql_json(value));
         }
-        let entity_type = local_entity_type(entity);
+        let entity_type = entity;
         let canonical_payload = if entity_type == crate::SyncEntityType::Annotation {
             let (_, canon_json) = crate::sync_download::normalize_annotation_payload(
                 &JsonValue::Object(payload),
@@ -1100,25 +1007,6 @@ async fn read_entity_rows(
         });
     }
     Ok(records)
-}
-
-fn local_entity_type(entity: SyncEntityType) -> crate::SyncEntityType {
-    match entity {
-        SyncEntityType::Literature => crate::SyncEntityType::Literature,
-        SyncEntityType::Publication => crate::SyncEntityType::Publication,
-        SyncEntityType::Author => crate::SyncEntityType::Author,
-        SyncEntityType::LiteratureAuthor => crate::SyncEntityType::LiteratureAuthor,
-        SyncEntityType::Folder => crate::SyncEntityType::Folder,
-        SyncEntityType::LiteratureFolder => crate::SyncEntityType::LiteratureFolder,
-        SyncEntityType::Tag => crate::SyncEntityType::Tag,
-        SyncEntityType::LiteratureTag => crate::SyncEntityType::LiteratureTag,
-        SyncEntityType::Attachment => crate::SyncEntityType::Attachment,
-        SyncEntityType::Feed => crate::SyncEntityType::Feed,
-        SyncEntityType::FeedItem => crate::SyncEntityType::FeedItem,
-        SyncEntityType::Citation => crate::SyncEntityType::Citation,
-        SyncEntityType::Annotation => crate::SyncEntityType::Annotation,
-        SyncEntityType::LiteratureNote => crate::SyncEntityType::LiteratureNote,
-    }
 }
 
 fn mysql_json(value: MySqlValue) -> JsonValue {

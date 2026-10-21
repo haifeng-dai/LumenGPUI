@@ -142,51 +142,6 @@ impl Database {
         })
     }
 
-    pub fn mark_folder_synced(&self, id: &str) -> Result<()> {
-        debug!("数据库: 标记文件夹为已同步 (ID: {id})");
-        self.with_conn(|conn| {
-            let rows = conn.execute("UPDATE folders SET is_dirty = 0 WHERE id = ?1", [id])?;
-            if rows == 0 {
-                warn!("数据库: 标记文件夹同步失败，未找到 ID 为 {id} 的记录");
-            }
-            Ok(())
-        })
-    }
-
-    /// 原子原语：把远程文件夹盲目 upsert 到本地（覆盖写或插入）。
-    pub fn apply_remote_folder(&self, remote: &Folder) -> Result<()> {
-        self.with_conn(|conn| self.insert_folder_internal(conn, remote))
-    }
-
-    /// 原子原语：版本一致且本地无修改时，仅刷新时间戳并清脏标记。
-    pub fn mark_folder_up_to_date(&self, remote: &Folder) -> Result<()> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "UPDATE folders SET updated_at = ?1, is_dirty = 0 WHERE id = ?2",
-                params![remote.updated_at, remote.id],
-            )?;
-            Ok(())
-        })
-    }
-
-    fn insert_folder_internal(&self, conn: &Connection, folder: &Folder) -> Result<()> {
-        conn.execute(
-            "INSERT OR REPLACE INTO folders (id, name, folder_type, parent_id, is_dirty, is_deleted, version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                folder.id,
-                folder.name,
-                serde_json::to_string(&folder.folder_type).unwrap_or_default().trim_matches('"'),
-                folder.parent_id,
-                0,
-                folder.is_deleted,
-                folder.version,
-                folder.created_at,
-                folder.updated_at,
-            ],
-        )?;
-        Ok(())
-    }
-
     // --- 内部辅助函数 ---
 
     fn map_folder_row(&self, row: &Row) -> Result<Folder> {
@@ -223,17 +178,5 @@ impl Database {
             params![now, id]
         )?;
         Ok(())
-    }
-
-    pub fn purge_synced_folders(&self) -> Result<usize> {
-        info!("数据库: 正在清理已同步的删除文件夹记录");
-        self.with_conn(|conn| {
-            let count = conn.execute(
-                "DELETE FROM folders WHERE is_deleted = 1 AND is_dirty = 0",
-                [],
-            )?;
-            info!("数据库: 已清理 {count} 个已同步删除的文件夹");
-            Ok(count)
-        })
     }
 }

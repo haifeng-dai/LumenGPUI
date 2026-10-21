@@ -152,44 +152,6 @@ impl Database {
             rows.collect()
         })
     }
-
-    pub fn mark_note_synced(&self, id: &str) -> Result<()> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "UPDATE literature_notes SET is_dirty = 0 WHERE id = ?1",
-                [id],
-            )?;
-            Ok(())
-        })
-    }
-
-    /// 原子原语：把远程笔记盲目 upsert 到本地（覆盖写或插入）。
-    pub fn apply_remote_note(&self, remote: &LiteratureNote) -> Result<()> {
-        self.with_conn(|conn| {
-            let n = conn.execute(
-                "UPDATE literature_notes SET literature_id = ?1, title = ?2, content = ?3, sort_order = ?4, updated_at = ?5, is_deleted = ?6, version = ?7, is_dirty = 0 WHERE id = ?8",
-                params![remote.literature_id, remote.title, remote.content, remote.sort_order, remote.updated_at, remote.is_deleted, remote.version, remote.id],
-            )?;
-            if n == 0 {
-                conn.execute(
-                    "INSERT INTO literature_notes (id, literature_id, title, content, sort_order, created_at, updated_at, is_deleted, is_dirty, version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)",
-                    params![remote.id, remote.literature_id, remote.title, remote.content, remote.sort_order, remote.created_at, remote.updated_at, remote.is_deleted, remote.version],
-                )?;
-            }
-            Ok(())
-        })
-    }
-
-    /// 原子原语：版本一致且本地无修改时，仅刷新时间戳并清脏标记。
-    pub fn mark_note_up_to_date(&self, remote: &LiteratureNote) -> Result<()> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "UPDATE literature_notes SET updated_at = ?1, is_dirty = 0 WHERE id = ?2",
-                params![remote.updated_at, remote.id],
-            )?;
-            Ok(())
-        })
-    }
 }
 
 /// 在事务内触发 literatures.version+1

@@ -64,14 +64,7 @@ impl Render for LiteraturePanel {
         let database_sync_tooltip = match &sync_status {
             DatabaseSyncStatus::Idle => None,
             DatabaseSyncStatus::Syncing => Some(I18nKey::DatabaseSyncInProgress),
-            DatabaseSyncStatus::NeedsRemoteInitialization => {
-                Some(I18nKey::DatabaseSyncNeedsInitialization)
-            }
-            DatabaseSyncStatus::NeedsRemoteAdoption => Some(I18nKey::DatabaseSyncNeedsAdoption),
-            DatabaseSyncStatus::RemoteAdoptionBlockedByLocalData => {
-                Some(I18nKey::DatabaseSyncRemoteAdoptionBlocked)
-            }
-            DatabaseSyncStatus::IdentityMismatch => Some(I18nKey::DatabaseSyncIdentityMismatch),
+            DatabaseSyncStatus::NeedsSetup => Some(I18nKey::DatabaseSyncNeedsSetup),
             DatabaseSyncStatus::Conflict => Some(I18nKey::DatabaseSyncConflict),
             DatabaseSyncStatus::PartialFailure => Some(I18nKey::DatabaseSyncPartialFailure),
             DatabaseSyncStatus::PendingLocalChanges => {
@@ -821,6 +814,7 @@ impl Render for LiteraturePanel {
             .child(
                 h_flex()
                     .flex_shrink_0()
+                    .flex_wrap()
                     .px_4()
                     .py_2()
                     .gap_2()
@@ -834,10 +828,7 @@ impl Render for LiteraturePanel {
                             DatabaseSyncStatus::Syncing => Icon::new(IconName::LoaderCircle)
                                 .small()
                                 .text_color(theme.primary),
-                            DatabaseSyncStatus::NeedsRemoteInitialization
-                            | DatabaseSyncStatus::NeedsRemoteAdoption
-                            | DatabaseSyncStatus::RemoteAdoptionBlockedByLocalData
-                            | DatabaseSyncStatus::IdentityMismatch
+                            DatabaseSyncStatus::NeedsSetup
                             | DatabaseSyncStatus::Conflict
                             | DatabaseSyncStatus::PartialFailure
                             | DatabaseSyncStatus::PendingLocalChanges
@@ -877,6 +868,21 @@ impl Render for LiteraturePanel {
                                         }
                                     }
                                     cx.notify();
+                                })),
+                        )
+                    })
+                    .when(self.app.sync_service.is_sync_enabled(), |el| {
+                        el.child(
+                            Button::new("btn-sync-direction")
+                                .label(t(I18nKey::DatabaseSyncChooseDirection, lang))
+                                .ghost()
+                                .xsmall()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(parent) = this.parent_view.upgrade() {
+                                        parent.update(cx, |window, cx| {
+                                            window.open_database_sync_action(DatabaseSyncStatus::NeedsSetup, cx);
+                                        });
+                                    }
                                 })),
                         )
                     })
@@ -942,7 +948,6 @@ impl Render for LiteraturePanel {
                                     let preflight = app.file_library_preflight().await;
                                     match preflight {
                                         services::sync::FileLibraryPreflight::InitializationRequired
-                                        | services::sync::FileLibraryPreflight::IdentityMismatch { .. }
                                         | services::sync::FileLibraryPreflight::UnidentifiedRemote
                                         | services::sync::FileLibraryPreflight::Error(_) => {
                                             if let Some(parent) = parent.upgrade() {

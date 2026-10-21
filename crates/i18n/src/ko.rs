@@ -243,15 +243,15 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncPendingDownload => "다운로드 대기",
         I18nKey::SyncUnknownDivergence => "불일치",
         I18nKey::SyncUnrecoverable => "복구 불가",
-        I18nKey::DatabaseSyncInProgress => {
-            "데이터베이스 동기화를 업그레이드하는 중입니다. 파일 동기화는 계속 사용할 수 있습니다"
+        I18nKey::DatabaseSyncInProgress => "Synchronizing database…",
+        I18nKey::DatabaseSyncNeedsSetup => "데이터베이스 동기화 방향 선택",
+        I18nKey::DatabaseSyncSetupDescription => {
+            "선택한 사본으로 대상의 모든 Lumen 데이터를 교체하며 대상에만 있는 항목도 삭제합니다. 첨부 파일은 유지되고 누락된 파일은 다운로드 설정을 따릅니다. 클라우드를 교체하기 전에 다른 기기의 동기화를 중지하고 완료 후 클라우드 사본으로 다시 연결하세요. 취소해도 데이터는 변경되지 않습니다."
         }
-        I18nKey::DatabaseSyncNeedsInitialization => "데이터베이스 동기화 초기화가 필요합니다",
-        I18nKey::DatabaseSyncNeedsAdoption => "원격 데이터베이스 채택이 필요합니다",
-        I18nKey::DatabaseSyncRemoteAdoptionBlocked => {
-            "로컬 라이브러리에 데이터가 있어 다른 원격 라이브러리를 채택할 수 없습니다"
-        }
-        I18nKey::DatabaseSyncIdentityMismatch => "데이터베이스 ID가 일치하지 않습니다",
+        I18nKey::DatabaseSyncChooseDirection => "동기화 방향…",
+        I18nKey::DatabaseSyncUseLocal => "로컬로 클라우드 교체",
+        I18nKey::DatabaseSyncUseRemote => "클라우드로 로컬 교체",
+        I18nKey::DatabaseSyncSetupComplete => "데이터베이스 교체 완료; 동기화 재개",
         I18nKey::DatabaseSyncConflict => "데이터베이스 동기화 충돌",
         I18nKey::DatabaseSyncPartialFailure => "데이터베이스 동기화 일부 실패",
         I18nKey::DatabaseSyncPendingCount => "동기화 대기 중인 새 변경",
@@ -435,11 +435,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::CheckLocalFiles => "Check Local Files",
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
-        I18nKey::PurgeSyncedDeletions => "삭제된 데이터 정리",
-        I18nKey::PurgeDeletedData => "삭제된 데이터 완전 정리 (로컬 + 원격)",
-        I18nKey::PurgeDeletedDataUnsupported => {
-            "삭제된 데이터의 안전한 정리는 현재 지원되지 않습니다. 기기 워터마크 및 보존 기간 프로토콜이 없어 계속하면 오프라인 기기의 증분 동기화가 손상됩니다"
-        }
 
         // File Library Sync Dialog
         I18nKey::FileLibraryInitRequiredTitle => "원격 파일 저장소 초기화",
@@ -452,11 +447,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::FileLibraryUnidentified => {
             "원격 저장소에 식별되지 않은 파일이 존재합니다. 안전을 위해 동기화할 수 없습니다"
         }
-        I18nKey::FileLibraryIdentityMismatch => {
-            "원격 파일 저장소의 라이브러리 ID가 로컬 데이터베이스와 일치하지 않아 동기화가 거부되었습니다"
-        }
-
-        // Attachment Instant Restore & Conflict Notifications
         I18nKey::AttachmentRestoring => "원격에서 첨부파일 복원 중...",
         I18nKey::AttachmentPendingDownloadNotice => {
             "주문형 다운로드 대기 중입니다. 즉시 복원을 시도합니다"

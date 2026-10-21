@@ -236,11 +236,15 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncPendingDownload => "待下载",
         I18nKey::SyncUnknownDivergence => "分歧",
         I18nKey::SyncUnrecoverable => "无法恢复",
-        I18nKey::DatabaseSyncInProgress => "数据库同步进行中",
-        I18nKey::DatabaseSyncNeedsInitialization => "数据库同步需要初始化确认",
-        I18nKey::DatabaseSyncNeedsAdoption => "数据库同步需要采用远端资料库",
-        I18nKey::DatabaseSyncRemoteAdoptionBlocked => "本地资料库已有数据，不能采用另一远端资料库",
-        I18nKey::DatabaseSyncIdentityMismatch => "资料库身份不匹配",
+        I18nKey::DatabaseSyncInProgress => "正在同步数据库…",
+        I18nKey::DatabaseSyncNeedsSetup => "请选择数据库同步方向",
+        I18nKey::DatabaseSyncSetupDescription => {
+            "以本地为准将清空并替换云端的全部 Lumen 数据；以云端为准将替换本地的全部文献、笔记、批注等数据。目标端独有的记录也会删除。附件文件保留，缺失附件按当前下载设置恢复。重建云端前请关闭其他设备的同步；完成后在其他设备选择以云端为准重新接入。取消不会替换任何数据。"
+        }
+        I18nKey::DatabaseSyncChooseDirection => "同步方向…",
+        I18nKey::DatabaseSyncUseLocal => "用本地覆盖云端",
+        I18nKey::DatabaseSyncUseRemote => "用云端覆盖本地",
+        I18nKey::DatabaseSyncSetupComplete => "数据库替换完成，已恢复增量同步",
         I18nKey::DatabaseSyncConflict => "数据库同步存在冲突",
         I18nKey::DatabaseSyncPartialFailure => "数据库同步部分失败",
         I18nKey::DatabaseSyncPendingCount => "待同步的新修改",
@@ -283,11 +287,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::CheckLocalFiles => "校对本地文件",
         I18nKey::ClearCloudDb => "清空云数据库",
         I18nKey::ClearCloudFiles => "清空云端文件",
-        I18nKey::PurgeSyncedDeletions => "清理已删除数据",
-        I18nKey::PurgeDeletedData => "彻底清理已删除数据（本地+远程）",
-        I18nKey::PurgeDeletedDataUnsupported => {
-            "当前不支持安全清理已删除数据：缺少设备水位与保留期协议，继续执行会破坏离线设备增量同步"
-        }
 
         // PDF Viewer
         I18nKey::PdfViewerSettings => "PDF 阅读器设置",
@@ -434,11 +433,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::FileLibraryInitSuccess => "远端文件存储初始化成功",
         I18nKey::FileLibraryInitFailed => "远端文件存储初始化失败",
         I18nKey::FileLibraryUnidentified => "远端存储存在非空未知内容但缺失识别文件，无法安全同步",
-        I18nKey::FileLibraryIdentityMismatch => {
-            "远端文件存储绑定的资料库 ID 与当前数据库不匹配，同步已拒绝"
-        }
-
-        // Attachment Instant Restore & Conflict Notifications
         I18nKey::AttachmentRestoring => "正在从远端恢复附件文件...",
         I18nKey::AttachmentPendingDownloadNotice => "该附件处于按需下载队列中，正在尝试即时恢复",
         I18nKey::AttachmentUnrecoverableMissingNotice => "远端对象不存在，该文件无法恢复",
