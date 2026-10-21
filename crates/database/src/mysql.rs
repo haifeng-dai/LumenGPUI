@@ -133,7 +133,6 @@ impl MySqlManager {
         let pool = self.get_pool().await?;
         let mut conn = pool.get_conn().await?;
         let _: Option<i32> = conn.query_first("SELECT 1").await?;
-        self.ensure_remote_tables().await?;
         Ok(())
     }
 

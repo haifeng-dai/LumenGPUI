@@ -365,6 +365,7 @@ pub enum I18nKey {
     DatabaseSyncInProgress,
     DatabaseSyncNeedsInitialization,
     DatabaseSyncNeedsAdoption,
+    DatabaseSyncRemoteAdoptionBlocked,
     DatabaseSyncIdentityMismatch,
     DatabaseSyncConflict,
     DatabaseSyncPartialFailure,

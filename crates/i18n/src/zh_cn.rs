@@ -239,6 +239,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DatabaseSyncInProgress => "数据库同步进行中",
         I18nKey::DatabaseSyncNeedsInitialization => "数据库同步需要初始化确认",
         I18nKey::DatabaseSyncNeedsAdoption => "数据库同步需要采用远端资料库",
+        I18nKey::DatabaseSyncRemoteAdoptionBlocked => "本地资料库已有数据，不能采用另一远端资料库",
         I18nKey::DatabaseSyncIdentityMismatch => "资料库身份不匹配",
         I18nKey::DatabaseSyncConflict => "数据库同步存在冲突",
         I18nKey::DatabaseSyncPartialFailure => "数据库同步部分失败",

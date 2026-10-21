@@ -254,6 +254,9 @@ pub fn translate(key: I18nKey) -> &'static str {
         }
         I18nKey::DatabaseSyncNeedsInitialization => "Требуется инициализация синхронизации",
         I18nKey::DatabaseSyncNeedsAdoption => "Требуется принять удалённую базу",
+        I18nKey::DatabaseSyncRemoteAdoptionBlocked => {
+            "Локальная библиотека содержит данные и не может принять другую удалённую библиотеку"
+        }
         I18nKey::DatabaseSyncIdentityMismatch => "Идентификатор библиотеки не совпадает",
         I18nKey::DatabaseSyncConflict => "Конфликты синхронизации базы данных",
         I18nKey::DatabaseSyncPartialFailure => "Частичная ошибка синхронизации",

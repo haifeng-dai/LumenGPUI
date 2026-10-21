@@ -248,6 +248,9 @@ pub fn translate(key: I18nKey) -> &'static str {
         }
         I18nKey::DatabaseSyncNeedsInitialization => "데이터베이스 동기화 초기화가 필요합니다",
         I18nKey::DatabaseSyncNeedsAdoption => "원격 데이터베이스 채택이 필요합니다",
+        I18nKey::DatabaseSyncRemoteAdoptionBlocked => {
+            "로컬 라이브러리에 데이터가 있어 다른 원격 라이브러리를 채택할 수 없습니다"
+        }
         I18nKey::DatabaseSyncIdentityMismatch => "데이터베이스 ID가 일치하지 않습니다",
         I18nKey::DatabaseSyncConflict => "데이터베이스 동기화 충돌",
         I18nKey::DatabaseSyncPartialFailure => "데이터베이스 동기화 일부 실패",

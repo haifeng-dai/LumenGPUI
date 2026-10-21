@@ -16,6 +16,9 @@ pub struct AppConfig {
     pub log_level: String, // "debug", "info", "warn", "error"
     #[serde(default)]
     pub notification_level: String, // "all", "warn", "error"
+    /// 总同步会话开关。关闭时同步配置仅作为候选配置保存，后台不得启动传输。
+    #[serde(default)]
+    pub sync_enabled: bool,
     pub ui: UiConfig,
     pub webdav: WebDavConfig,
     pub google_drive: GoogleDriveConfig,

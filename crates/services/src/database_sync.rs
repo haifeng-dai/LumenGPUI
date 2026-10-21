@@ -175,6 +175,7 @@ struct UploadProgress {
 pub enum IdentityDecision {
     NeedsRemoteInitialization,
     NeedsRemoteAdoption { library_id: String },
+    RemoteAdoptionBlockedByLocalData,
     Mismatch { local_id: String, remote_id: String },
     Ready { full_snapshot_required: bool },
 }
@@ -398,6 +399,7 @@ impl DatabaseSyncService {
         match identity {
             IdentityDecision::NeedsRemoteInitialization
             | IdentityDecision::NeedsRemoteAdoption { .. }
+            | IdentityDecision::RemoteAdoptionBlockedByLocalData
             | IdentityDecision::Mismatch { .. } => {
                 self.set_status(match identity {
                     IdentityDecision::NeedsRemoteInitialization => {
@@ -405,6 +407,9 @@ impl DatabaseSyncService {
                     }
                     IdentityDecision::NeedsRemoteAdoption { .. } => {
                         DatabaseSyncStatus::NeedsRemoteAdoption
+                    }
+                    IdentityDecision::RemoteAdoptionBlockedByLocalData => {
+                        DatabaseSyncStatus::RemoteAdoptionBlockedByLocalData
                     }
                     _ => DatabaseSyncStatus::IdentityMismatch,
                 });
@@ -498,9 +503,15 @@ impl DatabaseSyncService {
         let remote = get_library_info(mysql, context).await?;
         let decision = match (local.library_id, remote) {
             (_, None) => IdentityDecision::NeedsRemoteInitialization,
-            (None, Some(remote)) => IdentityDecision::NeedsRemoteAdoption {
-                library_id: remote.library_id,
-            },
+            (None, Some(remote)) => {
+                if self.db.is_pristine_library()? {
+                    IdentityDecision::NeedsRemoteAdoption {
+                        library_id: remote.library_id,
+                    }
+                } else {
+                    IdentityDecision::RemoteAdoptionBlockedByLocalData
+                }
+            }
             (Some(local_id), Some(remote)) if local_id != remote.library_id => {
                 IdentityDecision::Mismatch {
                     local_id,
@@ -603,6 +614,11 @@ impl DatabaseSyncService {
             .as_ref()
             .ok_or_else(|| anyhow!("remote reader is not configured"))?;
         let local = self.db.get_local_sync_state()?;
+        if !self.db.is_pristine_library()? {
+            return Err(anyhow!(
+                "cannot adopt a remote library into a local library with user data"
+            ));
+        }
         let remote = mysql
             .get_library_info()
             .await?
@@ -1296,6 +1312,7 @@ fn apply_persistent_db_conflict_overlay(
     match status {
         DatabaseSyncStatus::NeedsRemoteInitialization
         | DatabaseSyncStatus::NeedsRemoteAdoption
+        | DatabaseSyncStatus::RemoteAdoptionBlockedByLocalData
         | DatabaseSyncStatus::IdentityMismatch
         | DatabaseSyncStatus::Error(_) => status,
         // 冲突真源优先于 Idle/Pending/Regression，不得被安静轮次吞掉
@@ -1313,6 +1330,9 @@ fn status_for_run(result: &DatabaseSyncRunResult) -> DatabaseSyncStatus {
         }
         Some(IdentityDecision::NeedsRemoteAdoption { .. }) => {
             return DatabaseSyncStatus::NeedsRemoteAdoption;
+        }
+        Some(IdentityDecision::RemoteAdoptionBlockedByLocalData) => {
+            return DatabaseSyncStatus::RemoteAdoptionBlockedByLocalData;
         }
         Some(IdentityDecision::Mismatch { .. }) => {
             return DatabaseSyncStatus::IdentityMismatch;

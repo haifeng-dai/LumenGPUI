@@ -240,6 +240,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DatabaseSyncInProgress => "資料庫同步進行中",
         I18nKey::DatabaseSyncNeedsInitialization => "資料庫同步需要初始化確認",
         I18nKey::DatabaseSyncNeedsAdoption => "資料庫同步需要採用遠端資料庫",
+        I18nKey::DatabaseSyncRemoteAdoptionBlocked => "本機資料庫已有資料，不能採用另一遠端資料庫",
         I18nKey::DatabaseSyncIdentityMismatch => "資料庫身分不匹配",
         I18nKey::DatabaseSyncConflict => "資料庫同步存在衝突",
         I18nKey::DatabaseSyncPartialFailure => "資料庫同步部分失敗",

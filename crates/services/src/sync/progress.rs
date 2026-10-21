@@ -326,6 +326,7 @@ pub enum DatabaseSyncStatus {
     Syncing,
     NeedsRemoteInitialization,
     NeedsRemoteAdoption,
+    RemoteAdoptionBlockedByLocalData,
     IdentityMismatch,
     Conflict,
     PartialFailure,
@@ -362,6 +363,7 @@ impl SyncCompositeFlags {
             db,
             DatabaseSyncStatus::NeedsRemoteInitialization
                 | DatabaseSyncStatus::NeedsRemoteAdoption
+                | DatabaseSyncStatus::RemoteAdoptionBlockedByLocalData
                 | DatabaseSyncStatus::IdentityMismatch
         ) || matches!(
             file,

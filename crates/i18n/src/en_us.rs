@@ -250,6 +250,9 @@ pub fn translate(key: I18nKey) -> &'static str {
         }
         I18nKey::DatabaseSyncNeedsInitialization => "Database sync needs initialization",
         I18nKey::DatabaseSyncNeedsAdoption => "Database sync needs remote adoption",
+        I18nKey::DatabaseSyncRemoteAdoptionBlocked => {
+            "Local library contains data and cannot adopt this remote library"
+        }
         I18nKey::DatabaseSyncIdentityMismatch => "Database library identity mismatch",
         I18nKey::DatabaseSyncConflict => "Database sync has conflicts",
         I18nKey::DatabaseSyncPartialFailure => "Database sync partially failed",

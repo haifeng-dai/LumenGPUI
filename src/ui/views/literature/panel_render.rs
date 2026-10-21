@@ -68,6 +68,9 @@ impl Render for LiteraturePanel {
                 Some(I18nKey::DatabaseSyncNeedsInitialization)
             }
             DatabaseSyncStatus::NeedsRemoteAdoption => Some(I18nKey::DatabaseSyncNeedsAdoption),
+            DatabaseSyncStatus::RemoteAdoptionBlockedByLocalData => {
+                Some(I18nKey::DatabaseSyncRemoteAdoptionBlocked)
+            }
             DatabaseSyncStatus::IdentityMismatch => Some(I18nKey::DatabaseSyncIdentityMismatch),
             DatabaseSyncStatus::Conflict => Some(I18nKey::DatabaseSyncConflict),
             DatabaseSyncStatus::PartialFailure => Some(I18nKey::DatabaseSyncPartialFailure),
@@ -833,6 +836,7 @@ impl Render for LiteraturePanel {
                                 .text_color(theme.primary),
                             DatabaseSyncStatus::NeedsRemoteInitialization
                             | DatabaseSyncStatus::NeedsRemoteAdoption
+                            | DatabaseSyncStatus::RemoteAdoptionBlockedByLocalData
                             | DatabaseSyncStatus::IdentityMismatch
                             | DatabaseSyncStatus::Conflict
                             | DatabaseSyncStatus::PartialFailure

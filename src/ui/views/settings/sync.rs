@@ -25,6 +25,20 @@ impl SettingsWindow {
     pub(super) fn sync_page(&self, app: Arc<MainApp>, cx: &mut Context<Self>) -> SettingPage {
         let weak = cx.entity().downgrade();
         let l = lang(cx);
+        if cx.global::<ConfigStore>().inner.sync_enabled {
+            return SettingPage::new(t(I18nKey::Sync, l))
+                .icon(Icon::new(IconName::Cloud))
+                .group(
+                    SettingGroup::new()
+                        .title(t(I18nKey::Sync, l))
+                        .item(switch_setting_item(
+                            "sync-session-switch",
+                            |_| "关闭同步后才可修改同步配置".into(),
+                            config_bool(|c| c.sync_enabled),
+                            set_config_bool(|c| &mut c.sync_enabled),
+                        )),
+                );
+        }
         let webdav_password_draft = self.webdav_password_draft.clone();
         let google_drive_refresh_token_draft = self.google_drive_refresh_token_draft.clone();
 
@@ -192,6 +206,7 @@ impl SettingsWindow {
                                             webdav_password_draft.clone();
                                         move |_, window, cx| {
                                             let cfg = cx.global::<ConfigStore>().inner.clone();
+                                            let tested_webdav = cfg.webdav.clone();
                                             let app = app.clone();
                                             let weak = weak.clone();
                                             let webdav_password_draft =
@@ -205,6 +220,7 @@ impl SettingsWindow {
                                                         .read()
                                                         .unwrap()
                                                         .clone();
+                                                    let tested_password = webdav_password.clone();
                                                     let res = app
                                                         .test_webdav_config(
                                                             cfg.webdav.endpoint,
@@ -218,6 +234,10 @@ impl SettingsWindow {
                                                         if let Some(this) = weak.upgrade() {
                                                             this.update(cx, |this, cx| {
                                                                 this.webdav_tested = is_ok;
+                                                                this.webdav_tested_config = is_ok.then_some((
+                                                                    tested_webdav.clone(),
+                                                                    tested_password.clone(),
+                                                                ));
                                                                 if let Err(ref e) = res {
                                                                     crate::ui::notification::show_notification(crate::ui::notification::NotificationType::Error, format!("{}: {}", t(I18nKey::ConnectionFailed, l), e), cx);
                                                                 }
@@ -414,6 +434,12 @@ impl SettingsWindow {
             SettingGroup::new()
                 .title(t(I18nKey::DatabaseSettings, l))
                 .item(switch_setting_item(
+                    "sync-session-switch",
+                    |_| "开启同步".into(),
+                    config_bool(|c| c.sync_enabled),
+                    set_config_bool(|c| &mut c.sync_enabled),
+                ))
+                .item(switch_setting_item(
                     "db-remote-switch",
                     |l| t(I18nKey::UseRemoteDatabase, l).into(),
                     config_bool(|c| c.database.use_remote),
@@ -585,6 +611,7 @@ impl SettingsWindow {
                                         let weak = weak.clone();
                                         move |_, window, cx| {
                                             let cfg = cx.global::<ConfigStore>().inner.database.clone();
+                                            let tested_cfg = cfg.clone();
                                             let app = app.clone();
                                             let weak = weak.clone();
                                             let handle = window.window_handle();
@@ -598,6 +625,8 @@ impl SettingsWindow {
                                                         if let Some(this) = weak.upgrade() {
                                                             this.update(cx, |this, cx| {
                                                                 this.db_tested = is_ok;
+                                                                this.db_tested_config =
+                                                                    is_ok.then_some(tested_cfg.clone());
                                                                 if let Err(ref e) = res {
                                                                     crate::ui::notification::show_notification(crate::ui::notification::NotificationType::Error, format!("{}: {}", t(I18nKey::ConnectionFailed, l), e), cx);
                                                                 }

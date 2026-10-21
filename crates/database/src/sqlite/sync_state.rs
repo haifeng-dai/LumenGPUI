@@ -285,6 +285,82 @@ impl Database {
         })
     }
 
+    /// Returns true only for the untouched local database created with the
+    /// built-in default folders and feeds. This is a fact query for the
+    /// services-layer identity planner; it does not decide whether adoption
+    /// is allowed.
+    pub fn is_pristine_library(&self) -> Result<bool> {
+        self.with_conn(|conn| {
+            let business_tables = [
+                "literatures",
+                "publications",
+                "authors",
+                "literature_authors",
+                "literature_folders",
+                "tags",
+                "literature_tags",
+                "attachments",
+                "feed_items",
+                "literature_citations",
+                "annotations",
+                "literature_notes",
+                "sync_conflicts",
+                "file_library_bindings",
+                "attachment_file_baselines",
+                "attachment_file_conflicts",
+                "attachment_pending_downloads",
+            ];
+            for table in business_tables {
+                let count: i64 =
+                    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                        row.get(0)
+                    })?;
+                if count != 0 {
+                    return Ok(false);
+                }
+            }
+
+            let folders: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM folders
+                 WHERE (id = 'all' AND name = 'All Literature' AND folder_type = 'all'
+                        AND parent_id IS NULL AND is_deleted = 0 AND version = 1)
+                    OR (id = 'uncategorized' AND name = 'Uncategorized'
+                        AND folder_type = 'uncategorized' AND parent_id IS NULL
+                        AND is_deleted = 0 AND version = 1)
+                    OR (id = 'trash' AND name = 'Trash' AND folder_type = 'trash'
+                        AND parent_id IS NULL AND is_deleted = 0 AND version = 1)",
+                [],
+                |row| row.get(0),
+            )?;
+            if folders != 3 {
+                return Ok(false);
+            }
+            let folder_total: i64 =
+                conn.query_row("SELECT COUNT(*) FROM folders", [], |row| row.get(0))?;
+            if folder_total != 3 {
+                return Ok(false);
+            }
+
+            let feeds: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM feeds
+                 WHERE (id = 'all_subs' AND name = 'All Subscriptions'
+                        AND feed_type = 'rss' AND url IS NULL AND update_interval = 24
+                        AND is_deleted = 0 AND version = 1)
+                    OR (id = 'unread' AND name = 'Unread' AND feed_type = 'rss'
+                        AND url IS NULL AND update_interval = 24
+                        AND is_deleted = 0 AND version = 1)",
+                [],
+                |row| row.get(0),
+            )?;
+            if feeds != 2 {
+                return Ok(false);
+            }
+            let feed_total: i64 =
+                conn.query_row("SELECT COUNT(*) FROM feeds", [], |row| row.get(0))?;
+            Ok(feed_total == 2)
+        })
+    }
+
     pub fn set_local_library_id(&self, library_id: &str) -> Result<()> {
         self.set_sync_meta(LIBRARY_ID_KEY, library_id)
     }
@@ -558,6 +634,15 @@ fn key_sql(
 mod tests {
     use super::{LocalSyncState, SyncConflict};
     use crate::{Database, SyncEntityKey, SyncEntityType, canonical_key, decode_relation_key};
+
+    #[test]
+    fn pristine_library_allows_only_untouched_defaults() {
+        let db = Database::new(":memory:").unwrap();
+        assert!(db.is_pristine_library().unwrap());
+
+        db.create_tag("user tag", None).unwrap();
+        assert!(!db.is_pristine_library().unwrap());
+    }
 
     #[test]
     fn local_sync_state_and_conflicts_are_persistent() {

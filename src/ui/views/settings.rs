@@ -55,8 +55,10 @@ pub struct SettingsWindow {
     // Test results
     webdav_tested: bool,
     webdav_test_result: Option<Result<(), String>>,
+    webdav_tested_config: Option<(models::config::WebDavConfig, String)>,
     db_tested: bool,
     db_test_result: Option<Result<(), String>>,
+    db_tested_config: Option<models::config::DatabaseConfig>,
 
     // AI Backends state
     ai_entries: Vec<translate::AiBackendEntry>,
@@ -290,8 +292,10 @@ impl SettingsWindow {
 
             webdav_tested: false,
             webdav_test_result: None,
+            webdav_tested_config: None,
             db_tested: false,
             db_test_result: None,
+            db_tested_config: None,
 
             ai_entries,
             ai_edit_target: None,
@@ -323,14 +327,71 @@ impl SettingsWindow {
             .unwrap()
             .clone();
 
-        cx.set_global(ConfigStore {
-            inner: new_config.clone(),
-        });
-        self.app.notify_ui_changed();
+        let sync_candidate_changed = self.initial_config.database != new_config.database
+            || self.initial_config.webdav != new_config.webdav
+            || self.initial_config.google_drive != new_config.google_drive;
+        let activating = !self.initial_config.sync_enabled && new_config.sync_enabled;
+        if (sync_candidate_changed || activating)
+            && self.db_tested_config.as_ref() != Some(&new_config.database)
+        {
+            crate::ui::notification::show_notification(
+                crate::ui::notification::NotificationType::Warning,
+                "请先成功测试当前数据库同步配置",
+                cx,
+            );
+            return;
+        }
+        if (sync_candidate_changed || activating)
+            && new_config.webdav.enabled
+            && self.webdav_tested_config.as_ref()
+                != Some(&(
+                    new_config.webdav.clone(),
+                    new_local_state.webdav_password.clone(),
+                ))
+        {
+            crate::ui::notification::show_notification(
+                crate::ui::notification::NotificationType::Warning,
+                "请先成功测试当前 WebDAV 配置",
+                cx,
+            );
+            return;
+        }
+        if (sync_candidate_changed || activating)
+            && new_config.google_drive.enabled
+            && (!new_config.google_drive.authorized
+                || new_local_state.google_drive_refresh_token.is_empty())
+        {
+            crate::ui::notification::show_notification(
+                crate::ui::notification::NotificationType::Warning,
+                "请先完成当前 Google Drive 配置的授权",
+                cx,
+            );
+            return;
+        }
 
-        if let Err(e) = self.app.commit_settings_config(new_config, new_local_state) {
+        let disabling_sync = self.initial_config.sync_enabled && !new_config.sync_enabled;
+        if disabling_sync {
+            self.app.begin_disable_sync_session();
+        }
+        if let Err(e) = self
+            .app
+            .commit_settings_config(new_config.clone(), new_local_state)
+        {
+            if disabling_sync {
+                self.app.cancel_disable_sync_session();
+            }
             error!("更新配置失败: {e}");
         } else {
+            cx.set_global(ConfigStore { inner: new_config });
+            self.app.notify_ui_changed();
+            if disabling_sync {
+                let app = self.app.clone();
+                crate::RUNTIME.spawn(async move {
+                    if let Err(error) = app.wait_for_sync_quiescence().await {
+                        error!("停止同步失败: {error}");
+                    }
+                });
+            }
             self.app.clear_language_preview();
             self.saved_flag
                 .store(true, std::sync::atomic::Ordering::SeqCst);

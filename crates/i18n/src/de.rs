@@ -254,6 +254,9 @@ pub fn translate(key: I18nKey) -> &'static str {
             "Datenbanksynchronisierung muss initialisiert werden"
         }
         I18nKey::DatabaseSyncNeedsAdoption => "Datenbanksynchronisierung muss übernommen werden",
+        I18nKey::DatabaseSyncRemoteAdoptionBlocked => {
+            "Die lokale Bibliothek enthält Daten und kann diese entfernte Bibliothek nicht übernehmen"
+        }
         I18nKey::DatabaseSyncIdentityMismatch => "Datenbankidentität stimmt nicht überein",
         I18nKey::DatabaseSyncConflict => "Konflikte bei der Datenbanksynchronisierung",
         I18nKey::DatabaseSyncPartialFailure => "Datenbanksynchronisierung teilweise fehlgeschlagen",

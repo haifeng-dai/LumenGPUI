@@ -252,6 +252,9 @@ pub fn translate(key: I18nKey) -> &'static str {
         }
         I18nKey::DatabaseSyncNeedsInitialization => "データベース同期の初期化が必要です",
         I18nKey::DatabaseSyncNeedsAdoption => "リモートデータベースの採用が必要です",
+        I18nKey::DatabaseSyncRemoteAdoptionBlocked => {
+            "ローカル資料庫にデータがあるため、別のリモート資料庫は採用できません"
+        }
         I18nKey::DatabaseSyncIdentityMismatch => "データベースの識別子が一致しません",
         I18nKey::DatabaseSyncConflict => "データベース同期に競合があります",
         I18nKey::DatabaseSyncPartialFailure => "データベース同期が一部失敗しました",

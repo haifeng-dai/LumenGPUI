@@ -334,6 +334,251 @@ impl FileSyncService {
             .map_err(Into::into)
     }
 
+    /// Forget all local file-library synchronization state for an explicit
+    /// backend switch. This never touches remote objects or attachment
+    /// records; the next backend is deliberately treated as a new file
+    /// library and establishes its own baseline.
+    pub fn forget_file_library_state(&self) -> Result<()> {
+        self.db.clear_all_file_library_state()?;
+        Ok(())
+    }
+
+    async fn conflict_context(
+        &self,
+        attachment_id: &str,
+        file_library_id: &str,
+        reason: &str,
+    ) -> Result<(
+        Attachment,
+        AttachmentFileConflict,
+        ReadyFileLibrary,
+        PathBuf,
+    )> {
+        let ready = self.ready_file_library().await?;
+        if ready.file_library_id != file_library_id {
+            anyhow::bail!("当前文件库已变化");
+        }
+        let conflict = self
+            .db
+            .get_attachment_file_conflicts(attachment_id, file_library_id)?
+            .into_iter()
+            .find(|item| item.reason == reason)
+            .ok_or_else(|| anyhow!("冲突记录已不存在"))?;
+        let attachment = self
+            .db
+            .get_attachment(attachment_id)?
+            .ok_or_else(|| anyhow!("附件记录不存在"))?;
+        let path = PathBuf::from(&attachment.file_path);
+        Ok((attachment, conflict, ready, path))
+    }
+
+    async fn current_remote_version(
+        &self,
+        ready: &ReadyFileLibrary,
+        object_key: &str,
+    ) -> Result<String> {
+        let backend = self.checked_backend(ready).await?;
+        let entries = backend.list_objects().await?;
+        drop(backend);
+        let mut matches = entries
+            .into_iter()
+            .filter(|entry| entry.object_key == object_key);
+        let entry = matches.next().ok_or_else(|| anyhow!("远端对象不存在"))?;
+        if matches.next().is_some() || entry.remote_version.is_empty() {
+            anyhow::bail!("远端对象版本不确定");
+        }
+        Ok(entry.remote_version)
+    }
+
+    /// Resolve one conflict by explicitly keeping the current local bytes.
+    pub async fn resolve_conflict_keep_local(
+        &self,
+        attachment_id: &str,
+        file_library_id: &str,
+        reason: &str,
+    ) -> Result<()> {
+        let (attachment, conflict, ready, path) = self
+            .conflict_context(attachment_id, file_library_id, reason)
+            .await?;
+        if classify_local_file(&path) != LocalFileState::RegularFile {
+            anyhow::bail!("本地文件不可用");
+        }
+        let local_hash = compute_file_hash(&path)?;
+        if local_hash != conflict.local_sha256 {
+            anyhow::bail!("本地文件已变化，请先重新检查");
+        }
+        let remote_version = self
+            .current_remote_version(&ready, &conflict.object_key)
+            .await?;
+        if remote_version != conflict.remote_version {
+            anyhow::bail!("远端文件已变化，请先重新检查");
+        }
+        let backend = self.checked_backend(&ready).await?;
+        let result = backend
+            .update_object_if_version(conflict.object_key.clone(), path.clone(), remote_version)
+            .await?;
+        drop(backend);
+        let new_remote_version = match result {
+            UpdateObjectResult::Updated(version) if !version.is_empty() => version,
+            UpdateObjectResult::VersionConflict => anyhow::bail!("远端文件已变化，请先重新检查"),
+            UpdateObjectResult::Unsupported => anyhow::bail!("当前后端不支持安全的条件更新"),
+            _ => anyhow::bail!("远端更新未完成"),
+        };
+        if compute_file_hash(&path)? != local_hash {
+            anyhow::bail!("上传期间本地文件已变化，冲突保留");
+        }
+        self.db.apply_prepared_attachment_success(
+            attachment_id,
+            file_library_id,
+            &conflict.object_key,
+            &new_remote_version,
+            &local_hash,
+            &attachment.file_path,
+        )?;
+        Ok(())
+    }
+
+    /// Resolve one conflict by explicitly replacing the local file with the
+    /// current remote bytes, after validating both snapshots again.
+    pub async fn resolve_conflict_take_remote(
+        &self,
+        attachment_id: &str,
+        file_library_id: &str,
+        reason: &str,
+    ) -> Result<()> {
+        let (_attachment, conflict, ready, path) = self
+            .conflict_context(attachment_id, file_library_id, reason)
+            .await?;
+        if classify_local_file(&path) != LocalFileState::RegularFile {
+            anyhow::bail!("本地文件不可用");
+        }
+        let local_hash = compute_file_hash(&path)?;
+        if local_hash != conflict.local_sha256 {
+            anyhow::bail!("本地文件已变化，请先重新检查");
+        }
+        let remote_version = self
+            .current_remote_version(&ready, &conflict.object_key)
+            .await?;
+        if remote_version != conflict.remote_version {
+            anyhow::bail!("远端文件已变化，请先重新检查");
+        }
+        let parent = path
+            .parent()
+            .ok_or_else(|| anyhow!("本地文件路径无父目录"))?;
+        let temp = parent.join(format!(".tmp.conflict.{}", uuid::Uuid::new_v4()));
+        let backend = self.checked_backend(&ready).await?;
+        let downloaded = match backend
+            .download_object(conflict.object_key.clone(), temp.clone())
+            .await
+        {
+            Ok(version) => version,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&temp).await;
+                return Err(error);
+            }
+        };
+        drop(backend);
+        let downloaded = match downloaded {
+            Some(version) => version,
+            None => {
+                let _ = tokio::fs::remove_file(&temp).await;
+                anyhow::bail!("远端对象不存在");
+            }
+        };
+        match self
+            .land_downloaded_object(
+                attachment_id,
+                file_library_id,
+                &conflict.object_key,
+                &temp,
+                &path,
+                &remote_version,
+                &downloaded,
+                Some(&local_hash),
+            )
+            .await
+        {
+            SafeDownloadLandOutcome::Replaced | SafeDownloadLandOutcome::AdoptedExisting => Ok(()),
+            _ => anyhow::bail!("远端文件未能安全替换本地文件，冲突保留"),
+        }
+    }
+
+    /// Re-read both sides. Equal bytes establish a new baseline; unequal
+    /// bytes refresh the conflict snapshot without choosing either side.
+    pub async fn recheck_conflict(
+        &self,
+        attachment_id: &str,
+        file_library_id: &str,
+        reason: &str,
+    ) -> Result<bool> {
+        let (attachment, conflict, ready, path) = self
+            .conflict_context(attachment_id, file_library_id, reason)
+            .await?;
+        if classify_local_file(&path) != LocalFileState::RegularFile {
+            anyhow::bail!("本地文件不可用");
+        }
+        let local_hash = compute_file_hash(&path)?;
+        let remote_version = self
+            .current_remote_version(&ready, &conflict.object_key)
+            .await?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| anyhow!("本地文件路径无父目录"))?;
+        let temp = parent.join(format!(".tmp.recheck.{}", uuid::Uuid::new_v4()));
+        let backend = self.checked_backend(&ready).await?;
+        let downloaded = match backend
+            .download_object(conflict.object_key.clone(), temp.clone())
+            .await
+        {
+            Ok(version) => version,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&temp).await;
+                return Err(error);
+            }
+        };
+        drop(backend);
+        let downloaded = match downloaded {
+            Some(version) => version,
+            None => {
+                let _ = tokio::fs::remove_file(&temp).await;
+                anyhow::bail!("远端对象不存在");
+            }
+        };
+        if downloaded != remote_version {
+            let _ = tokio::fs::remove_file(&temp).await;
+            anyhow::bail!("远端文件已变化，请重试");
+        }
+        let remote_hash = match compute_file_hash(&temp) {
+            Ok(hash) => hash,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&temp).await;
+                return Err(error.into());
+            }
+        };
+        let _ = tokio::fs::remove_file(&temp).await;
+        if remote_hash == local_hash {
+            self.db.apply_prepared_attachment_success(
+                attachment_id,
+                file_library_id,
+                &conflict.object_key,
+                &remote_version,
+                &local_hash,
+                &attachment.file_path,
+            )?;
+            return Ok(true);
+        }
+        self.db.upsert_file_conflict(&AttachmentFileConflict {
+            attachment_id: attachment_id.to_string(),
+            file_library_id: file_library_id.to_string(),
+            object_key: conflict.object_key,
+            remote_version,
+            local_sha256: local_hash,
+            reason: reason.to_string(),
+            created_at: chrono::Utc::now().timestamp(),
+        })?;
+        Ok(false)
+    }
+
     async fn ready_file_library(&self) -> Result<ReadyFileLibrary> {
         let (file_library_id, database_library_id) = match self.preflight().await {
             FileLibraryPreflight::Ready {
@@ -3481,6 +3726,346 @@ mod tests {
             .unwrap()
             .filter_map(|entry| entry.ok())
             .all(|entry| !entry.file_name().to_string_lossy().starts_with(".tmp."))
+    }
+
+    fn insert_file_conflict(
+        service: &FileSyncService,
+        attachment_id: &str,
+        object_key: &str,
+        path: &Path,
+        remote_version: &str,
+        reason: &str,
+    ) {
+        service
+            .db
+            .upsert_file_conflict(&AttachmentFileConflict {
+                attachment_id: attachment_id.to_string(),
+                file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
+                object_key: object_key.to_string(),
+                remote_version: remote_version.to_string(),
+                local_sha256: compute_file_hash(path).unwrap(),
+                reason: reason.to_string(),
+                created_at: 0,
+            })
+            .unwrap();
+    }
+
+    fn assert_conflict_remains(service: &FileSyncService, attachment_id: &str, reason: &str) {
+        assert!(
+            service
+                .db
+                .get_attachment_file_conflicts(attachment_id, TEST_FILE_LIBRARY_ID)
+                .unwrap()
+                .iter()
+                .any(|conflict| conflict.reason == reason)
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_conflict_keep_local_updates_remote_and_commits_baseline() {
+        let dir = temp_test_dir("resolve-keep-local");
+        let attachment_id = uuid::Uuid::new_v4().to_string();
+        let object_key = format!("objects/v1/{attachment_id}");
+        let formal = dir.join("paper.pdf");
+        std::fs::write(&formal, b"local choice").unwrap();
+        let backend = TestBackend::new();
+        backend.put_object(&object_key, b"remote choice", "remote-v1");
+        let service = create_test_service(&dir, backend);
+        service
+            .db
+            .insert_attachment(&sample_attachment(
+                &attachment_id,
+                false,
+                false,
+                &formal.to_string_lossy(),
+            ))
+            .unwrap();
+        insert_file_conflict(
+            &service,
+            &attachment_id,
+            &object_key,
+            &formal,
+            "remote-v1",
+            "file_conflict",
+        );
+
+        service
+            .resolve_conflict_keep_local(&attachment_id, TEST_FILE_LIBRARY_ID, "file_conflict")
+            .await
+            .unwrap();
+
+        let baseline = service
+            .db
+            .get_attachment_file_baseline(&attachment_id, TEST_FILE_LIBRARY_ID)
+            .unwrap()
+            .unwrap();
+        assert_eq!(baseline.remote_version, "remote-v1+upd");
+        assert_eq!(baseline.local_sha256, compute_file_hash(&formal).unwrap());
+        assert!(
+            service
+                .db
+                .get_attachment_file_conflicts(&attachment_id, TEST_FILE_LIBRARY_ID)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(std::fs::read(&formal).unwrap(), b"local choice");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn resolve_conflict_keep_local_unsupported_keeps_conflict() {
+        let dir = temp_test_dir("resolve-keep-local-unsupported");
+        let attachment_id = uuid::Uuid::new_v4().to_string();
+        let object_key = format!("objects/v1/{attachment_id}");
+        let formal = dir.join("paper.pdf");
+        std::fs::write(&formal, b"local choice").unwrap();
+        let backend = TestBackend::new();
+        backend.put_object(&object_key, b"remote choice", "remote-v1");
+        backend.update_unsupported.store(true, Ordering::Relaxed);
+        let service = create_test_service(&dir, backend);
+        service
+            .db
+            .insert_attachment(&sample_attachment(
+                &attachment_id,
+                false,
+                false,
+                &formal.to_string_lossy(),
+            ))
+            .unwrap();
+        insert_file_conflict(
+            &service,
+            &attachment_id,
+            &object_key,
+            &formal,
+            "remote-v1",
+            "file_conflict",
+        );
+
+        assert!(
+            service
+                .resolve_conflict_keep_local(&attachment_id, TEST_FILE_LIBRARY_ID, "file_conflict")
+                .await
+                .is_err()
+        );
+        assert_conflict_remains(&service, &attachment_id, "file_conflict");
+        assert!(
+            service
+                .db
+                .get_attachment_file_baseline(&attachment_id, TEST_FILE_LIBRARY_ID)
+                .unwrap()
+                .is_none()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn resolve_conflict_take_remote_replaces_file_and_commits_baseline() {
+        let dir = temp_test_dir("resolve-take-remote");
+        let attachment_id = uuid::Uuid::new_v4().to_string();
+        let object_key = format!("objects/v1/{attachment_id}");
+        let formal = dir.join("paper.pdf");
+        std::fs::write(&formal, b"local choice").unwrap();
+        let backend = TestBackend::new();
+        backend.put_object(&object_key, b"remote choice", "remote-v1");
+        let service = create_test_service(&dir, backend);
+        service
+            .db
+            .insert_attachment(&sample_attachment(
+                &attachment_id,
+                false,
+                false,
+                &formal.to_string_lossy(),
+            ))
+            .unwrap();
+        insert_file_conflict(
+            &service,
+            &attachment_id,
+            &object_key,
+            &formal,
+            "remote-v1",
+            "file_conflict",
+        );
+
+        service
+            .resolve_conflict_take_remote(&attachment_id, TEST_FILE_LIBRARY_ID, "file_conflict")
+            .await
+            .unwrap();
+
+        assert_eq!(std::fs::read(&formal).unwrap(), b"remote choice");
+        let baseline = service
+            .db
+            .get_attachment_file_baseline(&attachment_id, TEST_FILE_LIBRARY_ID)
+            .unwrap()
+            .unwrap();
+        assert_eq!(baseline.remote_version, "remote-v1");
+        assert!(
+            service
+                .db
+                .get_attachment_file_conflicts(&attachment_id, TEST_FILE_LIBRARY_ID)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(no_temp_leftovers(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn resolve_conflict_take_remote_download_failure_keeps_conflict_and_cleans_temp() {
+        let dir = temp_test_dir("resolve-take-remote-download-failure");
+        let attachment_id = uuid::Uuid::new_v4().to_string();
+        let object_key = format!("objects/v1/{attachment_id}");
+        let formal = dir.join("paper.pdf");
+        std::fs::write(&formal, b"local choice").unwrap();
+        let backend = TestBackend::new();
+        backend.put_object(&object_key, b"remote choice", "remote-v1");
+        backend.fail_download.store(true, Ordering::Relaxed);
+        let service = create_test_service(&dir, backend);
+        service
+            .db
+            .insert_attachment(&sample_attachment(
+                &attachment_id,
+                false,
+                false,
+                &formal.to_string_lossy(),
+            ))
+            .unwrap();
+        insert_file_conflict(
+            &service,
+            &attachment_id,
+            &object_key,
+            &formal,
+            "remote-v1",
+            "file_conflict",
+        );
+
+        assert!(
+            service
+                .resolve_conflict_take_remote(&attachment_id, TEST_FILE_LIBRARY_ID, "file_conflict")
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&formal).unwrap(), b"local choice");
+        assert_conflict_remains(&service, &attachment_id, "file_conflict");
+        assert!(no_temp_leftovers(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn recheck_conflict_equal_content_resolves_and_different_content_refreshes_snapshot() {
+        let dir = temp_test_dir("recheck-conflict");
+        let attachment_id = uuid::Uuid::new_v4().to_string();
+        let object_key = format!("objects/v1/{attachment_id}");
+        let formal = dir.join("paper.pdf");
+        std::fs::write(&formal, b"same bytes").unwrap();
+        let backend = TestBackend::new();
+        backend.put_object(&object_key, b"same bytes", "remote-v1");
+        let service = create_test_service(&dir, backend);
+        service
+            .db
+            .insert_attachment(&sample_attachment(
+                &attachment_id,
+                false,
+                false,
+                &formal.to_string_lossy(),
+            ))
+            .unwrap();
+        insert_file_conflict(
+            &service,
+            &attachment_id,
+            &object_key,
+            &formal,
+            "stale-v0",
+            "file_conflict",
+        );
+
+        assert!(
+            service
+                .recheck_conflict(&attachment_id, TEST_FILE_LIBRARY_ID, "file_conflict")
+                .await
+                .unwrap()
+        );
+        assert!(
+            service
+                .db
+                .get_attachment_file_conflicts(&attachment_id, TEST_FILE_LIBRARY_ID)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            service
+                .db
+                .get_attachment_file_baseline(&attachment_id, TEST_FILE_LIBRARY_ID)
+                .unwrap()
+                .unwrap()
+                .remote_version,
+            "remote-v1"
+        );
+
+        std::fs::write(&formal, b"new local bytes").unwrap();
+        insert_file_conflict(
+            &service,
+            &attachment_id,
+            &object_key,
+            &formal,
+            "remote-v1",
+            "file_conflict",
+        );
+        assert!(
+            !service
+                .recheck_conflict(&attachment_id, TEST_FILE_LIBRARY_ID, "file_conflict")
+                .await
+                .unwrap()
+        );
+        let conflict = service
+            .db
+            .get_attachment_file_conflicts(&attachment_id, TEST_FILE_LIBRARY_ID)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(conflict.remote_version, "remote-v1");
+        assert_eq!(conflict.local_sha256, compute_file_hash(&formal).unwrap());
+        assert!(no_temp_leftovers(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn recheck_conflict_download_failure_keeps_conflict_and_cleans_temp() {
+        let dir = temp_test_dir("recheck-conflict-download-failure");
+        let attachment_id = uuid::Uuid::new_v4().to_string();
+        let object_key = format!("objects/v1/{attachment_id}");
+        let formal = dir.join("paper.pdf");
+        std::fs::write(&formal, b"local choice").unwrap();
+        let backend = TestBackend::new();
+        backend.put_object(&object_key, b"remote choice", "remote-v1");
+        backend.fail_download.store(true, Ordering::Relaxed);
+        let service = create_test_service(&dir, backend);
+        service
+            .db
+            .insert_attachment(&sample_attachment(
+                &attachment_id,
+                false,
+                false,
+                &formal.to_string_lossy(),
+            ))
+            .unwrap();
+        insert_file_conflict(
+            &service,
+            &attachment_id,
+            &object_key,
+            &formal,
+            "remote-v1",
+            "file_conflict",
+        );
+
+        assert!(
+            service
+                .recheck_conflict(&attachment_id, TEST_FILE_LIBRARY_ID, "file_conflict")
+                .await
+                .is_err()
+        );
+        assert_conflict_remains(&service, &attachment_id, "file_conflict");
+        assert!(no_temp_leftovers(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

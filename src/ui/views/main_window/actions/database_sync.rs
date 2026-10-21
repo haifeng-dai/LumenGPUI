@@ -44,6 +44,11 @@ impl super::super::MainWindow {
                 })
                 .detach();
             }
+            DatabaseSyncStatus::RemoteAdoptionBlockedByLocalData => self
+                .open_database_sync_identity(
+                    IdentityDecision::RemoteAdoptionBlockedByLocalData,
+                    cx,
+                ),
             DatabaseSyncStatus::IdentityMismatch => self.open_database_sync_identity(
                 IdentityDecision::Mismatch {
                     local_id: String::new(),
@@ -171,6 +176,20 @@ impl Render for FileSyncConflictDialog {
                 let app = app.clone();
                 let this = this.clone();
                 let this2 = this.clone();
+                let keep_app = app.clone();
+                let remote_app = app.clone();
+                let recheck_app = app.clone();
+                let keep_att_id = att_id.clone();
+                let remote_att_id = att_id2.clone();
+                let recheck_att_id = att_id2.clone();
+                let keep_lib_id = lib_id.clone();
+                let remote_lib_id = lib_id.clone();
+                let recheck_lib_id = lib_id.clone();
+                let keep_reason_id = reason_id.clone();
+                let remote_reason_id = reason_id.clone();
+                let recheck_reason_id = reason_id.clone();
+                let remote_this = this2.clone();
+                let recheck_this = this2.clone();
                 div()
                     .p_3()
                     .border_1()
@@ -194,50 +213,129 @@ impl Render for FileSyncConflictDialog {
                             .mt_2()
                             .child(
                                 Button::new(SharedString::from(format!("dismiss-{att_id2}")))
-                                    .label(t(I18nKey::LocalData, lang))
+                                    .label("采用本地")
                                     .ghost()
-                                    .on_click(move |_, window, cx| {
-                                        if let Err(e) = app.dismiss_attachment_file_conflict(
-                                            &att_id, &lib_id, &reason_id,
-                                        ) {
-                                            show_notification(
-                                                NotificationType::Error,
-                                                format!("移除冲突失败: {e}"),
-                                                cx,
-                                            );
-                                            return;
-                                        }
-                                        if let Some(this) = this.upgrade() {
-                                            let _ = this.update(cx, |dialog, cx| {
-                                                dialog.conflicts = dialog
-                                                    .app
-                                                    .list_attachment_file_conflicts()
-                                                    .unwrap_or_default();
-                                                cx.notify();
-                                            });
-                                        }
-                                        if this.upgrade().map(|d| d.read(cx).conflicts.is_empty())
-                                            == Some(true)
-                                        {
-                                            window.remove_window();
-                                        }
-                                    }),
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        let app = keep_app.clone();
+                                        let att_id = keep_att_id.clone();
+                                        let lib_id = keep_lib_id.clone();
+                                        let reason_id = keep_reason_id.clone();
+                                        let this = this.clone();
+                                        cx.spawn(async move |_, cx| {
+                                            if let Err(error) = app
+                                                .resolve_attachment_file_conflict_keep_local(
+                                                    &att_id, &lib_id, &reason_id,
+                                                )
+                                                .await
+                                            {
+                                                log::error!("采用本地文件失败: {error}");
+                                                if let Some(this) = this.upgrade() {
+                                                    let _ = this.update(cx, |_, cx| {
+                                                        show_notification(
+                                                            NotificationType::Error,
+                                                            format!("采用本地失败: {error}"),
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
+                                                return;
+                                            }
+                                            if let Some(this) = this.upgrade() {
+                                                let _ = this.update(cx, |dialog, cx| {
+                                                    dialog.conflicts = dialog
+                                                        .app
+                                                        .list_attachment_file_conflicts()
+                                                        .unwrap_or_default();
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    })),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("remote-{att_id2}")))
+                                    .label("采用远端")
+                                    .ghost()
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        let app = remote_app.clone();
+                                        let att_id = remote_att_id.clone();
+                                        let lib_id = remote_lib_id.clone();
+                                        let reason_id = remote_reason_id.clone();
+                                        let this = remote_this.clone();
+                                        cx.spawn(async move |_, cx| {
+                                            if let Err(error) = app
+                                                .resolve_attachment_file_conflict_take_remote(
+                                                    &att_id, &lib_id, &reason_id,
+                                                )
+                                                .await
+                                            {
+                                                log::error!("采用远端文件失败: {error}");
+                                                if let Some(this) = this.upgrade() {
+                                                    let _ = this.update(cx, |_, cx| {
+                                                        show_notification(
+                                                            NotificationType::Error,
+                                                            format!("采用远端失败: {error}"),
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
+                                                return;
+                                            }
+                                            if let Some(this) = this.upgrade() {
+                                                let _ = this.update(cx, |dialog, cx| {
+                                                    dialog.conflicts = dialog
+                                                        .app
+                                                        .list_attachment_file_conflicts()
+                                                        .unwrap_or_default();
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    })),
                             )
                             .child(
                                 Button::new(SharedString::from(format!("recheck-{att_id2}")))
                                     .label(t(I18nKey::CheckLocalFiles, lang))
                                     .ghost()
-                                    .on_click(move |_, _, cx| {
-                                        if let Some(this) = this2.upgrade() {
-                                            let _ = this.update(cx, |dialog, cx| {
-                                                dialog.conflicts = dialog
-                                                    .app
-                                                    .list_attachment_file_conflicts()
-                                                    .unwrap_or_default();
-                                                cx.notify();
-                                            });
-                                        }
-                                    }),
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        let app = recheck_app.clone();
+                                        let att_id = recheck_att_id.clone();
+                                        let lib_id = recheck_lib_id.clone();
+                                        let reason_id = recheck_reason_id.clone();
+                                        let this = recheck_this.clone();
+                                        cx.spawn(async move |_, cx| {
+                                            if let Err(error) = app
+                                                .recheck_attachment_file_conflict(
+                                                    &att_id, &lib_id, &reason_id,
+                                                )
+                                                .await
+                                            {
+                                                log::error!("重新检查文件冲突失败: {error}");
+                                                if let Some(this) = this.upgrade() {
+                                                    let _ = this.update(cx, |_, cx| {
+                                                        show_notification(
+                                                            NotificationType::Error,
+                                                            format!("重新检查失败: {error}"),
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
+                                                return;
+                                            }
+                                            if let Some(this) = this.upgrade() {
+                                                let _ = this.update(cx, |dialog, cx| {
+                                                    dialog.conflicts = dialog
+                                                        .app
+                                                        .list_attachment_file_conflicts()
+                                                        .unwrap_or_default();
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    })),
                             ),
                     )
             }))
@@ -286,11 +384,17 @@ impl Render for DatabaseSyncIdentityDialog {
             IdentityDecision::Mismatch { .. } => {
                 t(I18nKey::DatabaseSyncIdentityMismatch, lang).to_string()
             }
+            IdentityDecision::RemoteAdoptionBlockedByLocalData => {
+                t(I18nKey::DatabaseSyncRemoteAdoptionBlocked, lang).to_string()
+            }
             IdentityDecision::Ready { .. } => t(I18nKey::DatabaseSyncInProgress, lang).to_string(),
         };
         let explanation = self.error.clone().unwrap_or_else(|| match decision {
             IdentityDecision::Mismatch { .. } => {
                 t(I18nKey::DatabaseSyncIdentityMismatch, lang).to_string()
+            }
+            IdentityDecision::RemoteAdoptionBlockedByLocalData => {
+                t(I18nKey::DatabaseSyncRemoteAdoptionBlocked, lang).to_string()
             }
             _ => t(I18nKey::DatabaseSyncInProgress, lang).to_string(),
         });

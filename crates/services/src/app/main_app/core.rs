@@ -149,6 +149,7 @@ impl MainApp {
 
     pub fn update_config(&self, new_config: AppConfig) -> Result<()> {
         debug!("MainApp: 正在更新配置...");
+        self.reject_live_sync_config_change(&new_config)?;
         crate::config::save_config(&self.local_state_manager, &new_config)?;
         let local_state = self.local_state.read().unwrap().clone();
         self.apply_committed_config(new_config, local_state, false)
@@ -161,6 +162,7 @@ impl MainApp {
         new_config: AppConfig,
         new_local_state: models::local_state::AppUiState,
     ) -> Result<()> {
+        self.reject_live_sync_config_change(&new_config)?;
         let old_local_state = self.local_state.read().unwrap().clone();
         self.local_state_manager.save_all(&new_local_state)?;
         if let Err(error) = crate::config::save_config(&self.local_state_manager, &new_config) {
@@ -207,7 +209,13 @@ impl MainApp {
                 ("noop", String::new())
             };
         let on_demand = new_config.webdav.on_demand;
+        let forget_current_file_library_state = old_config.webdav.enabled
+            != new_config.webdav.enabled
+            || old_config.webdav.endpoint != new_config.webdav.endpoint
+            || old_config.webdav.username != new_config.webdav.username
+            || old_config.webdav.remote_path != new_config.webdav.remote_path;
         let sync_config_changed = secrets_changed
+            || old_config.sync_enabled != new_config.sync_enabled
             || old_config.database != new_config.database
             || old_config.webdav != new_config.webdav
             || old_config.google_drive != new_config.google_drive;
@@ -217,6 +225,7 @@ impl MainApp {
                 backend_name,
                 &backend_config_json,
                 on_demand,
+                forget_current_file_library_state,
             );
         }
         let keys = self.local_state.read().unwrap().translation_keys.clone();
@@ -226,6 +235,22 @@ impl MainApp {
             .switch_engine(&new_config.translation.engine, &keys);
         *self.config.lock().unwrap() = new_config;
         self.notify_ui_changed();
+        Ok(())
+    }
+
+    fn reject_live_sync_config_change(&self, new_config: &AppConfig) -> Result<()> {
+        let current = self.config.lock().unwrap();
+        if !current.sync_enabled {
+            return Ok(());
+        }
+        let connection_changed = current.database != new_config.database
+            || current.webdav != new_config.webdav
+            || current.google_drive != new_config.google_drive;
+        if connection_changed {
+            return Err(anyhow!(
+                "同步已开启；请先关闭同步后再修改数据库或文件同步配置"
+            ));
+        }
         Ok(())
     }
 
@@ -294,6 +319,31 @@ impl MainApp {
     }
     pub async fn perform_file_only_sync(self: Arc<Self>) -> SyncRunOutcome {
         self.sync_service.perform_file_only_sync().await
+    }
+
+    /// Immediately closes the synchronization admission gate. Call this
+    /// before persisting a disabled session so a concurrent trigger cannot
+    /// start another round with the old configuration.
+    pub fn begin_disable_sync_session(&self) {
+        self.sync_service.begin_disable();
+    }
+
+    /// Reopen the admission gate when the settings transaction that requested
+    /// a disable could not be persisted.
+    pub fn cancel_disable_sync_session(&self) {
+        self.sync_service.cancel_disable();
+    }
+
+    /// Wait for an in-flight synchronization round to leave the coordinator
+    /// after `begin_disable_sync_session` has closed the admission gate.
+    pub async fn wait_for_sync_quiescence(&self) -> Result<()> {
+        let sync_service = self.sync_service.clone();
+        crate::runtime::RUNTIME
+            .spawn(async move { sync_service.wait_for_quiescence().await })
+            .await
+            .map_err(|error| anyhow!("停止同步任务失败: {error}"))?;
+        self.notify_ui_changed();
+        Ok(())
     }
 
     /// 只读接口：最近一次文件同步摘要（UI 不得直接访问 database）。
@@ -397,14 +447,37 @@ impl MainApp {
         self.sync_service.list_all_file_conflicts()
     }
 
-    pub fn dismiss_attachment_file_conflict(
+    pub async fn resolve_attachment_file_conflict_keep_local(
         &self,
         attachment_id: &str,
         file_library_id: &str,
         reason: &str,
     ) -> Result<()> {
         self.sync_service
-            .dismiss_file_conflict(attachment_id, file_library_id, "", reason)
+            .resolve_file_conflict_keep_local(attachment_id, file_library_id, reason)
+            .await
+    }
+
+    pub async fn resolve_attachment_file_conflict_take_remote(
+        &self,
+        attachment_id: &str,
+        file_library_id: &str,
+        reason: &str,
+    ) -> Result<()> {
+        self.sync_service
+            .resolve_file_conflict_take_remote(attachment_id, file_library_id, reason)
+            .await
+    }
+
+    pub async fn recheck_attachment_file_conflict(
+        &self,
+        attachment_id: &str,
+        file_library_id: &str,
+        reason: &str,
+    ) -> Result<bool> {
+        self.sync_service
+            .recheck_file_conflict(attachment_id, file_library_id, reason)
+            .await
     }
 
     /// OBS-001: 读取复合 flags（冲突计数等）

@@ -81,7 +81,7 @@ objc = "0.2"
 opt-level = 3
 strip = true
 
-[build-dependencies]
+[target.'cfg(target_os = "windows")'.build-dependencies]
 winresource = "0.1"
 
 # objc 0.2 的 msg_send! 宏会展开出 #[cfg(feature = "cargo-clippy")]，Rust 1.80+ 对未声明 cfg 值报警告。

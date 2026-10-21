@@ -115,6 +115,23 @@ pub fn object_key_from_attachment_id(attachment_id: &str) -> Result<String, rusq
 }
 
 impl Database {
+    /// Forget every local file-library synchronization auxiliary record.
+    /// Attachment metadata and all remote objects are intentionally left
+    /// untouched; this is the local half of an explicit file-library switch.
+    pub fn clear_all_file_library_state(&self) -> Result<()> {
+        self.with_transaction(|tx| {
+            for table in [
+                "attachment_file_baselines",
+                "attachment_file_conflicts",
+                "attachment_pending_downloads",
+                "file_library_bindings",
+            ] {
+                tx.execute(&format!("DELETE FROM {table}"), [])?;
+            }
+            Ok(())
+        })
+    }
+
     /// 插入或更新文件库绑定
     pub fn upsert_file_library_binding(&self, binding: &FileLibraryBinding) -> Result<()> {
         self.with_conn(|conn| {
@@ -1549,6 +1566,65 @@ mod tests {
         );
         assert_eq!(db.list_file_conflicts("flib-B").unwrap().len(), 1);
         assert_eq!(db.list_pending_downloads("flib-B").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn clear_all_file_library_state_forgets_every_previous_library() {
+        let db = create_test_db();
+        let att_id = "550e8400-e29b-41d4-a716-446655440000";
+        let object_key = format!("objects/v1/{att_id}");
+        for library_id in ["old-a", "old-b"] {
+            db.upsert_file_library_binding(&FileLibraryBinding {
+                file_library_id: library_id.to_string(),
+                database_library_id: "db-a".to_string(),
+                backend_kind: "webdav".to_string(),
+                backend_fingerprint: library_id.to_string(),
+                protocol_version: 1,
+                confirmed_at: 1,
+            })
+            .unwrap();
+            db.upsert_attachment_file_baseline(&AttachmentFileBaseline {
+                attachment_id: att_id.to_string(),
+                file_library_id: library_id.to_string(),
+                object_key: object_key.clone(),
+                remote_version: "v1".to_string(),
+                local_sha256: "hash".to_string(),
+                local_presence: true,
+                last_success_at: 1,
+            })
+            .unwrap();
+            db.upsert_file_conflict(&AttachmentFileConflict {
+                attachment_id: att_id.to_string(),
+                file_library_id: library_id.to_string(),
+                object_key: object_key.clone(),
+                remote_version: "v1".to_string(),
+                local_sha256: "hash".to_string(),
+                reason: "file_conflict".to_string(),
+                created_at: 1,
+            })
+            .unwrap();
+            db.upsert_pending_download(&AttachmentPendingDownload {
+                attachment_id: att_id.to_string(),
+                file_library_id: library_id.to_string(),
+                object_key: object_key.clone(),
+                remote_version: "v1".to_string(),
+                created_at: 1,
+            })
+            .unwrap();
+        }
+
+        db.clear_all_file_library_state().unwrap();
+
+        for library_id in ["old-a", "old-b"] {
+            assert!(db.get_file_library_binding(library_id).unwrap().is_none());
+            assert!(
+                db.get_attachment_file_baseline(att_id, library_id)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(db.list_file_conflicts(library_id).unwrap().is_empty());
+            assert!(db.list_pending_downloads(library_id).unwrap().is_empty());
+        }
     }
 
     #[test]
