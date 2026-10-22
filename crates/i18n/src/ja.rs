@@ -2,6 +2,12 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::WebDavSwitchTitle
+        | I18nKey::WebDavSwitchDescription
+        | I18nKey::WebDavSwitchUseLocal
+        | I18nKey::WebDavSwitchUseRemote
+        | I18nKey::WebDavSwitchInProgress => crate::en_us::translate(key),
+
         I18nKey::Library => "ライブラリ",
         I18nKey::Subscription => "購読",
 
@@ -442,17 +448,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
 
-        // File Library Sync Dialog
-        I18nKey::FileLibraryInitRequiredTitle => "リモートファイルストレージの初期化",
-        I18nKey::FileLibraryInitRequiredDesc => {
-            "リモートストレージが空で未初期化です。現在のローカルライブラリの添付ファイル保存先として初期化しますか？"
-        }
-        I18nKey::FileLibraryInitializing => "リモートファイルストレージを初期化中...",
-        I18nKey::FileLibraryInitSuccess => "リモートファイルストレージの初期化に成功しました",
-        I18nKey::FileLibraryInitFailed => "リモートファイルストレージの初期化に失敗しました",
-        I18nKey::FileLibraryUnidentified => {
-            "リモートストレージに識別不能なファイルが存在します。安全のため同期できません"
-        }
         I18nKey::AttachmentRestoring => "リモートから添付ファイルを復元中...",
         I18nKey::AttachmentPendingDownloadNotice => {
             "オンデマンドダウンロード待ちです。即時復元を試行しています"

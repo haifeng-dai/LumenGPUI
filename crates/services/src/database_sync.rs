@@ -166,6 +166,15 @@ pub struct DatabaseSyncTarget {
     pub label: String,
 }
 
+impl DatabaseSyncTarget {
+    pub fn for_config(config: &models::DatabaseConfig) -> Self {
+        Self {
+            fingerprint: remote_fingerprint(config),
+            label: format!("{}:{}/{}", config.host, config.port, config.database),
+        }
+    }
+}
+
 fn remote_fingerprint(config: &models::DatabaseConfig) -> String {
     let mut hasher = Sha256::new();
     hasher.update(format!(
@@ -350,11 +359,7 @@ impl DatabaseSyncService {
     }
 
     pub(crate) fn target(&self) -> Result<DatabaseSyncTarget> {
-        let config = self.mysql.get_config();
-        Ok(DatabaseSyncTarget {
-            fingerprint: remote_fingerprint(&config),
-            label: format!("{}:{}/{}", config.host, config.port, config.database),
-        })
+        Ok(DatabaseSyncTarget::for_config(&self.mysql.get_config()))
     }
 
     pub(crate) fn needs_setup(&self) -> Result<bool> {

@@ -149,6 +149,16 @@ pub trait AttachmentBackend: Send + Sync {
         local_path: PathBuf,
     ) -> Pin<Box<dyn Future<Output = Result<UploadObjectResult>> + Send>>;
 
+    /// 仅用于用户确认“使用本地”的 WebDAV 切换；普通同步仍使用条件写入。
+    fn overwrite_object(
+        &self,
+        object_key: String,
+        local_path: PathBuf,
+    ) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
+        let _ = (object_key, local_path);
+        Box::pin(async { anyhow::bail!("当前后端不支持显式覆盖上传") })
+    }
+
     /// FILE-001: 条件更新已存在对象（CAS）。
     ///
     /// 输入当前观察到的 `expected_remote_version`；仅当远端仍为该版本时写入。

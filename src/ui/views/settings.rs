@@ -2,6 +2,7 @@ mod about;
 mod ai_backends;
 mod ai_chat;
 mod general;
+mod setup;
 mod sync;
 mod translation;
 
@@ -49,6 +50,7 @@ pub struct SettingsWindow {
     _close_subscription: Option<gpui::Subscription>,
     toast_overlay: Entity<crate::ui::components::ToastOverlay>,
     initial_tab: Option<SettingsTab>,
+    pending_sync_setup: Option<setup::PendingSyncSetup>,
     webdav_password_draft: Arc<std::sync::RwLock<String>>,
     google_drive_refresh_token_draft: Arc<std::sync::RwLock<String>>,
 
@@ -283,6 +285,7 @@ impl SettingsWindow {
             _close_subscription: close_subscription,
             toast_overlay: cx.new(|cx| crate::ui::components::ToastOverlay::new(window, cx)),
             initial_tab,
+            pending_sync_setup: None,
             webdav_password_draft: Arc::new(std::sync::RwLock::new(
                 initial_local_state.webdav_password,
             )),
@@ -312,6 +315,9 @@ impl SettingsWindow {
     }
 
     fn handle_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_sync_setup.is_some() {
+            return;
+        }
         info!("设置窗口: 开始保存配置");
         let new_config = cx.global::<ConfigStore>().inner.clone();
 
@@ -369,38 +375,131 @@ impl SettingsWindow {
             return;
         }
 
+        let requirements = self
+            .app
+            .database_setup_for_settings(&new_config)
+            .and_then(|database| {
+                self.app
+                    .webdav_setup_for_settings(&new_config)
+                    .map(|webdav| (database, webdav))
+            });
+        match requirements {
+            Ok((database, webdav)) if database.is_some() || webdav => {
+                self.pending_sync_setup = Some(setup::PendingSyncSetup {
+                    config: new_config,
+                    local_state: new_local_state,
+                    database,
+                    database_direction: None,
+                    webdav_required: webdav,
+                    busy: false,
+                    committed: false,
+                    error: None,
+                });
+                cx.notify();
+            }
+            Ok(_) => self.commit_settings(new_config, new_local_state, None, None, window, cx),
+            Err(error) => crate::ui::notification::show_notification(
+                crate::ui::notification::NotificationType::Error,
+                error.to_string(),
+                cx,
+            ),
+        }
+    }
+
+    fn commit_settings(
+        &mut self,
+        new_config: AppConfig,
+        new_local_state: models::local_state::AppUiState,
+        database_setup: Option<(
+            services::database_sync::DatabaseSyncTarget,
+            services::database_sync::DatabaseSetupDirection,
+        )>,
+        webdav_setup: Option<models::file_sync::WebDavSetupDirection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let disabling_sync = self.initial_config.sync_enabled && !new_config.sync_enabled;
         if disabling_sync {
             self.app.begin_disable_sync_session();
         }
-        if let Err(e) = self
-            .app
-            .commit_settings_config(new_config.clone(), new_local_state)
-        {
-            if disabling_sync {
-                self.app.cancel_disable_sync_session();
+        let completion = match self.app.commit_settings_config(
+            new_config.clone(),
+            new_local_state,
+            database_setup,
+            webdav_setup,
+        ) {
+            Ok(completion) => completion,
+            Err(error) => {
+                if disabling_sync {
+                    self.app.cancel_disable_sync_session();
+                }
+                if let Some(pending) = self.pending_sync_setup.as_mut() {
+                    pending.error = Some(error.to_string());
+                }
+                crate::ui::notification::show_notification(
+                    crate::ui::notification::NotificationType::Error,
+                    error.to_string(),
+                    cx,
+                );
+                cx.notify();
+                return;
             }
-            error!("更新配置失败: {e}");
-        } else {
-            cx.set_global(ConfigStore { inner: new_config });
-            self.app.notify_ui_changed();
-            if disabling_sync {
-                let app = self.app.clone();
-                crate::RUNTIME.spawn(async move {
-                    if let Err(error) = app.wait_for_sync_quiescence().await {
-                        error!("停止同步失败: {error}");
-                    }
+        };
+        // 持久化已提交：此后强制关闭窗口不能把全局预览退回旧目标。
+        self.initial_config = new_config.clone();
+        cx.set_global(ConfigStore { inner: new_config });
+        self.saved_flag
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.app.clear_language_preview();
+        self.app.notify_ui_changed();
+        if disabling_sync {
+            let app = self.app.clone();
+            crate::RUNTIME.spawn(async move {
+                if let Err(error) = app.wait_for_sync_quiescence().await {
+                    error!("停止同步失败: {error}");
+                }
+            });
+        }
+        if let Some(completion) = completion {
+            if let Some(pending) = self.pending_sync_setup.as_mut() {
+                pending.busy = true;
+                pending.committed = true;
+                pending.error = None;
+            }
+            cx.notify();
+            let handle = window.window_handle();
+            cx.spawn(async move |this, cx| {
+                let result = completion.await.unwrap_or_else(|_| {
+                    Err("同步目标切换任务已取消或被新配置替换，请重新确认".to_string())
                 });
-            }
-            self.app.clear_language_preview();
-            self.saved_flag
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+                let success = result.is_ok();
+                let _ = this.update(cx, |settings, cx| {
+                    if let Some(pending) = settings.pending_sync_setup.as_mut() {
+                        pending.busy = false;
+                        pending.error = result.err();
+                    }
+                    cx.notify();
+                });
+                if success {
+                    let _ = cx.update_window(handle, |_, window, _| window.remove_window());
+                }
+                anyhow::Ok(())
+            })
+            .detach();
+        } else {
             info!("设置窗口: 配置已保存");
             window.remove_window();
         }
     }
 
     fn handle_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .pending_sync_setup
+            .as_ref()
+            .is_some_and(|pending| pending.busy)
+        {
+            return;
+        }
         info!("设置窗口: 取消并还原配置");
         self.saved_flag
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -429,6 +528,9 @@ impl SettingsWindow {
 
 impl gpui::Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        if self.pending_sync_setup.is_some() {
+            return self.render_sync_confirmation(window, cx);
+        }
         let pages = self.pages(window, cx);
 
         let default_ix = self
@@ -520,5 +622,6 @@ impl gpui::Render for SettingsWindow {
                     ),
             )
             .child(self.toast_overlay.clone())
+            .into_any_element()
     }
 }

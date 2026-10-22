@@ -2,6 +2,12 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::WebDavSwitchTitle
+        | I18nKey::WebDavSwitchDescription
+        | I18nKey::WebDavSwitchUseLocal
+        | I18nKey::WebDavSwitchUseRemote
+        | I18nKey::WebDavSwitchInProgress => crate::en_us::translate(key),
+
         I18nKey::Library => "라이브러리",
         I18nKey::Subscription => "구독",
 
@@ -436,17 +442,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
 
-        // File Library Sync Dialog
-        I18nKey::FileLibraryInitRequiredTitle => "원격 파일 저장소 초기화",
-        I18nKey::FileLibraryInitRequiredDesc => {
-            "원격 저장소가 비어있고 초기화되지 않았습니다. 현재 로컬 라이브러리의 첨부파일 저장소로 초기화하시겠습니까?"
-        }
-        I18nKey::FileLibraryInitializing => "원격 파일 저장소 초기화 중...",
-        I18nKey::FileLibraryInitSuccess => "원격 파일 저장소 초기화 완료",
-        I18nKey::FileLibraryInitFailed => "원격 파일 저장소 초기화 실패",
-        I18nKey::FileLibraryUnidentified => {
-            "원격 저장소에 식별되지 않은 파일이 존재합니다. 안전을 위해 동기화할 수 없습니다"
-        }
         I18nKey::AttachmentRestoring => "원격에서 첨부파일 복원 중...",
         I18nKey::AttachmentPendingDownloadNotice => {
             "주문형 다운로드 대기 중입니다. 즉시 복원을 시도합니다"

@@ -7,7 +7,9 @@ use crate::ui::{
 };
 use components::IconName;
 use gpui::prelude::*;
-use services::sync::{DatabaseSyncStatus, FileSyncStatus, FileSyncSummaryView, SyncRunOutcome};
+use services::sync::{
+    DatabaseSyncStatus, FileSyncErrorKind, FileSyncStatus, FileSyncSummaryView, SyncRunOutcome,
+};
 use std::ops::Range;
 
 use gpui::{
@@ -940,40 +942,33 @@ impl Render for LiteraturePanel {
                                     return;
                                 }
 
+                                // 缺少文件库或切换未完成时统一回设置选择方向。
+                                if matches!(&file_status,
+                                    FileSyncStatus::InitializationRequired
+                                    | FileSyncStatus::UnidentifiedRemote
+                                    | FileSyncStatus::Error(FileSyncErrorKind::PreflightFailed)
+                                ) {
+                                    if let Some(parent) = this.parent_view.upgrade() {
+                                        parent.update(cx, |window, cx| {
+                                            window.open_settings_modal(cx, Some(crate::ui::views::settings::SettingsTab::Sync));
+                                        });
+                                    }
+                                    return;
+                                }
                                 let app = this.app.clone();
-                                let parent = this.parent_view.clone();
                                 let lang = this.app.current_language();
                                 let handle = window.window_handle();
                                 cx.spawn(async move |_, cx| {
-                                    let preflight = app.file_library_preflight().await;
-                                    match preflight {
-                                        services::sync::FileLibraryPreflight::InitializationRequired
-                                        | services::sync::FileLibraryPreflight::UnidentifiedRemote
-                                        | services::sync::FileLibraryPreflight::Error(_) => {
-                                            if let Some(parent) = parent.upgrade() {
-                                                parent.update(cx, |window, cx| {
-                                                    window.open_file_library_action(preflight, cx);
-                                                });
-                                            }
-                                        }
-                                        _ => {
-                                            // 手动触发：锁冲突必须让用户知道请求未启动
-                                            if app.perform_file_only_sync().await
-                                                == SyncRunOutcome::SkippedBusy
-                                            {
-                                                let _ = cx.update_window(handle, |_, _, cx| {
-                                                    crate::ui::notification::show_notification(
-                                                        crate::ui::notification::NotificationType::Warning,
-                                                        t(I18nKey::SyncSkippedBusy, lang),
-                                                        cx,
-                                                    );
-                                                });
-                                            }
-                                        }
+                                    if app.perform_file_only_sync().await == SyncRunOutcome::SkippedBusy {
+                                        let _ = cx.update_window(handle, |_, _, cx| {
+                                            crate::ui::notification::show_notification(
+                                                crate::ui::notification::NotificationType::Warning,
+                                                t(I18nKey::SyncSkippedBusy, lang), cx,
+                                            );
+                                        });
                                     }
                                     anyhow::Ok(())
-                                })
-                                .detach();
+                                }).detach();
                                 cx.notify();
                             })),
                     ),

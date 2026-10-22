@@ -2,6 +2,14 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::WebDavSwitchTitle => "切换 WebDAV 存储",
+        I18nKey::WebDavSwitchDescription => {
+            "使用本地：上传本地现有附件，覆盖远程对应文件，保留远程其他文件。使用远程：将全部本地受管理附件文件移入系统回收站后切换，不在切换步骤中下载。后续遵循普通同步设置：开启按需下载时打开附件才下载；关闭时自动下载。取消则不保存新配置。"
+        }
+        I18nKey::WebDavSwitchUseLocal => "使用本地（覆盖远程文件）",
+        I18nKey::WebDavSwitchUseRemote => "使用远程（本地文件移入回收站）",
+        I18nKey::WebDavSwitchInProgress => "正在切换同步目标…",
+
         I18nKey::Library => "文献库",
         I18nKey::Subscription => "订阅",
         I18nKey::AllLiterature => "所有文献",
@@ -424,15 +432,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ShowAll => "显示全部",
         I18nKey::Services => "服务",
 
-        // File Library Sync Dialog
-        I18nKey::FileLibraryInitRequiredTitle => "初始化远端文件存储",
-        I18nKey::FileLibraryInitRequiredDesc => {
-            "检测到远端存储为空且未初始化。是否将该远端存储初始化为当前本地资料库的附件存储库？"
-        }
-        I18nKey::FileLibraryInitializing => "正在初始化远端文件存储...",
-        I18nKey::FileLibraryInitSuccess => "远端文件存储初始化成功",
-        I18nKey::FileLibraryInitFailed => "远端文件存储初始化失败",
-        I18nKey::FileLibraryUnidentified => "远端存储存在非空未知内容但缺失识别文件，无法安全同步",
         I18nKey::AttachmentRestoring => "正在从远端恢复附件文件...",
         I18nKey::AttachmentPendingDownloadNotice => "该附件处于按需下载队列中，正在尝试即时恢复",
         I18nKey::AttachmentUnrecoverableMissingNotice => "远端对象不存在，该文件无法恢复",

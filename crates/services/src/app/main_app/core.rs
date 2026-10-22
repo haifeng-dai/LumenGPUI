@@ -11,6 +11,7 @@ use anyhow::{Result, anyhow};
 use i18n::Language;
 use log::{debug, info};
 use models::config::AppConfig;
+use models::file_sync::WebDavSetupDirection;
 use models::sync::DatabaseSyncSummary;
 use parser::export::ExportManager;
 use std::sync::{Arc, Mutex};
@@ -150,30 +151,118 @@ impl MainApp {
     pub fn update_config(&self, new_config: AppConfig) -> Result<()> {
         debug!("MainApp: 正在更新配置...");
         self.reject_live_sync_config_change(&new_config)?;
+        if self.database_setup_for_settings(&new_config)?.is_some() {
+            return Err(anyhow!("请先在设置中确认数据库同步方向"));
+        }
+        if self.webdav_setup_for_settings(&new_config)? {
+            return Err(anyhow!("请先在设置中确认 WebDAV 切换方向"));
+        }
         crate::config::save_config(&self.local_state_manager, &new_config)?;
         let local_state = self.local_state.read().unwrap().clone();
-        self.apply_committed_config(new_config, local_state, false)
+        self.apply_committed_config(new_config, local_state, false, None, None)
+            .map(|_| ())
     }
 
-    /// 设置窗口的持久化提交边界：先保存完整本地状态与 AppConfig，成功后才改变
-    /// 内存配置和排队切换同步后端。两次写入不是同一事务，第二步失败时尽力恢复旧状态。
+    /// 密码、按需下载及普通同步开关变更不属于文件目标切换。
+    pub fn webdav_setup_for_settings(&self, new_config: &AppConfig) -> Result<bool> {
+        if !new_config.webdav.enabled {
+            return Ok(false);
+        }
+        let current = self.config.lock().unwrap();
+        let target_changed = !current.webdav.enabled
+            || current.webdav.endpoint != new_config.webdav.endpoint
+            || current.webdav.username != new_config.webdav.username
+            || current.webdav.remote_path != new_config.webdav.remote_path;
+        let needs_setup = self.db.webdav_setup_pending()?
+            || matches!(
+                self.sync_state.lock().unwrap().file_sync_status,
+                crate::sync::FileSyncStatus::InitializationRequired
+                    | crate::sync::FileSyncStatus::UnidentifiedRemote
+            );
+        // 旧配置缺少文件库时也走同一确认入口；单纯关闭同步不执行文件切换。
+        let disabling = current.sync_enabled && !new_config.sync_enabled;
+        Ok(target_changed || (needs_setup && !disabling))
+    }
+
+    /// 在提交目标变更或启用未确认的数据库前，要求用户选择覆盖方向。
+    pub fn database_setup_for_settings(
+        &self,
+        new_config: &AppConfig,
+    ) -> Result<Option<DatabaseSyncTarget>> {
+        if !new_config.database.use_remote {
+            return Ok(None);
+        }
+        let current = self.config.lock().unwrap().clone();
+        let target = DatabaseSyncTarget::for_config(&new_config.database);
+        let target_changed =
+            target.fingerprint != DatabaseSyncTarget::for_config(&current.database).fingerprint;
+        let activating = (!current.sync_enabled && new_config.sync_enabled)
+            || (!current.database.use_remote && new_config.database.use_remote);
+        let state = self.db.get_local_sync_state()?;
+        if target_changed
+            || state.setup_pending
+            || (activating && state.target.as_deref() != Some(target.fingerprint.as_str()))
+        {
+            Ok(Some(target))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// 先验证方向确认，再保存配置；确认与目标一起进入协调队列。
     pub fn commit_settings_config(
         &self,
         new_config: AppConfig,
         new_local_state: models::local_state::AppUiState,
-    ) -> Result<()> {
+        database_setup: Option<(DatabaseSyncTarget, DatabaseSetupDirection)>,
+        webdav_setup: Option<WebDavSetupDirection>,
+    ) -> Result<Option<tokio::sync::oneshot::Receiver<Result<(), String>>>> {
         self.reject_live_sync_config_change(&new_config)?;
+        match (
+            self.database_setup_for_settings(&new_config)?,
+            database_setup.as_ref(),
+        ) {
+            (Some(expected), Some((target, _))) if &expected == target => {}
+            (Some(_), _) => return Err(anyhow!("数据库目标未确认或已经变化，请重新选择同步方向")),
+            (None, Some(_)) => return Err(anyhow!("数据库设置已变化，请重新保存")),
+            (None, None) => {}
+        }
+        if self.webdav_setup_for_settings(&new_config)? != webdav_setup.is_some() {
+            return Err(anyhow!(
+                "WebDAV 目标未确认或设置已变化，请重新保存并选择方向"
+            ));
+        }
+        if webdav_setup.is_some() && new_local_state.webdav_password.is_empty() {
+            return Err(anyhow!("请先填写并验证 WebDAV 密码"));
+        }
         let old_local_state = self.local_state.read().unwrap().clone();
+        let was_pending = self.db.webdav_setup_pending()?;
         self.local_state_manager.save_all(&new_local_state)?;
+        if webdav_setup.is_some() {
+            // 在新配置落盘前留下中断标记；重启或失败后必须重新确认，不能自动覆盖。
+            if let Err(error) = self.db.set_webdav_setup_pending(true) {
+                let _ = self.local_state_manager.save_all(&old_local_state);
+                return Err(error.into());
+            }
+        }
         if let Err(error) = crate::config::save_config(&self.local_state_manager, &new_config) {
             let _ = self.local_state_manager.save_all(&old_local_state);
+            if webdav_setup.is_some() {
+                let _ = self.db.set_webdav_setup_pending(was_pending);
+            }
             return Err(error);
         }
         let secrets_changed = old_local_state.webdav_password != new_local_state.webdav_password
             || old_local_state.google_drive_refresh_token
                 != new_local_state.google_drive_refresh_token;
         *self.local_state.write().unwrap() = new_local_state.clone();
-        self.apply_committed_config(new_config, new_local_state, secrets_changed)
+        self.apply_committed_config(
+            new_config,
+            new_local_state,
+            secrets_changed,
+            database_setup,
+            webdav_setup,
+        )
     }
 
     fn apply_committed_config(
@@ -181,7 +270,9 @@ impl MainApp {
         new_config: AppConfig,
         local_state: models::local_state::AppUiState,
         secrets_changed: bool,
-    ) -> Result<()> {
+        database_setup: Option<(DatabaseSyncTarget, DatabaseSetupDirection)>,
+        webdav_setup: Option<WebDavSetupDirection>,
+    ) -> Result<Option<tokio::sync::oneshot::Receiver<Result<(), String>>>> {
         let old_config = self.config.lock().unwrap().clone();
         let (backend_name, backend_config_json) =
             if new_config.webdav.enabled && !local_state.webdav_password.is_empty() {
@@ -209,25 +300,24 @@ impl MainApp {
                 ("noop", String::new())
             };
         let on_demand = new_config.webdav.on_demand;
-        let forget_current_file_library_state = old_config.webdav.enabled
-            != new_config.webdav.enabled
-            || old_config.webdav.endpoint != new_config.webdav.endpoint
-            || old_config.webdav.username != new_config.webdav.username
-            || old_config.webdav.remote_path != new_config.webdav.remote_path;
         let sync_config_changed = secrets_changed
             || old_config.sync_enabled != new_config.sync_enabled
             || old_config.database != new_config.database
             || old_config.webdav != new_config.webdav
             || old_config.google_drive != new_config.google_drive;
-        if sync_config_changed {
-            self.sync_service.queue_config_update(
-                &new_config,
-                backend_name,
-                &backend_config_json,
-                on_demand,
-                forget_current_file_library_state,
-            );
-        }
+        let completion =
+            if sync_config_changed || database_setup.is_some() || webdav_setup.is_some() {
+                self.sync_service.queue_config_update(
+                    &new_config,
+                    backend_name,
+                    &backend_config_json,
+                    on_demand,
+                    database_setup,
+                    webdav_setup,
+                )
+            } else {
+                None
+            };
         let keys = self.local_state.read().unwrap().translation_keys.clone();
         self.translation_service
             .lock()
@@ -235,7 +325,7 @@ impl MainApp {
             .switch_engine(&new_config.translation.engine, &keys);
         *self.config.lock().unwrap() = new_config;
         self.notify_ui_changed();
-        Ok(())
+        Ok(completion)
     }
 
     fn reject_live_sync_config_change(&self, new_config: &AppConfig) -> Result<()> {
@@ -493,21 +583,6 @@ impl MainApp {
 
     pub fn database_sync_summary(&self) -> Result<Option<DatabaseSyncSummary>> {
         self.sync_service.database_sync_summary()
-    }
-
-    pub async fn file_library_preflight(&self) -> crate::sync::attachments::FileLibraryPreflight {
-        self.sync_service.file_library_preflight().await
-    }
-
-    pub async fn confirm_file_library_initialization(
-        &self,
-    ) -> Result<crate::sync::attachments::FileRoundSummary> {
-        let res = self
-            .sync_service
-            .confirm_file_library_initialization()
-            .await?;
-        self.notify_ui_changed();
-        Ok(res)
     }
 
     pub async fn prepare_attachment_for_open(

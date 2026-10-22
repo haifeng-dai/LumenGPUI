@@ -12,11 +12,10 @@ mod engine;
 pub(crate) mod progress;
 
 pub use attachments::{
-    FileLibraryPreflight, FileRoundSummary, PrepareAttachmentErrorKind, PreparedAttachment,
-    classify_prepare_attachment_error,
+    PrepareAttachmentErrorKind, PreparedAttachment, classify_prepare_attachment_error,
 };
 pub use engine::{SyncRunOutcome, SyncService};
 pub use progress::{
-    DatabaseSyncStatus, FileSyncStatus, FileSyncSummaryView, SyncCompositeFlags, SyncStateInner,
-    SyncStatus,
+    DatabaseSyncStatus, FileSyncErrorKind, FileSyncStatus, FileSyncSummaryView, SyncCompositeFlags,
+    SyncStateInner, SyncStatus,
 };

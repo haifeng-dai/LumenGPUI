@@ -381,6 +381,11 @@ pub enum I18nKey {
     DatabaseSyncConflictsCount,
     DatabaseSyncFailuresCount,
     TestConnection,
+    WebDavSwitchTitle,
+    WebDavSwitchDescription,
+    WebDavSwitchUseLocal,
+    WebDavSwitchUseRemote,
+    WebDavSwitchInProgress,
     WebDavSettings,
     EnableWebDav,
     DatabaseSettings,
@@ -540,12 +545,6 @@ pub enum I18nKey {
     SearchInputPlaceholder,
 
     // File Library Sync Dialog
-    FileLibraryInitRequiredTitle,
-    FileLibraryInitRequiredDesc,
-    FileLibraryInitializing,
-    FileLibraryInitSuccess,
-    FileLibraryInitFailed,
-    FileLibraryUnidentified,
 
     // Attachment Instant Restore & Conflict Notifications
     AttachmentRestoring,

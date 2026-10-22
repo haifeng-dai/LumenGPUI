@@ -2,6 +2,12 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::WebDavSwitchTitle
+        | I18nKey::WebDavSwitchDescription
+        | I18nKey::WebDavSwitchUseLocal
+        | I18nKey::WebDavSwitchUseRemote
+        | I18nKey::WebDavSwitchInProgress => crate::en_us::translate(key),
+
         I18nKey::Library => "Bibliothèque",
         I18nKey::Subscription => "Abonnement",
 
@@ -447,17 +453,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
 
-        // File Library Sync Dialog
-        I18nKey::FileLibraryInitRequiredTitle => "Initialiser le stockage distant",
-        I18nKey::FileLibraryInitRequiredDesc => {
-            "Le stockage distant est vide et non initialisé. Voulez-vous l'initialiser comme stockage des pièces jointes de la bibliothèque locale actuelle ?"
-        }
-        I18nKey::FileLibraryInitializing => "Initialisation du stockage distant...",
-        I18nKey::FileLibraryInitSuccess => "Stockage distant initialisé avec succès",
-        I18nKey::FileLibraryInitFailed => "Échec de l'initialisation du stockage distant",
-        I18nKey::FileLibraryUnidentified => {
-            "Le stockage distant contient des fichiers inconnus sans document d'identité ; synchronisation impossible"
-        }
         I18nKey::AttachmentRestoring => {
             "Restauration du fichier joint depuis le stockage distant..."
         }

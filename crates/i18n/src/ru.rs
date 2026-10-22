@@ -2,6 +2,12 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::WebDavSwitchTitle
+        | I18nKey::WebDavSwitchDescription
+        | I18nKey::WebDavSwitchUseLocal
+        | I18nKey::WebDavSwitchUseRemote
+        | I18nKey::WebDavSwitchInProgress => crate::en_us::translate(key),
+
         I18nKey::Library => "Библиотека",
         I18nKey::Subscription => "Подписки",
 
@@ -450,17 +456,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
 
-        // File Library Sync Dialog
-        I18nKey::FileLibraryInitRequiredTitle => "Инициализация удалённого хранилища файлов",
-        I18nKey::FileLibraryInitRequiredDesc => {
-            "Удалённое хранилище пусто и не инициализировано. Инициализировать его как хранилище вложений для текущей библиотеки?"
-        }
-        I18nKey::FileLibraryInitializing => "Инициализация удалённого хранилища файлов...",
-        I18nKey::FileLibraryInitSuccess => "Удалённое хранилище файлов успешно инициализировано",
-        I18nKey::FileLibraryInitFailed => "Ошибка инициализации удалённого хранилища файлов",
-        I18nKey::FileLibraryUnidentified => {
-            "В удалённом хранилище обнаружены неизвестные файлы без идентификатора; синхронизация невозможна"
-        }
         I18nKey::AttachmentRestoring => "Восстановление файла вложения из удалённого хранилища...",
         I18nKey::AttachmentPendingDownloadNotice => {
             "Вложение ожидает загрузки по требованию; попытка мгновенного восстановления"

@@ -13,7 +13,7 @@ use file::{
 };
 use models::file_sync::{
     AttachmentFileBaseline, AttachmentFileConflict, AttachmentPendingDownload,
-    AttachmentSyncSnapshot, FileLibraryBinding,
+    AttachmentSyncSnapshot, FileLibraryBinding, WebDavSetupDirection,
 };
 use sha2::{Digest, Sha256};
 
@@ -29,14 +29,14 @@ use std::sync::{
 
 /// 远端文件资料库 Preflight 状态
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FileLibraryPreflight {
+pub(crate) enum FileLibraryPreflight {
     /// 后端未启用
     BackendDisabled,
     /// 等待用户完成数据库同步设置
     WaitingForDatabaseSetup,
-    /// 远端明确为空且未初始化，需要用户确认初始化
+    /// 远端为空且未初始化，需要在设置中确认处理方向
     InitializationRequired,
-    /// 远端存在未知内容但缺失 Identity 文件，不可识别
+    /// 远端非空但缺少标记，需要在设置中显式接入
     UnidentifiedRemote,
     /// 远端已正确初始化且匹配，就绪执行文件同步
     Ready { file_library_id: String },
@@ -112,7 +112,7 @@ enum SafeDownloadLandOutcome {
 
 /// 文件同步轮次汇总统计
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileRoundSummary {
+pub(crate) struct FileRoundSummary {
     pub preflight: FileLibraryPreflight,
     pub uploaded: usize,
     pub downloaded: usize,
@@ -317,12 +317,86 @@ impl FileSyncService {
             .map_err(Into::into)
     }
 
-    /// Forget all local file-library synchronization state for an explicit
-    /// backend switch. This never touches remote objects or attachment
-    /// records; the next backend is deliberately treated as a new file
-    /// library and establishes its own baseline.
-    pub(crate) fn forget_file_library_state(&self) -> Result<()> {
+    /// 用户已确认本次目标及方向；只做切换，不在这里触发普通下载或删除云端文件。
+    pub(crate) async fn confirm_webdav_setup(&self, direction: WebDavSetupDirection) -> Result<()> {
+        let state = self.db.get_local_sync_state()?;
+        if state.target.is_none() || state.setup_pending {
+            anyhow::bail!("请先完成数据库同步设置");
+        }
+        let backend = self.backend().await;
+        if backend.name() != "webdav" || !backend.is_enabled() {
+            anyhow::bail!("WebDAV 未启用");
+        }
+        // 先验证目标可用，再移动本地文件。缺少标记时只补建目录及标记，保留已有文件。
+        let identity = match backend.inspect_library().await? {
+            LibraryInspection::Present(identity) => identity,
+            LibraryInspection::MissingEmpty | LibraryInspection::MissingNonEmpty => {
+                let identity = FileLibraryIdentity {
+                    protocol_version: 1,
+                    file_library_id: uuid::Uuid::new_v4().to_string(),
+                    created_at: chrono::Utc::now().timestamp(),
+                };
+                backend.initialize_library(identity.clone()).await?;
+                identity
+            }
+        };
         self.db.clear_all_file_library_state()?;
+        self.db.upsert_file_library_binding(&FileLibraryBinding {
+            file_library_id: identity.file_library_id.clone(),
+            backend_kind: backend.name().to_string(),
+            backend_fingerprint: backend.configuration_fingerprint().await?,
+            protocol_version: identity.protocol_version,
+            confirmed_at: chrono::Utc::now().timestamp(),
+        })?;
+        let snapshots = self.db.attachment_sync_snapshots()?;
+        match direction {
+            WebDavSetupDirection::UseRemote => {
+                let manager = self.file_manager.clone();
+                tokio::task::spawn_blocking(move || -> Result<()> {
+                    manager.trash_all()?;
+                    // 兼容旧数据中位于附件目录外的受管理文件，避免残留被重新上传。
+                    for snapshot in snapshots {
+                        let path = Path::new(&snapshot.file_path);
+                        if path.try_exists()? {
+                            if !path.is_file() {
+                                anyhow::bail!(
+                                    "附件路径不是普通文件，已停止切换: {}",
+                                    path.display()
+                                );
+                            }
+                            manager.trash_file(&snapshot.file_path)?;
+                        }
+                    }
+                    Ok(())
+                })
+                .await??;
+            }
+            WebDavSetupDirection::UseLocal => {
+                for snapshot in snapshots.iter().filter(|snapshot| !snapshot.is_deleted) {
+                    let path = PathBuf::from(&snapshot.file_path);
+                    if !path.try_exists()? {
+                        continue;
+                    }
+                    let key = models::file_sync::object_key_from_attachment_id(&snapshot.id)
+                        .map_err(|error| anyhow!(error))?;
+                    let hash_before = compute_file_hash(&path)?;
+                    let remote_version =
+                        backend.overwrite_object(key.clone(), path.clone()).await?;
+                    if compute_file_hash(&path)? != hash_before {
+                        anyhow::bail!("上传期间本地文件发生变化，请重新确认 WebDAV 切换");
+                    }
+                    self.db.apply_successful_upload(
+                        &snapshot.id,
+                        &identity.file_library_id,
+                        &key,
+                        &remote_version,
+                        &hash_before,
+                    )?;
+                }
+            }
+        }
+        self.db.set_webdav_setup_pending(false)?;
+        (self.notify_ui)();
         Ok(())
     }
 
@@ -639,6 +713,18 @@ impl FileSyncService {
             return FileLibraryPreflight::BackendDisabled;
         }
 
+        if backend.name() == "webdav" {
+            match self.db.webdav_setup_pending() {
+                Ok(true) => {
+                    return FileLibraryPreflight::Error(
+                        "请在设置中重新确认 WebDAV 切换方向".into(),
+                    );
+                }
+                Err(error) => return FileLibraryPreflight::Error(error.to_string()),
+                Ok(false) => {}
+            }
+        }
+
         let local_sync_state = match self.db.get_local_sync_state() {
             Ok(s) => s,
             Err(e) => {
@@ -684,54 +770,6 @@ impl FileSyncService {
                 }
             }
         }
-    }
-
-    /// 用户显式确认后，在远端条件初始化空文件资料库
-    pub(crate) async fn confirm_file_library_initialization(&self) -> Result<FileRoundSummary> {
-        let backend = self.backend().await;
-        if !backend.is_enabled() {
-            return Err(anyhow!("文件同步后端未启用"));
-        }
-
-        let local_sync_state = self.db.get_local_sync_state()?;
-        if local_sync_state.target.is_none() || local_sync_state.setup_pending {
-            return Err(anyhow!("请先完成数据库同步设置"));
-        }
-
-        // 严格重新 inspect 确认远端依然为空
-        let inspection = backend.inspect_library().await?;
-        if inspection != LibraryInspection::MissingEmpty {
-            return Err(anyhow!(
-                "远端非空或已存在资料库，拒绝初始化: {inspection:?}"
-            ));
-        }
-
-        let new_file_library_id = uuid::Uuid::new_v4().to_string();
-        let now = chrono::Utc::now().timestamp();
-        let identity = FileLibraryIdentity {
-            protocol_version: 1,
-            file_library_id: new_file_library_id.clone(),
-            created_at: now,
-        };
-
-        // 调用后端条件创建（Google Drive 在此返回 UnsupportedSafeInitialization Error）
-        backend.initialize_library(identity).await?;
-
-        let backend_fp = backend.configuration_fingerprint().await?;
-        let binding = FileLibraryBinding {
-            file_library_id: new_file_library_id.clone(),
-            backend_kind: backend.name().to_string(),
-            backend_fingerprint: backend_fp,
-            protocol_version: 1,
-            confirmed_at: now,
-        };
-        self.db.upsert_file_library_binding(&binding)?;
-
-        drop(backend);
-
-        info!("存储管理: [Init] 成功初始化文件资料库");
-        self.sync_file_library_round(FileMutationPolicy::allow_all())
-            .await
     }
 
     /// 执行一轮完整的文件资料库同步。
@@ -1726,7 +1764,7 @@ impl FileSyncService {
         }
     }
 
-    /// 触发执行完整附件同步轮次（仅供 engine 调用）
+    /// 使用临时后端验证候选连接，不改变当前同步配置。
     pub(crate) async fn test_backend_config(
         &self,
         name: &str,
@@ -3352,14 +3390,6 @@ mod tests {
         let _ = std::fs::remove_file(&tmp_file);
     }
 
-    #[test]
-    fn existing_object_without_baseline_variant_is_absent_from_source() {
-        // 已废弃的“存在对象但无 baseline”独立变体不得在源码（含本测试模块）中复现；
-        // 字符串分段拼接避免本测试自身命中检索
-        let banned = ["Existing", "ObjectWithoutBaseline"].concat();
-        assert!(!include_str!("attachments.rs").contains(&banned));
-    }
-
     // ---------- 首次见库安全比较：可控测试后端（仅存在于测试模块） ----------
 
     const TEST_FILE_LIBRARY_ID: &str = "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b";
@@ -3370,7 +3400,11 @@ mod tests {
     }
 
     struct TestBackend {
-        objects: Mutex<HashMap<String, TestRemoteObject>>,
+        name: &'static str,
+        objects: Arc<Mutex<HashMap<String, TestRemoteObject>>>,
+        fail_overwrite: bool,
+        download_calls: Arc<std::sync::atomic::AtomicUsize>,
+        delete_calls: Arc<std::sync::atomic::AtomicUsize>,
         fail_download: AtomicBool,
         empty_remote_version: AtomicBool,
         temp_as_directory: AtomicBool,
@@ -3387,7 +3421,11 @@ mod tests {
     impl TestBackend {
         fn new() -> Self {
             Self {
-                objects: Mutex::new(HashMap::new()),
+                name: "test",
+                objects: Arc::new(Mutex::new(HashMap::new())),
+                fail_overwrite: false,
+                download_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                delete_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 fail_download: AtomicBool::new(false),
                 empty_remote_version: AtomicBool::new(false),
                 temp_as_directory: AtomicBool::new(false),
@@ -3413,7 +3451,7 @@ mod tests {
 
     impl AttachmentBackend for TestBackend {
         fn name(&self) -> &str {
-            "test"
+            self.name
         }
 
         fn is_enabled(&self) -> bool {
@@ -3486,6 +3524,23 @@ mod tests {
             Box::pin(async move { result })
         }
 
+        fn overwrite_object(
+            &self,
+            object_key: String,
+            local_path: PathBuf,
+        ) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
+            if self.fail_overwrite {
+                return Box::pin(async { anyhow::bail!("injected overwrite failure") });
+            }
+            let result = std::fs::read(local_path)
+                .map(|content| {
+                    self.put_object(&object_key, &content, "overwritten-v1");
+                    "overwritten-v1".to_string()
+                })
+                .map_err(Into::into);
+            Box::pin(async move { result })
+        }
+
         fn update_object_if_version(
             &self,
             object_key: String,
@@ -3522,6 +3577,7 @@ mod tests {
             object_key: String,
             temporary_path: PathBuf,
         ) -> Pin<Box<dyn Future<Output = Result<Option<String>>> + Send>> {
+            self.download_calls.fetch_add(1, Ordering::Relaxed);
             // trait 返回的 future 是 'static：在 future 外快照后端状态
             let fail_download = self.fail_download.load(Ordering::Relaxed);
             let empty_remote_version = self.empty_remote_version.load(Ordering::Relaxed);
@@ -3594,6 +3650,7 @@ mod tests {
             object_key: String,
             expected_remote_version: String,
         ) -> Pin<Box<dyn Future<Output = Result<DeleteObjectResult>> + Send>> {
+            self.delete_calls.fetch_add(1, Ordering::Relaxed);
             let mut objects = self.objects.lock().unwrap();
             let result = match objects.get(&object_key) {
                 None => Ok(DeleteObjectResult::AlreadyAbsent),
@@ -3653,6 +3710,202 @@ mod tests {
         let file_manager = LocalFileManager::new(dir).unwrap();
         let notify_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         FileSyncService::new(db, file_manager, Box::new(backend), notify_ui)
+    }
+
+    #[tokio::test]
+    async fn webdav_setup_use_local_overwrites_matching_objects_and_keeps_remote_extras() {
+        let dir = temp_test_dir("webdav-use-local");
+        let local_id = uuid::Uuid::new_v4().to_string();
+        let deleted_id = uuid::Uuid::new_v4().to_string();
+        let missing_id = uuid::Uuid::new_v4().to_string();
+        let extra_id = uuid::Uuid::new_v4().to_string();
+        let key = format!("objects/v1/{local_id}");
+        let deleted_key = format!("objects/v1/{deleted_id}");
+        let missing_key = format!("objects/v1/{missing_id}");
+        let extra_key = format!("objects/v1/{extra_id}");
+        let local_path = dir.join("paper.pdf");
+        let deleted_path = dir.join("deleted.pdf");
+        std::fs::write(&local_path, b"local authoritative").unwrap();
+        std::fs::write(&deleted_path, b"deleted local bytes").unwrap();
+        let mut backend = TestBackend::new();
+        backend.name = "webdav";
+        backend.put_object(&key, b"old remote bytes", "remote-old");
+        backend.put_object(&deleted_key, b"keep deleted remote", "deleted-v1");
+        backend.put_object(&missing_key, b"keep missing remote", "missing-v1");
+        backend.put_object(&extra_key, b"keep extra", "extra-v1");
+        let objects = backend.objects.clone();
+        let downloads = backend.download_calls.clone();
+        let deletes = backend.delete_calls.clone();
+        let service = create_test_service(&dir, backend);
+        for attachment in [
+            sample_attachment(&local_id, false, true, &local_path.to_string_lossy()),
+            sample_attachment(&deleted_id, true, false, &deleted_path.to_string_lossy()),
+            sample_attachment(
+                &missing_id,
+                false,
+                false,
+                &dir.join("missing.pdf").to_string_lossy(),
+            ),
+        ] {
+            service.db.insert_attachment(&attachment).unwrap();
+        }
+        service.db.set_webdav_setup_pending(true).unwrap();
+        service
+            .confirm_webdav_setup(WebDavSetupDirection::UseLocal)
+            .await
+            .unwrap();
+        let remote = objects.lock().unwrap();
+        assert_eq!(remote[&key].content, b"local authoritative");
+        assert_eq!(remote[&deleted_key].content, b"keep deleted remote");
+        assert_eq!(remote[&missing_key].content, b"keep missing remote");
+        assert_eq!(remote[&extra_key].content, b"keep extra");
+        assert_eq!(remote.len(), 4);
+        assert_eq!(downloads.load(Ordering::Relaxed), 0);
+        assert_eq!(deletes.load(Ordering::Relaxed), 0);
+        assert_eq!(std::fs::read(&local_path).unwrap(), b"local authoritative");
+        assert!(!service.db.webdav_setup_pending().unwrap());
+        let baseline = service
+            .db
+            .get_attachment_file_baseline(&local_id, TEST_FILE_LIBRARY_ID)
+            .unwrap()
+            .unwrap();
+        assert_eq!(baseline.remote_version, "overwritten-v1");
+        assert_eq!(
+            baseline.local_sha256,
+            compute_file_hash(&local_path).unwrap()
+        );
+        assert!(
+            service
+                .db
+                .get_attachment(&local_id)
+                .unwrap()
+                .unwrap()
+                .is_dirty
+        );
+        drop(remote);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn webdav_setup_use_remote_defers_download_to_normal_round() {
+        // 空的临时附件目录不触发系统回收站操作，仅验证切换与下载的职责边界。
+        for on_demand in [true, false] {
+            let dir = temp_test_dir("webdav-use-remote");
+            let id = uuid::Uuid::new_v4().to_string();
+            let path = dir.join("paper.pdf");
+            let key = format!("objects/v1/{id}");
+            let mut backend = TestBackend::new();
+            backend.name = "webdav";
+            backend.put_object(&key, b"remote authoritative", "remote-v1");
+            let downloads = backend.download_calls.clone();
+            let deletes = backend.delete_calls.clone();
+            let service = create_test_service(&dir, backend);
+            service.set_on_demand(on_demand);
+            service
+                .db
+                .insert_attachment(&sample_attachment(
+                    &id,
+                    false,
+                    false,
+                    &path.to_string_lossy(),
+                ))
+                .unwrap();
+            service.db.set_webdav_setup_pending(true).unwrap();
+            service
+                .confirm_webdav_setup(WebDavSetupDirection::UseRemote)
+                .await
+                .unwrap();
+            assert!(!path.exists());
+            assert_eq!(downloads.load(Ordering::Relaxed), 0);
+            assert_eq!(deletes.load(Ordering::Relaxed), 0);
+            assert!(!service.db.webdav_setup_pending().unwrap());
+            assert!(!service.db.get_attachment(&id).unwrap().unwrap().is_deleted);
+
+            let summary = service
+                .sync_file_library_round(FileMutationPolicy::allow_all())
+                .await
+                .unwrap();
+            assert_eq!(summary.failed, 0);
+            if on_demand {
+                assert_eq!(summary.pending_download, 1);
+                assert_eq!(downloads.load(Ordering::Relaxed), 0);
+                assert!(!path.exists());
+                assert!(
+                    service
+                        .db
+                        .get_pending_download(&id, TEST_FILE_LIBRARY_ID)
+                        .unwrap()
+                        .is_some()
+                );
+            } else {
+                assert_eq!(summary.downloaded, 1);
+                assert_eq!(downloads.load(Ordering::Relaxed), 1);
+                assert_eq!(std::fs::read(&path).unwrap(), b"remote authoritative");
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn webdav_setup_upload_failure_blocks_normal_round_until_reconfirmed() {
+        let dir = temp_test_dir("webdav-upload-failure");
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = dir.join("paper.pdf");
+        std::fs::write(&path, b"keep local").unwrap();
+        let mut backend = TestBackend::new();
+        backend.name = "webdav";
+        backend.fail_overwrite = true;
+        let downloads = backend.download_calls.clone();
+        let service = create_test_service(&dir, backend);
+        service
+            .db
+            .insert_attachment(&sample_attachment(
+                &id,
+                false,
+                false,
+                &path.to_string_lossy(),
+            ))
+            .unwrap();
+        service.db.set_webdav_setup_pending(true).unwrap();
+        assert!(
+            service
+                .confirm_webdav_setup(WebDavSetupDirection::UseLocal)
+                .await
+                .is_err()
+        );
+        assert!(service.db.webdav_setup_pending().unwrap());
+        let summary = service
+            .sync_file_library_round(FileMutationPolicy::allow_all())
+            .await
+            .unwrap();
+        assert!(matches!(summary.preflight, FileLibraryPreflight::Error(_)));
+        assert_eq!(summary.uploaded + summary.downloaded, 0);
+        assert_eq!(downloads.load(Ordering::Relaxed), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), b"keep local");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn webdav_setup_trash_failure_keeps_pending_and_never_downloads() {
+        let dir = temp_test_dir("webdav-trash-failure");
+        let mut backend = TestBackend::new();
+        backend.name = "webdav";
+        let downloads = backend.download_calls.clone();
+        let service = create_test_service(&dir, backend);
+        service.db.set_webdav_setup_pending(true).unwrap();
+        // 将临时附件目录变成普通文件，read_dir 立即失败，不调用系统回收站。
+        std::fs::remove_dir(&dir).unwrap();
+        std::fs::write(&dir, b"unavailable directory").unwrap();
+        assert!(
+            service
+                .confirm_webdav_setup(WebDavSetupDirection::UseRemote)
+                .await
+                .is_err()
+        );
+        assert!(service.db.webdav_setup_pending().unwrap());
+        assert_eq!(downloads.load(Ordering::Relaxed), 0);
+        assert_eq!(std::fs::read(&dir).unwrap(), b"unavailable directory");
+        std::fs::remove_file(dir).unwrap();
     }
 
     fn no_temp_leftovers(dir: &Path) -> bool {
@@ -4634,7 +4887,8 @@ mod tests {
         let backend = TestBackend::new();
         backend.put_object(&object_key, b"remote content", "v1");
 
-        let service = create_test_service(&dir, backend);
+        let db_path = dir.join("library.db");
+        let service = create_file_backed_test_service(&dir, &db_path, backend);
         let att = sample_attachment(
             &att_id,
             false,
@@ -4654,10 +4908,11 @@ mod tests {
                 created_at: 100,
             })
             .unwrap();
-        service
-            .db
-            .rebind_pending_download_for_test(&wrong_owner, &att_id)
-            .unwrap();
+        // 失败注入留在测试内，不为它暴露生产数据库接口。
+        rusqlite::Connection::open(&db_path).unwrap().execute(
+            "UPDATE attachment_pending_downloads SET attachment_id = ?1 WHERE attachment_id = ?2",
+            [&att_id, &wrong_owner],
+        ).unwrap();
 
         let res = service.prepare_attachment_for_open(&att_id).await;
         assert!(res.is_err());

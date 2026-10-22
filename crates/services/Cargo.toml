@@ -28,3 +28,6 @@ mupdf-sys = "0.8.0"
 image = "0.25"
 arboard = "3"
 smallvec = "1.13"
+
+[dev-dependencies]
+rusqlite = { workspace = true }

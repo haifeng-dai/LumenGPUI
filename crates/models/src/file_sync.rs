@@ -1,5 +1,12 @@
 use serde::{Deserialize, Serialize};
 
+/// 切换 WebDAV 时由用户明确选择的一次性处理方向。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebDavSetupDirection {
+    UseLocal,
+    UseRemote,
+}
+
 /// 文件同步最近一轮结果的纯持久化 DTO。
 ///
 /// database 只负责保存/读取与 JSON round-trip，不决定状态、不裁决计数。

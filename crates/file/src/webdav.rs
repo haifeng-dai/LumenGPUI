@@ -40,6 +40,68 @@ impl WebDavBackend {
             path
         }
     }
+
+    /// 共用流式 PUT 与成功后的 ETag 获取；调用方保留各自的条件写入语义。
+    fn put_object(
+        &self,
+        object_key: String,
+        local_path: PathBuf,
+        condition: Option<(&'static str, String)>,
+    ) -> Pin<Box<dyn Future<Output = Result<(reqwest::StatusCode, Option<String>)>> + Send>> {
+        let config = self.config.read().unwrap().clone();
+        let client = self.client.clone();
+        let remote_path = self.get_effective_remote_path();
+        Box::pin(async move {
+            if !config.enabled || config.endpoint.is_empty() {
+                return Err(anyhow!("WebDAV 未启用或配置为空"));
+            }
+            let leaf = crate::backend::validate_canonical_object_key(&object_key)?;
+            let target_url = format!(
+                "{}/{}/objects/v1/{}",
+                config.endpoint.trim_end_matches('/'),
+                remote_path.trim_matches('/'),
+                leaf
+            );
+            let file = tokio::fs::File::open(&local_path)
+                .await
+                .map_err(|e| anyhow!("打开本地待上传文件 '{}' 失败: {e}", local_path.display()))?;
+            let file_size = file.metadata().await?.len();
+            let mut request = client
+                .request(Method::PUT, &target_url)
+                .basic_auth(&config.username, Some(&config.password))
+                .header("Content-Length", file_size)
+                .body(reqwest::Body::wrap_stream(ReaderStream::new(file)));
+            if let Some((name, value)) = condition {
+                request = request.header(name, value);
+            }
+            let response = request
+                .send()
+                .await
+                .map_err(|e| anyhow!("WebDAV 上传对象请求失败: {e}"))?;
+            let status = response.status();
+            if !status.is_success() {
+                return Ok((status, None));
+            }
+            let version = match normalize_required_etag(
+                response.headers().get("ETag").and_then(|h| h.to_str().ok()),
+            ) {
+                Some(version) => version,
+                None => {
+                    let head = client
+                        .head(&target_url)
+                        .basic_auth(&config.username, Some(&config.password))
+                        .send()
+                        .await?
+                        .error_for_status()?;
+                    normalize_required_etag(
+                        head.headers().get("ETag").and_then(|h| h.to_str().ok()),
+                    )
+                    .ok_or_else(|| anyhow!("WebDAV 上传后未获取到有效 ETag"))?
+                }
+            };
+            Ok((status, Some(version)))
+        })
+    }
 }
 
 impl AttachmentBackend for WebDavBackend {
@@ -386,83 +448,27 @@ impl AttachmentBackend for WebDavBackend {
         object_key: String,
         local_path: PathBuf,
     ) -> Pin<Box<dyn Future<Output = Result<crate::backend::UploadObjectResult>> + Send>> {
-        let (enabled, endpoint, username, password) = {
-            let c = self.config.read().unwrap();
-            (
-                c.enabled,
-                c.endpoint.clone(),
-                c.username.clone(),
-                c.password.clone(),
-            )
-        };
-        let client = self.client.clone();
-        let remote_path = self.get_effective_remote_path();
-
+        let upload = self.put_object(object_key, local_path, Some(("If-None-Match", "*".into())));
         Box::pin(async move {
-            if !enabled || endpoint.is_empty() {
-                return Err(anyhow!("WebDAV 未启用或配置为空"));
-            }
-
-            let leaf = crate::backend::validate_canonical_object_key(&object_key)?;
-            let target_url = format!(
-                "{}/{}/objects/v1/{}",
-                endpoint.trim_end_matches('/'),
-                remote_path.trim_start_matches('/').trim_end_matches('/'),
-                leaf
-            );
-
-            let file = tokio::fs::File::open(&local_path)
-                .await
-                .map_err(|e| anyhow!("打开本地待上传文件 '{}' 失败: {e}", local_path.display()))?;
-
-            let file_size = file
-                .metadata()
-                .await
-                .map_err(|e| anyhow!("读取待上传文件元数据失败: {e}"))?
-                .len();
-
-            let stream = ReaderStream::new(file);
-            let body = reqwest::Body::wrap_stream(stream);
-
-            let resp = client
-                .request(Method::PUT, &target_url)
-                .basic_auth(&username, Some(&password))
-                .header("If-None-Match", "*")
-                .header("Content-Length", file_size)
-                .body(body)
-                .send()
-                .await
-                .map_err(|e| anyhow!("WebDAV 上传对象请求失败: {e}"))?;
-
-            let status = resp.status().as_u16();
-            if status == 412 {
+            let (status, version) = upload.await?;
+            if status == reqwest::StatusCode::PRECONDITION_FAILED {
                 return Ok(crate::backend::UploadObjectResult::AlreadyExists);
             }
-            if !resp.status().is_success() {
-                return Err(anyhow!("WebDAV 上传对象失败，状态码: {status}"));
-            }
+            let version =
+                version.ok_or_else(|| anyhow!("WebDAV 上传对象失败，状态码: {status}"))?;
+            Ok(crate::backend::UploadObjectResult::Created(version))
+        })
+    }
 
-            let raw_etag = resp.headers().get("ETag").and_then(|h| h.to_str().ok());
-
-            let remote_version = match normalize_required_etag(raw_etag) {
-                Some(v) => v,
-                None => {
-                    let head_resp = client
-                        .head(&target_url)
-                        .basic_auth(&username, Some(&password))
-                        .send()
-                        .await
-                        .map_err(|e| anyhow!("WebDAV 获取对象 ETag 失败: {e}"))?;
-                    let head_etag = head_resp
-                        .headers()
-                        .get("ETag")
-                        .and_then(|h| h.to_str().ok());
-                    normalize_required_etag(head_etag)
-                        .ok_or_else(|| anyhow!("WebDAV 上传后未获取到有效 ETag"))?
-                }
-            };
-
-            Ok(crate::backend::UploadObjectResult::Created(remote_version))
+    fn overwrite_object(
+        &self,
+        object_key: String,
+        local_path: PathBuf,
+    ) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
+        let upload = self.put_object(object_key, local_path, None);
+        Box::pin(async move {
+            let (status, version) = upload.await?;
+            version.ok_or_else(|| anyhow!("WebDAV 覆盖对象失败，状态码: {status}"))
         })
     }
 
@@ -472,88 +478,25 @@ impl AttachmentBackend for WebDavBackend {
         local_path: PathBuf,
         expected_remote_version: String,
     ) -> Pin<Box<dyn Future<Output = Result<crate::backend::UpdateObjectResult>> + Send>> {
-        let (enabled, endpoint, username, password) = {
-            let c = self.config.read().unwrap();
-            (
-                c.enabled,
-                c.endpoint.clone(),
-                c.username.clone(),
-                c.password.clone(),
-            )
-        };
-        let client = self.client.clone();
-        let remote_path = self.get_effective_remote_path();
-
+        if expected_remote_version.is_empty() {
+            return Box::pin(async { Ok(crate::backend::UpdateObjectResult::Unsupported) });
+        }
+        let upload = self.put_object(
+            object_key,
+            local_path,
+            Some(("If-Match", expected_remote_version)),
+        );
         Box::pin(async move {
-            if !enabled || endpoint.is_empty() {
-                return Err(anyhow!("WebDAV 未启用或配置为空"));
-            }
-            if expected_remote_version.is_empty() {
-                return Ok(crate::backend::UpdateObjectResult::Unsupported);
-            }
-
-            let leaf = crate::backend::validate_canonical_object_key(&object_key)?;
-            let target_url = format!(
-                "{}/{}/objects/v1/{}",
-                endpoint.trim_end_matches('/'),
-                remote_path.trim_start_matches('/').trim_end_matches('/'),
-                leaf
-            );
-
-            let file = tokio::fs::File::open(&local_path)
-                .await
-                .map_err(|e| anyhow!("打开本地待更新文件 '{}' 失败: {e}", local_path.display()))?;
-            let file_size = file
-                .metadata()
-                .await
-                .map_err(|e| anyhow!("读取待更新文件元数据失败: {e}"))?
-                .len();
-            let stream = ReaderStream::new(file);
-            let body = reqwest::Body::wrap_stream(stream);
-
-            // FILE-001: CAS 更新 — If-Match 当前远端版本，绝不无条件覆盖
-            let resp = client
-                .request(Method::PUT, &target_url)
-                .basic_auth(&username, Some(&password))
-                .header("If-Match", expected_remote_version.clone())
-                .header("Content-Length", file_size)
-                .body(body)
-                .send()
-                .await
-                .map_err(|e| anyhow!("WebDAV 条件更新对象请求失败: {e}"))?;
-
-            let status = resp.status().as_u16();
-            if status == 412 {
+            let (status, version) = upload.await?;
+            if matches!(
+                status,
+                reqwest::StatusCode::PRECONDITION_FAILED | reqwest::StatusCode::NOT_FOUND
+            ) {
                 return Ok(crate::backend::UpdateObjectResult::VersionConflict);
             }
-            if status == 404 {
-                // 对象在预期版本上已消失：视作版本冲突，不得静默创建
-                return Ok(crate::backend::UpdateObjectResult::VersionConflict);
-            }
-            if !resp.status().is_success() {
-                return Err(anyhow!("WebDAV 条件更新对象失败，状态码: {status}"));
-            }
-
-            let raw_etag = resp.headers().get("ETag").and_then(|h| h.to_str().ok());
-            let remote_version = match normalize_required_etag(raw_etag) {
-                Some(v) => v,
-                None => {
-                    let head_resp = client
-                        .head(&target_url)
-                        .basic_auth(&username, Some(&password))
-                        .send()
-                        .await
-                        .map_err(|e| anyhow!("WebDAV 更新后 HEAD 补查 ETag 失败: {e}"))?;
-                    let head_etag = head_resp
-                        .headers()
-                        .get("ETag")
-                        .and_then(|h| h.to_str().ok());
-                    normalize_required_etag(head_etag)
-                        .ok_or_else(|| anyhow!("WebDAV 条件更新后未获取到有效 ETag"))?
-                }
-            };
-
-            Ok(crate::backend::UpdateObjectResult::Updated(remote_version))
+            let version =
+                version.ok_or_else(|| anyhow!("WebDAV 条件更新对象失败，状态码: {status}"))?;
+            Ok(crate::backend::UpdateObjectResult::Updated(version))
         })
     }
 

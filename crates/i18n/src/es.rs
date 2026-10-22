@@ -2,6 +2,12 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::WebDavSwitchTitle
+        | I18nKey::WebDavSwitchDescription
+        | I18nKey::WebDavSwitchUseLocal
+        | I18nKey::WebDavSwitchUseRemote
+        | I18nKey::WebDavSwitchInProgress => crate::en_us::translate(key),
+
         I18nKey::Library => "Biblioteca",
         I18nKey::Subscription => "Suscripción",
 
@@ -451,17 +457,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
 
-        // File Library Sync Dialog
-        I18nKey::FileLibraryInitRequiredTitle => "Inicializar almacenamiento remoto de archivos",
-        I18nKey::FileLibraryInitRequiredDesc => {
-            "El almacenamiento remoto está vacío y no inicializado. ¿Desea inicializarlo como almacenamiento de archivos adjuntos para la biblioteca local actual?"
-        }
-        I18nKey::FileLibraryInitializing => "Inicializando almacenamiento remoto de archivos...",
-        I18nKey::FileLibraryInitSuccess => "Almacenamiento remoto inicializado con éxito",
-        I18nKey::FileLibraryInitFailed => "Error al inicializar el almacenamiento remoto",
-        I18nKey::FileLibraryUnidentified => {
-            "El almacenamiento remoto contiene archivos desconocidos sin documento de identidad; no se puede sincronizar de forma segura"
-        }
         I18nKey::AttachmentRestoring => {
             "Restaurando archivo adjunto desde el almacenamiento remoto..."
         }

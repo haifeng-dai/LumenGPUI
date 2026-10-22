@@ -24,7 +24,7 @@ use database::Database;
 use file::LocalFileManager;
 use log::{debug, error, info};
 use models::config::AppConfig;
-use models::file_sync::FileSyncSummary;
+use models::file_sync::{FileSyncSummary, WebDavSetupDirection};
 use models::sync::{DatabaseSyncSummary, SyncConflict};
 use std::{
     sync::{
@@ -190,14 +190,16 @@ pub enum SyncRunOutcome {
     Disabled,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct SyncConfigCandidate {
     generation: u64,
     config: AppConfig,
     backend_name: String,
     backend_config_json: String,
     on_demand: bool,
-    forget_current_file_library_state: bool,
+    database_setup: Option<(DatabaseSyncTarget, DatabaseSetupDirection)>,
+    webdav_setup: Option<WebDavSetupDirection>,
+    setup_completion: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
 }
 
 #[derive(Default)]
@@ -309,8 +311,15 @@ impl SyncService {
         backend_name: &str,
         backend_config_json: &str,
         on_demand: bool,
-        forget_current_file_library_state: bool,
-    ) {
+        database_setup: Option<(DatabaseSyncTarget, DatabaseSetupDirection)>,
+        webdav_setup: Option<WebDavSetupDirection>,
+    ) -> Option<tokio::sync::oneshot::Receiver<Result<(), String>>> {
+        let (setup_completion, receiver) = if database_setup.is_some() || webdav_setup.is_some() {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         let should_start = {
             let mut pending = self.pending_config.lock().unwrap();
             pending.next_generation = pending.next_generation.saturating_add(1);
@@ -321,7 +330,9 @@ impl SyncService {
                 backend_name: backend_name.to_string(),
                 backend_config_json: backend_config_json.to_string(),
                 on_demand,
-                forget_current_file_library_state,
+                database_setup,
+                webdav_setup,
+                setup_completion,
             });
             if pending.worker_running {
                 false
@@ -335,6 +346,7 @@ impl SyncService {
             let manager = self.clone();
             RUNTIME.spawn(async move { manager.run_config_update_worker().await });
         }
+        receiver
     }
 
     async fn run_config_update_worker(self) {
@@ -356,13 +368,6 @@ impl SyncService {
                 "存储管理: 应用同步配置候选 generation={}",
                 candidate.generation
             );
-            if candidate.forget_current_file_library_state {
-                if let Err(error) = self.file_sync.forget_file_library_state() {
-                    error!("存储管理: 忘记旧文件库本地状态失败，拒绝切换后端: {error}");
-                    drop(guard);
-                    continue;
-                }
-            }
             let backend =
                 file::create_backend(&candidate.backend_name, &candidate.backend_config_json);
             self.file_sync.swap_backend(backend).await;
@@ -370,6 +375,61 @@ impl SyncService {
             self.database_sync.update_config(&candidate.config);
             self.sync_enabled
                 .store(candidate.config.sync_enabled, Ordering::Release);
+            if candidate.database_setup.is_some() || candidate.webdav_setup.is_some() {
+                *self.auto_sync_paused.lock().await = true;
+                let result: Result<()> = async {
+                    if let Some((target, direction)) = candidate.database_setup {
+                        if let Err(error) =
+                            self.database_sync.confirm_setup(&target, direction).await
+                        {
+                            if let Ok(mut state) = self.sync_state.lock() {
+                                state.database_sync_status = DatabaseSyncStatus::NeedsSetup;
+                            }
+                            return Err(error);
+                        }
+                    }
+                    if let Some(direction) = candidate.webdav_setup {
+                        if let Ok(mut state) = self.sync_state.lock() {
+                            state.file_sync_status = FileSyncStatus::Syncing;
+                        }
+                        (self.notify_ui)();
+                        let result = self.file_sync.confirm_webdav_setup(direction).await;
+                        if let Ok(mut state) = self.sync_state.lock() {
+                            state.file_sync_status = if result.is_err() {
+                                FileSyncStatus::Error(FileSyncErrorKind::TransferFailed)
+                            } else if candidate.config.sync_enabled {
+                                FileSyncStatus::Idle
+                            } else {
+                                FileSyncStatus::Disabled
+                            };
+                            state.refresh_composite(
+                                self.db.list_sync_conflicts()?.len(),
+                                0,
+                                0,
+                                0,
+                                usize::from(result.is_err()),
+                            );
+                        }
+                        (self.notify_data)();
+                        (self.notify_ui)();
+                        result?;
+                    }
+                    Ok(())
+                }
+                .await;
+                let failed = result.is_err();
+                if let Err(error) = &result {
+                    error!("同步目标切换失败，保持暂停并等待重新确认: {error}");
+                }
+                if let Some(completion) = candidate.setup_completion {
+                    let _ = completion.send(result.map_err(|error| error.to_string()));
+                }
+                if failed {
+                    (self.notify_ui)();
+                    drop(guard);
+                    continue;
+                }
+            }
             if !candidate.config.sync_enabled {
                 *self.auto_sync_paused.lock().await = true;
                 drop(guard);
@@ -1062,27 +1122,6 @@ impl SyncService {
         (self.notify_data)();
         (self.notify_ui)();
         Ok(())
-    }
-
-    pub async fn file_library_preflight(&self) -> crate::sync::attachments::FileLibraryPreflight {
-        self.file_sync.preflight().await
-    }
-
-    pub async fn confirm_file_library_initialization(
-        &self,
-    ) -> Result<crate::sync::attachments::FileRoundSummary> {
-        let _guard = self
-            .coordinator_lock
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        self.require_database_ready()?;
-        self.file_sync.confirm_file_library_initialization().await
-    }
-
-    pub async fn download_single_attachment(&self, attachment_id: &str) -> Result<bool> {
-        self.prepare_attachment_for_open(attachment_id)
-            .await
-            .map(|_| true)
     }
 
     pub async fn prepare_attachment_for_open(

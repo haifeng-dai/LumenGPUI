@@ -1,6 +1,5 @@
 mod database_sync;
 mod editors;
-mod file_sync;
 mod merge;
 mod metadata;
 mod pdf_delegate;

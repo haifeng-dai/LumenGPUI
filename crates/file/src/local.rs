@@ -130,6 +130,7 @@ impl LocalFileManager {
                     let entry = entry?;
                     if let Err(e) = trash::delete(entry.path()) {
                         warn!("文件系统: 移入回收站失败 [{}]: {e}", entry.path().display());
+                        return Err(io::Error::other(e));
                     }
                 }
                 debug!("文件系统: 重新创建空的附件目录...");

@@ -2,6 +2,12 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::WebDavSwitchTitle
+        | I18nKey::WebDavSwitchDescription
+        | I18nKey::WebDavSwitchUseLocal
+        | I18nKey::WebDavSwitchUseRemote
+        | I18nKey::WebDavSwitchInProgress => crate::en_us::translate(key),
+
         I18nKey::Library => "Bibliothek",
         I18nKey::Subscription => "Abonnement",
 
@@ -447,19 +453,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
 
-        // File Library Sync Dialog
-        I18nKey::FileLibraryInitRequiredTitle => "Remote-Dateispeicher initialisieren",
-        I18nKey::FileLibraryInitRequiredDesc => {
-            "Der Remote-Speicher ist leer und nicht initialisiert. Möchten Sie ihn als Anhangsspeicher für die aktuelle lokale Bibliothek initialisieren?"
-        }
-        I18nKey::FileLibraryInitializing => "Remote-Dateispeicher wird initialisiert...",
-        I18nKey::FileLibraryInitSuccess => "Remote-Dateispeicher erfolgreich initialisiert",
-        I18nKey::FileLibraryInitFailed => {
-            "Initialisierung des Remote-Dateispeichers fehlgeschlagen"
-        }
-        I18nKey::FileLibraryUnidentified => {
-            "Der Remote-Speicher enthält unbekannte Dateien ohne Identitätsnachweis; Synchronisation verweigert"
-        }
         I18nKey::AttachmentRestoring => {
             "Anhangsdatei wird aus dem Remote-Speicher wiederhergestellt..."
         }

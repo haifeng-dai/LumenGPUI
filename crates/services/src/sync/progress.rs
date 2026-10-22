@@ -74,7 +74,7 @@ impl FileSyncStatus {
     ///
     /// `Ready` 在探测成功但轮次尚未完成时仍是 `Syncing`；
     /// 最终 Complete/PartialFailure 由协调器按轮次结果收敛。
-    pub fn from_preflight(preflight: &FileLibraryPreflight) -> Self {
+    pub(crate) fn from_preflight(preflight: &FileLibraryPreflight) -> Self {
         match preflight {
             FileLibraryPreflight::BackendDisabled => Self::Disabled,
             FileLibraryPreflight::WaitingForDatabaseSetup => Self::WaitingForDatabaseSetup,

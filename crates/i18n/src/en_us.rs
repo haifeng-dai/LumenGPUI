@@ -2,6 +2,14 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::WebDavSwitchTitle => "Switch WebDAV storage",
+        I18nKey::WebDavSwitchDescription => {
+            "Use local: upload all available local attachments, overwriting matching remote objects. Other remote files are kept. Use remote: move all local managed attachment files to the system trash, then switch. Downloads follow the normal sync settings: on demand when opened, or automatically when on-demand downloading is off. Cancel keeps the current configuration."
+        }
+        I18nKey::WebDavSwitchUseLocal => "Use local (overwrite remote)",
+        I18nKey::WebDavSwitchUseRemote => "Use remote (trash local files)",
+        I18nKey::WebDavSwitchInProgress => "Switching sync targets…",
+
         I18nKey::Library => "Library",
         I18nKey::Subscription => "Subscription",
         I18nKey::AllLiterature => "All Literatures",
@@ -447,17 +455,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ShowAll => "Show All",
         I18nKey::Services => "Services",
 
-        // File Library Sync Dialog
-        I18nKey::FileLibraryInitRequiredTitle => "Initialize Remote File Storage",
-        I18nKey::FileLibraryInitRequiredDesc => {
-            "The remote file storage is empty and not initialized. Do you want to initialize it as the attachment storage for the current local library?"
-        }
-        I18nKey::FileLibraryInitializing => "Initializing remote file storage...",
-        I18nKey::FileLibraryInitSuccess => "Remote file storage initialized successfully",
-        I18nKey::FileLibraryInitFailed => "Failed to initialize remote file storage",
-        I18nKey::FileLibraryUnidentified => {
-            "Remote storage contains non-empty unrecognized files without an identity document; cannot synchronize safely"
-        }
         I18nKey::AttachmentRestoring => "Restoring attachment file from remote...",
         I18nKey::AttachmentPendingDownloadNotice => {
             "Attachment is pending on-demand download; attempting instant restore"

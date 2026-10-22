@@ -2,6 +2,14 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::WebDavSwitchTitle => "切換 WebDAV 儲存",
+        I18nKey::WebDavSwitchDescription => {
+            "使用本機：上傳本機現有附件，覆寫遠端對應檔案，保留遠端其他檔案。使用遠端：將全部本機受管理附件移入系統資源回收筒後切換，切換時不下載。後續遵循一般同步設定：啟用隨選下載時開啟附件才下載；關閉時自動下載。取消則不儲存新設定。"
+        }
+        I18nKey::WebDavSwitchUseLocal => "使用本機（覆寫遠端檔案）",
+        I18nKey::WebDavSwitchUseRemote => "使用遠端（本機檔案移入回收筒）",
+        I18nKey::WebDavSwitchInProgress => "正在切換同步目標…",
+
         I18nKey::Library => "文獻庫",
         I18nKey::Subscription => "訂閱",
 
@@ -422,15 +430,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ClearCloudDb => "清空雲端數據庫",
         I18nKey::ClearCloudFiles => "清空雲端檔案",
 
-        // File Library Sync Dialog
-        I18nKey::FileLibraryInitRequiredTitle => "初始化遠端檔案儲存",
-        I18nKey::FileLibraryInitRequiredDesc => {
-            "偵測到遠端儲存為空且未初始化。是否將該遠端儲存初始化為目前本機資料庫的附件儲存庫？"
-        }
-        I18nKey::FileLibraryInitializing => "正在初始化遠端檔案儲存...",
-        I18nKey::FileLibraryInitSuccess => "遠端檔案儲存初始化成功",
-        I18nKey::FileLibraryInitFailed => "遠端檔案儲存初始化失敗",
-        I18nKey::FileLibraryUnidentified => "遠端儲存存在非空未知內容但缺失識別檔案，無法安全同步",
         I18nKey::AttachmentRestoring => "正在從遠端復原附件檔案...",
         I18nKey::AttachmentPendingDownloadNotice => "該附件處於隨選下載佇列中，正在嘗試即時復原",
         I18nKey::AttachmentUnrecoverableMissingNotice => "遠端物件不存在，該檔案無法復原",
