@@ -146,6 +146,7 @@ impl super::MainWindow {
                         }
                         Ok(RefreshMsg::UiChanged) => {
                             let _ = this_weak.update(&mut cx, |this, cx| {
+                                this.literature_panel.update(cx, |_, cx| cx.notify());
                                 cx.notify();
                                 // 把后台同步错误桥接为 Toast 弹窗（带去重，避免 UiChanged 反复广播时重复弹）
                                 let (meta, attach) = {

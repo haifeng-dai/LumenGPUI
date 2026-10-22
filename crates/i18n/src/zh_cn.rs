@@ -8,7 +8,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         }
         I18nKey::WebDavSwitchUseLocal => "使用本地（覆盖远程文件）",
         I18nKey::WebDavSwitchUseRemote => "使用远程（本地文件移入回收站）",
-        I18nKey::WebDavSwitchInProgress => "正在切换同步目标…",
+        I18nKey::SyncTargetSwitchInProgress => "正在切换同步目标…",
 
         I18nKey::Library => "文献库",
         I18nKey::Subscription => "订阅",
@@ -188,6 +188,11 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Light => "浅色",
         I18nKey::System => "系统",
         I18nKey::General => "通用",
+        I18nKey::SyncReady => "就绪",
+        I18nKey::SyncDisabled => "未启用",
+        I18nKey::SyncRunning => "正在同步…",
+        I18nKey::SyncSetupRequired => "需要配置同步目标",
+        I18nKey::SyncDetails => "查看详情",
         I18nKey::Sync => "云同步",
         I18nKey::About => "关于",
         I18nKey::Cancel => "取消",
@@ -229,8 +234,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SortDescending => "降序",
 
         // 同步
-        I18nKey::SyncMetadata => "同步元数据",
-        I18nKey::SyncAttachments => "同步附件",
         I18nKey::FileSyncLastRun => "最近文件同步",
         I18nKey::FileSyncSummaryUnavailable => "文件同步摘要不可用",
         I18nKey::FileSyncNeedsAttention => "文件同步需要处理：存在冲突、分歧或无法恢复的对象",
@@ -249,11 +252,13 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DatabaseSyncSetupDescription => {
             "以本地为准将清空并替换云端的全部 Lumen 数据；以云端为准将替换本地的全部文献、笔记、批注等数据。目标端独有的记录也会删除。附件文件保留，缺失附件按当前下载设置恢复。重建云端前请关闭其他设备的同步；完成后在其他设备选择以云端为准重新接入。取消不会替换任何数据。"
         }
-        I18nKey::DatabaseSyncChooseDirection => "同步方向…",
         I18nKey::DatabaseSyncUseLocal => "用本地覆盖云端",
         I18nKey::DatabaseSyncUseRemote => "用云端覆盖本地",
         I18nKey::DatabaseSyncSetupComplete => "数据库替换完成，已恢复增量同步",
         I18nKey::DatabaseSyncConflict => "数据库同步存在冲突",
+        I18nKey::DatabaseSyncVersionOnlyConflict => {
+            "未发现可展示的业务字段差异，但同步版本不一致。请选择保留哪一端的数据。"
+        }
         I18nKey::DatabaseSyncPartialFailure => "数据库同步部分失败",
         I18nKey::DatabaseSyncPendingCount => "待同步的新修改",
         I18nKey::DatabaseSyncPendingLocalChanges => "同步期间产生了新的本地修改，仍待同步",

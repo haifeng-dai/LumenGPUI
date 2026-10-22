@@ -67,7 +67,7 @@ impl Database {
             }
 
             conn.execute(
-                "INSERT OR REPLACE INTO attachments (id, literature_id, file_path, file_name, file_size, mime_type, etag, hash, is_main, is_dirty, is_deleted, version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                "INSERT INTO attachments (id, literature_id, file_path, file_name, file_size, mime_type, etag, hash, is_main, is_dirty, is_deleted, version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) ON CONFLICT(id) DO UPDATE SET literature_id=excluded.literature_id,file_path=excluded.file_path,file_name=excluded.file_name,file_size=excluded.file_size,mime_type=excluded.mime_type,etag=excluded.etag,hash=excluded.hash,is_main=excluded.is_main,is_dirty=1,is_deleted=excluded.is_deleted,version=attachments.version+1,updated_at=excluded.updated_at",
                 params![att.id, att.literature_id, att.file_path, att.file_name, att.file_size as i64, att.mime_type, att.etag, att.hash, att.is_main, att.is_dirty, att.is_deleted, att.version, att.created_at, att.updated_at],
             )?;
             Ok(())

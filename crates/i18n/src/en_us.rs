@@ -8,7 +8,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         }
         I18nKey::WebDavSwitchUseLocal => "Use local (overwrite remote)",
         I18nKey::WebDavSwitchUseRemote => "Use remote (trash local files)",
-        I18nKey::WebDavSwitchInProgress => "Switching sync targets…",
+        I18nKey::SyncTargetSwitchInProgress => "Switching sync targets…",
 
         I18nKey::Library => "Library",
         I18nKey::Subscription => "Subscription",
@@ -185,6 +185,11 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Light => "Light",
         I18nKey::System => "System",
         I18nKey::General => "General",
+        I18nKey::SyncReady => "Ready",
+        I18nKey::SyncDisabled => "Disabled",
+        I18nKey::SyncRunning => "Syncing…",
+        I18nKey::SyncSetupRequired => "Sync target setup required",
+        I18nKey::SyncDetails => "Details",
         I18nKey::Sync => "Sync",
         I18nKey::About => "About",
         I18nKey::Cancel => "Cancel",
@@ -234,8 +239,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SortDescending => "Descending",
 
         // Sync
-        I18nKey::SyncMetadata => "Sync Metadata",
-        I18nKey::SyncAttachments => "Sync Attachments",
         I18nKey::FileSyncLastRun => "Last file sync",
         I18nKey::FileSyncSummaryUnavailable => "File sync summary unavailable",
         I18nKey::FileSyncNeedsAttention => {
@@ -258,13 +261,15 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DatabaseSyncSetupDescription => {
             "Use local replaces all Lumen data in the cloud. Use cloud replaces all local literature, notes, annotations and other library records. Records unique to the destination are deleted. Attachment files are kept; missing files follow your download settings. Stop sync on other devices before replacing the cloud, then reconnect them using the cloud copy. Cancel does not replace any data."
         }
-        I18nKey::DatabaseSyncChooseDirection => "Sync direction…",
         I18nKey::DatabaseSyncUseLocal => "Replace cloud with local",
         I18nKey::DatabaseSyncUseRemote => "Replace local with cloud",
         I18nKey::DatabaseSyncSetupComplete => {
             "Database replacement completed; incremental sync resumed"
         }
         I18nKey::DatabaseSyncConflict => "Database sync has conflicts",
+        I18nKey::DatabaseSyncVersionOnlyConflict => {
+            "No displayable content differences were found, but sync versions conflict. Choose which copy to keep."
+        }
         I18nKey::DatabaseSyncPartialFailure => "Database sync partially failed",
         I18nKey::DatabaseSyncPendingCount => "New changes pending",
         I18nKey::DatabaseSyncPendingLocalChanges => {

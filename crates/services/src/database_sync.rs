@@ -51,7 +51,7 @@ impl SyncLogContext {
 }
 
 fn error_category(error: &anyhow::Error) -> &'static str {
-    let text = error.to_string().to_ascii_lowercase();
+    let text = error.root_cause().to_string().to_ascii_lowercase();
     if text.contains("invalid_remote_record") {
         "invalid_remote_record"
     } else if text.contains("read-only") || text.contains("not read-only") {
@@ -382,21 +382,49 @@ impl DatabaseSyncService {
         if !mysql.get_config().use_remote {
             anyhow::bail!("远程数据库未启用");
         }
+        let context = SyncLogContext::new(format!("setup-{}", uuid::Uuid::new_v4().simple()));
+        let direction_name = match direction {
+            DatabaseSetupDirection::UseLocal => "use_local",
+            DatabaseSetupDirection::UseRemote => "use_remote",
+        };
+        context.event(
+            "database_setup",
+            "start",
+            &format!("direction={direction_name}"),
+        );
         let revision = self.db.begin_database_setup()?;
         self.set_status(DatabaseSyncStatus::Syncing);
+        let mut phase = "read_local_snapshot";
         let result = async {
             match direction {
                 DatabaseSetupDirection::UseLocal => {
+                    context.event(phase, "start", "");
                     let records = self.db.read_sync_snapshot()?;
+                    context.event(phase, "complete", &format!("rows={}", records.len()));
+                    phase = "ensure_remote_database";
+                    context.event(phase, "start", "");
                     mysql.ensure_database().await?;
+                    phase = "ensure_remote_tables";
+                    context.event(phase, "start", "");
                     mysql.ensure_remote_tables().await?;
+                    phase = "replace_remote_snapshot";
+                    context.event(phase, "start", "");
                     let sequence = mysql.replace_sync_snapshot(&records).await?;
+                    phase = "confirm_local_snapshot";
+                    context.event(phase, "start", &format!("sequence={sequence}"));
                     self.db
                         .confirm_remote_replacement(&records, &target.fingerprint, sequence)?;
                 }
                 DatabaseSetupDirection::UseRemote => {
-                    let mut batch = mysql.read_sync_snapshot().await?;
+                    phase = "read_remote_snapshot";
+                    context.event(phase, "start", "");
+                    let mut batch = mysql.read_sync_snapshot(Some(&context.run_id)).await?;
+                    context.event(phase, "complete", &format!("rows={}", batch.records.len()));
+                    phase = "prepare_local_snapshot";
+                    context.event(phase, "start", "");
                     self.prepare_remote_replacement(&mut batch)?;
+                    phase = "replace_local_snapshot";
+                    context.event(phase, "start", "");
                     self.db
                         .replace_from_remote(&batch, &target.fingerprint, revision)?;
                 }
@@ -404,6 +432,18 @@ impl DatabaseSyncService {
             anyhow::Ok(())
         }
         .await;
+        match &result {
+            Ok(()) => context.event(
+                "database_setup",
+                "complete",
+                &format!("direction={direction_name}"),
+            ),
+            Err(error) => context.event(
+                "database_setup",
+                "failed",
+                &format!("operation={phase} error_category={}", error_category(error)),
+            ),
+        }
         self.set_status(if result.is_ok() {
             DatabaseSyncStatus::Idle
         } else {
@@ -559,7 +599,7 @@ impl DatabaseSyncService {
         context: &SyncLogContext,
     ) -> Result<UploadOne> {
         let outcome = mysql
-            .write_versioned_entity_with_context(
+            .write_versioned_entity(
                 &record.payload,
                 record.expected_remote_version,
                 Some(context.run_id.as_str()),
@@ -588,12 +628,10 @@ impl DatabaseSyncService {
             || download_mode.clone(),
             || async {
                 if local.last_sequence == 0 {
-                    self.mysql
-                        .read_sync_snapshot_with_context(Some(&context.run_id))
-                        .await
+                    self.mysql.read_sync_snapshot(Some(&context.run_id)).await
                 } else {
                     self.mysql
-                        .read_sync_changes_after_with_context(
+                        .read_sync_changes_after(
                             local.last_sequence as u64,
                             1000,
                             Some(&context.run_id),
@@ -603,16 +641,15 @@ impl DatabaseSyncService {
             },
         )
         .await
-        .map_err(|error| {
+        .inspect_err(|error| {
             context.event(
                 "remote_download",
                 "failed",
                 &format!(
                     "{download_mode} operation=remote_download_fetch error_category={}",
-                    error_category(&error),
+                    error_category(error),
                 ),
             );
-            error
         })?;
         let batch = RemoteReadBatch {
             last_sequence: remote_batch.last_sequence.max(local.last_sequence),
@@ -622,14 +659,13 @@ impl DatabaseSyncService {
             context,
             "sqlite_apply_remote_batch",
             || format!("records={}", batch.records.len()),
-            || async { self.apply_download(&batch).map_err(Into::into) },
-        ).await.map_err(|error| {
-            let category = error_category(&error);
-            let detail = invalid_record_detail(&error).map(|d| format!(" {d}")).unwrap_or_default();
+            || async { self.apply_download(&batch) },
+        ).await.inspect_err(|error| {
+            let category = error_category(error);
+            let detail = invalid_record_detail(error).map(|d| format!(" {d}")).unwrap_or_default();
             context.event("remote_download", "failed", &format!(
                 "{download_mode} operation=sqlite_apply_remote_batch error_category={category}{detail}",
             ));
-            error
         })?;
         let (applied, conflicts) = match &result {
             DownloadResult::Applied {
@@ -926,12 +962,11 @@ mod tests {
             .unwrap(),
             UploadOne::Conflict
         ));
-        assert_eq!(
+        assert!(
             db.get_download_state(SyncEntityType::Tag, &SyncEntityKey::Id(tag.id.clone()))
                 .unwrap()
                 .unwrap()
-                .1,
-            true
+                .1
         );
         let conflict = db.list_sync_conflicts().unwrap().pop().unwrap();
         assert_eq!(conflict.remote_version, 9);

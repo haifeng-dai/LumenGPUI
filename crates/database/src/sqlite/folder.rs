@@ -12,7 +12,7 @@ impl Database {
         );
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT OR REPLACE INTO folders (id, name, folder_type, parent_id, is_dirty, is_deleted, version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO folders (id, name, folder_type, parent_id, is_dirty, is_deleted, version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT(id) DO UPDATE SET name=excluded.name,folder_type=excluded.folder_type,parent_id=excluded.parent_id,is_dirty=1,is_deleted=excluded.is_deleted,version=folders.version+1,updated_at=excluded.updated_at",
                 params![
                     folder.id,
                     folder.name,

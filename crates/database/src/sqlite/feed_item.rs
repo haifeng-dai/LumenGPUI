@@ -21,18 +21,36 @@ impl Database {
 
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT OR REPLACE INTO feed_items (
+                "INSERT INTO feed_items (
                     id, title, feed_id, is_read, is_added_to_library, added_at,
                     authors, year, type, journal, publisher, abstract_text, doi, url,
                     volume, issue, pages, published_at, is_dirty, is_deleted, version, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22) ON CONFLICT(id) DO NOTHING",
                 params![
                     item.id, item.title, item.feed_id, item.is_read, item.is_added_to_library, item.added_at,
                     authors_json, item.year, type_str, item.journal, item.publisher, item.abstract_text, item.doi, item.url,
-                    item.volume, item.issue, item.pages, item.published_at, item.is_dirty, item.is_deleted, item.version, item.updated_at
+                    item.volume, item.issue, item.pages, item.published_at, true, item.is_deleted, 1, item.updated_at
                 ],
             )?;
             Ok(())
+        })
+    }
+
+    /// Update source metadata only; retain user state and the confirmed remote baseline.
+    pub fn update_feed_item_metadata(
+        &self,
+        item: &FeedItem,
+        expected_version: i32,
+    ) -> Result<bool> {
+        let authors =
+            serde_json::to_string(&item.authors).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        let kind = serde_json::to_string(&item.literature_type)
+            .map_err(|_| rusqlite::Error::InvalidQuery)?;
+        self.with_conn(|conn| {
+            Ok(conn.execute(
+                "UPDATE feed_items SET title=?1,authors=?2,year=?3,type=?4,journal=?5,publisher=?6,abstract_text=?7,doi=?8,url=?9,volume=?10,issue=?11,pages=?12,published_at=?13,is_dirty=1,version=version+1,updated_at=?14 WHERE id=?15 AND version=?16 AND is_deleted=0",
+                params![item.title,authors,item.year,kind,item.journal,item.publisher,item.abstract_text,item.doi,item.url,item.volume,item.issue,item.pages,item.published_at,chrono::Local::now().timestamp(),item.id,expected_version],
+            )? == 1)
         })
     }
 
@@ -171,11 +189,11 @@ impl Database {
         debug!("数据库: 更新订阅条目已读状态 (ID: {id}, is_read: {is_read})");
         self.with_conn(|conn| {
             let rows = conn.execute(
-                "UPDATE feed_items SET is_read = ?1, is_dirty = 1, version = version + 1, updated_at = ?2 WHERE id = ?3",
+                "UPDATE feed_items SET is_read = ?1, is_dirty = 1, version = version + 1, updated_at = ?2 WHERE id = ?3 AND is_read != ?1",
                 params![is_read, chrono::Local::now().timestamp(), id],
             )?;
             if rows == 0 {
-                warn!("数据库: 更新订阅条目已读状态失败，未找到 ID 为 {id} 的记录");
+                debug!("数据库: 订阅条目已读状态未变化或记录不存在 (ID: {id})");
             }
             Ok(())
         })
@@ -185,11 +203,11 @@ impl Database {
         debug!("数据库: 更新订阅条目库状态 (ID: {id}, is_added: {is_added})");
         self.with_conn(|conn| {
             let rows = conn.execute(
-                "UPDATE feed_items SET is_added_to_library = ?1, is_dirty = 1, version = version + 1, updated_at = ?2 WHERE id = ?3",
+                "UPDATE feed_items SET is_added_to_library = ?1, is_dirty = 1, version = version + 1, updated_at = ?2 WHERE id = ?3 AND is_added_to_library != ?1",
                 params![is_added, chrono::Local::now().timestamp(), id],
             )?;
             if rows == 0 {
-                warn!("数据库: 更新订阅条目入库状态失败，未找到 ID 为 {id} 的记录");
+                debug!("数据库: 订阅条目入库状态未变化或记录不存在 (ID: {id})");
             }
             Ok(())
         })

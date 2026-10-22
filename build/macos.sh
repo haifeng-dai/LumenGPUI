@@ -99,10 +99,20 @@ ln -s /Applications "${DMG_ROOT}/Applications"
 
 # 9. 创建 .dmg
 echo "📦 正在创建 .dmg..."
-hdiutil create -volname "${APP_NAME} ${VERSION}" \
-    -srcfolder "${DMG_ROOT}" \
-    -ov -format UDZO \
-    "${OUTPUT_DIR}/${APP_NAME}-${VERSION}-macOS-$(uname -m).dmg"
+DMG_PATH="${OUTPUT_DIR}/${APP_NAME}-${VERSION}-macOS-$(uname -m).dmg"
+if [[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 27 ]]; then
+    rm -f "${DMG_PATH}"
+    diskutil image create from \
+        --volumeName "${APP_NAME} ${VERSION}" \
+        --format UDZO \
+        "${DMG_ROOT}" \
+        "${DMG_PATH}"
+else
+    hdiutil create -volname "${APP_NAME} ${VERSION}" \
+        -srcfolder "${DMG_ROOT}" \
+        -ov -format UDZO \
+        "${DMG_PATH}"
+fi
 
 # 清理临时目录
 rm -rf "${DMG_ROOT}"

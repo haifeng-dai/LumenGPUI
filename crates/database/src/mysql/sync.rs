@@ -15,8 +15,8 @@ use std::time::Instant;
 
 use super::MySqlManager;
 
-fn mysql_error_category(error: &anyhow::Error) -> &'static str {
-    let text = error.to_string().to_ascii_lowercase();
+pub(super) fn mysql_error_category(error: &anyhow::Error) -> &'static str {
+    let text = error.root_cause().to_string().to_ascii_lowercase();
     if text.contains("read-only") || text.contains("not read-only") {
         "read_only"
     } else if text.contains("timeout") || text.contains("timed out") {
@@ -138,83 +138,6 @@ pub struct RemoteAnnotationPayload {
     pub version: i32,
     pub created_at: i64,
     pub updated_at: i64,
-}
-
-impl RemoteAnnotationPayload {
-    pub fn try_into_annotation(self) -> Result<Annotation> {
-        let kind = match self.kind.as_str() {
-            "Highlight" => {
-                if self.rect_x.is_some()
-                    || self.rect_y.is_some()
-                    || self.rect_w.is_some()
-                    || self.rect_h.is_some()
-                {
-                    return Err(anyhow!(
-                        "non-rectangle annotation has rectangle coordinates"
-                    ));
-                }
-                models::AnnotationKind::Highlight
-            }
-            "Underline" => {
-                if self.rect_x.is_some()
-                    || self.rect_y.is_some()
-                    || self.rect_w.is_some()
-                    || self.rect_h.is_some()
-                {
-                    return Err(anyhow!(
-                        "non-rectangle annotation has rectangle coordinates"
-                    ));
-                }
-                models::AnnotationKind::Underline
-            }
-            "Rectangle" => models::AnnotationKind::Rectangle {
-                x: self
-                    .rect_x
-                    .ok_or_else(|| anyhow!("rectangle is missing rect_x"))?,
-                y: self
-                    .rect_y
-                    .ok_or_else(|| anyhow!("rectangle is missing rect_y"))?,
-                w: self
-                    .rect_w
-                    .ok_or_else(|| anyhow!("rectangle is missing rect_w"))?,
-                h: self
-                    .rect_h
-                    .ok_or_else(|| anyhow!("rectangle is missing rect_h"))?,
-            },
-            kind => return Err(anyhow!("unknown annotation kind: {kind}")),
-        };
-        let color = match self.color.as_str() {
-            "Yellow" => models::AnnotationColor::Yellow,
-            "Red" => models::AnnotationColor::Red,
-            "Green" => models::AnnotationColor::Green,
-            "Blue" => models::AnnotationColor::Blue,
-            "Purple" => models::AnnotationColor::Purple,
-            "Magenta" => models::AnnotationColor::Magenta,
-            "Orange" => models::AnnotationColor::Orange,
-            "Gray" => models::AnnotationColor::Gray,
-            color => return Err(anyhow!("unknown annotation color: {color}")),
-        };
-        let range = self
-            .range
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(|error| anyhow!("invalid annotation range: {error}"))?;
-        Ok(Annotation {
-            id: self.id,
-            document_id: self.document_id,
-            page: self.page,
-            kind,
-            color,
-            range,
-            note: self.note,
-            created_at: self.created_at,
-            updated_at: self.updated_at,
-            version: self.version,
-            is_deleted: self.is_deleted,
-            is_dirty: false,
-        })
-    }
 }
 
 impl From<Annotation> for RemoteAnnotationPayload {
@@ -347,7 +270,7 @@ impl SyncEntityPayload {
     }
 }
 
-fn entity_spec(
+pub(super) fn entity_spec(
     entity: SyncEntityType,
 ) -> (
     &'static str,
@@ -589,14 +512,7 @@ fn entity_spec(
 
 impl MySqlManager {
     /// 读取远端完整快照。表与列集合来自受限 entity_spec，不暴露 SQL 给上层。
-    pub async fn read_sync_snapshot(&self) -> Result<crate::RemoteReadBatch> {
-        self.read_sync_snapshot_with_context(None).await
-    }
-
-    pub async fn read_sync_snapshot_with_context(
-        &self,
-        run_id: Option<&str>,
-    ) -> Result<crate::RemoteReadBatch> {
+    pub async fn read_sync_snapshot(&self, run_id: Option<&str>) -> Result<crate::RemoteReadBatch> {
         let pool = self.get_pool().await?;
         let mut conn = pool.get_conn().await?;
         // The snapshot position and every entity table are read inside the same
@@ -655,15 +571,6 @@ impl MySqlManager {
 
     /// 按变化清单 sequence 读取远端记录，不使用时间戳。
     pub async fn read_sync_changes_after(
-        &self,
-        sequence: u64,
-        limit: u32,
-    ) -> Result<crate::RemoteReadBatch> {
-        self.read_sync_changes_after_with_context(sequence, limit, None)
-            .await
-    }
-
-    pub async fn read_sync_changes_after_with_context(
         &self,
         sequence: u64,
         limit: u32,
@@ -732,15 +639,6 @@ impl MySqlManager {
         &self,
         payload: &SyncEntityPayload,
         expected_version: i32,
-    ) -> Result<VersionedWriteResult> {
-        self.write_versioned_entity_with_context(payload, expected_version, None)
-            .await
-    }
-
-    pub async fn write_versioned_entity_with_context(
-        &self,
-        payload: &SyncEntityPayload,
-        expected_version: i32,
         run_id: Option<&str>,
     ) -> Result<VersionedWriteResult> {
         if expected_version < 0 {
@@ -752,7 +650,7 @@ impl MySqlManager {
         validate_fields(&value, columns)?;
         let new_version = next_remote_version(expected_version)?;
         let entity_id = payload.canonical_id();
-        let _payload_version = value
+        value
             .get("version")
             .and_then(JsonValue::as_i64)
             .ok_or_else(|| anyhow!("sync payload is missing integer version"))?;
@@ -862,62 +760,6 @@ impl MySqlManager {
             sequence,
             version: new_version,
         })
-    }
-
-    /// Replace all Lumen records in one transaction after explicit user
-    /// confirmation. Unrelated tables are left alone. Versions start at 1;
-    /// every source row receives a change-log entry for subsequent sync.
-    pub async fn replace_sync_snapshot(&self, records: &[crate::RemoteRecord]) -> Result<i64> {
-        let pool = self.get_pool().await?;
-        let mut conn = pool.get_conn().await?;
-        let mut tx = conn.start_transaction(TxOpts::default()).await?;
-        for entity in SyncEntityType::ALL.iter().rev() {
-            tx.query_drop(format!("DELETE FROM `{}`", entity.as_str()))
-                .await?;
-        }
-        tx.query_drop("DELETE FROM sync_changes").await?;
-        for (index, record) in records.iter().enumerate() {
-            let entity = SyncEntityType::ALL
-                .into_iter()
-                .find(|entity| entity.as_str() == record.entity_type.as_str())
-                .ok_or_else(|| anyhow!("unsupported sync entity"))?;
-            let (table, _, columns) = entity_spec(entity);
-            let value = if entity == SyncEntityType::Annotation {
-                crate::sync_download::normalize_annotation_payload(&record.payload, index)?.1
-            } else {
-                record.payload.clone()
-            };
-            validate_fields(&value, columns)?;
-            let fields = columns
-                .iter()
-                .map(|c| format!("`{c}`"))
-                .collect::<Vec<_>>()
-                .join(",");
-            let values = columns
-                .iter()
-                .map(|c| format!(":{c}"))
-                .collect::<Vec<_>>()
-                .join(",");
-            tx.exec_drop(
-                format!("INSERT INTO `{table}` ({fields}) VALUES ({values})"),
-                typed_params(&value, columns, 1),
-            )
-            .await?;
-            let key = record
-                .canonical_key()
-                .ok_or_else(|| anyhow!("sync record has no key"))?;
-            tx.exec_drop(
-                "INSERT INTO sync_changes (entity_type,entity_id,version) VALUES (?,?,1)",
-                (entity.as_str(), key),
-            )
-            .await?;
-        }
-        let sequence: i64 = tx
-            .query_first("SELECT COALESCE(MAX(sequence),0) FROM sync_changes")
-            .await?
-            .unwrap_or(0);
-        tx.commit().await?;
-        Ok(sequence)
     }
 }
 
@@ -1046,10 +888,10 @@ fn normalized_fields(entity: SyncEntityType, mut value: JsonValue) -> JsonValue 
         } else {
             ""
         };
-        if let Some(source) = rename {
-            if let Some(item) = fields.remove(source) {
-                fields.insert(target.to_string(), item);
-            }
+        if let Some(source) = rename
+            && let Some(item) = fields.remove(source)
+        {
+            fields.insert(target.to_string(), item);
         }
         if matches!(entity, SyncEntityType::Literature) {
             let publication_id = fields
@@ -1068,7 +910,7 @@ fn next_remote_version(expected_version: i32) -> Result<i32> {
         .ok_or_else(|| anyhow!("remote version overflow"))
 }
 
-fn validate_fields(value: &JsonValue, columns: &[&str]) -> Result<()> {
+pub(super) fn validate_fields(value: &JsonValue, columns: &[&str]) -> Result<()> {
     for column in columns {
         if value.get(*column).is_none() {
             return Err(anyhow!("sync payload is missing required field: {column}"));
@@ -1103,7 +945,7 @@ fn validate_fields(value: &JsonValue, columns: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn mysql_value(value: Option<&JsonValue>) -> MySqlValue {
+pub(super) fn mysql_value(value: Option<&JsonValue>) -> MySqlValue {
     match value {
         None | Some(JsonValue::Null) => MySqlValue::NULL,
         Some(JsonValue::Bool(value)) => MySqlValue::Int(i64::from(*value)),

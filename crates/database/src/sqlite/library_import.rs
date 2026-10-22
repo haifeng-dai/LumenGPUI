@@ -265,7 +265,7 @@ impl Database {
 
             for lit in &plan.literatures {
                 tx.execute(
-                    "INSERT OR REPLACE INTO literatures (id, title, year, month, day, type, publication_id, volume, issue, pages, abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, is_deleted, version, created_at, updated_at, synced_version)
+                    "INSERT INTO literatures (id, title, year, month, day, type, publication_id, volume, issue, pages, abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, is_deleted, version, created_at, updated_at, synced_version)
                      VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,1,0,?17,?18,?19,0)",
                     params![
                         lit.id,
@@ -293,7 +293,7 @@ impl Database {
 
             for r in &plan.literature_authors {
                 tx.execute(
-                    "INSERT OR REPLACE INTO literature_authors (literature_id, author_id, sort_order, is_dirty, is_deleted, version, updated_at, synced_version)
+                    "INSERT INTO literature_authors (literature_id, author_id, sort_order, is_dirty, is_deleted, version, updated_at, synced_version)
                      VALUES (?1,?2,?3,1,0,?4,?5,0)",
                     params![
                         r.literature_id,
@@ -306,14 +306,14 @@ impl Database {
             }
             for r in &plan.literature_folders {
                 tx.execute(
-                    "INSERT OR REPLACE INTO literature_folders (literature_id, folder_id, is_dirty, is_deleted, version, updated_at, synced_version)
+                    "INSERT INTO literature_folders (literature_id, folder_id, is_dirty, is_deleted, version, updated_at, synced_version)
                      VALUES (?1,?2,1,0,?3,?4,0)",
                     params![r.literature_id, r.folder_id, r.version, r.updated_at],
                 )?;
             }
             for r in &plan.literature_tags {
                 tx.execute(
-                    "INSERT OR REPLACE INTO literature_tags (literature_id, tag_id, is_dirty, is_deleted, version, updated_at, synced_version)
+                    "INSERT INTO literature_tags (literature_id, tag_id, is_dirty, is_deleted, version, updated_at, synced_version)
                      VALUES (?1,?2,1,0,?3,?4,0)",
                     params![r.literature_id, r.tag_id, r.version, r.updated_at],
                 )?;
@@ -346,7 +346,7 @@ impl Database {
 
             for n in &plan.literature_notes {
                 tx.execute(
-                    "INSERT OR REPLACE INTO literature_notes (id, literature_id, title, content, sort_order, created_at, updated_at, is_deleted, is_dirty, version, synced_version)
+                    "INSERT INTO literature_notes (id, literature_id, title, content, sort_order, created_at, updated_at, is_deleted, is_dirty, version, synced_version)
                      VALUES (?1,?2,?3,?4,?5,?6,?7,0,1,?8,0)",
                     params![
                         n.id,
@@ -380,7 +380,7 @@ impl Database {
                     .as_ref()
                     .and_then(|r| serde_json::to_string(r).ok());
                 tx.execute(
-                    "INSERT OR REPLACE INTO annotations (id, document_id, page, kind, color, range, note, rect_x, rect_y, rect_w, rect_h, created_at, updated_at, version, is_deleted, is_dirty, synced_version)
+                    "INSERT INTO annotations (id, document_id, page, kind, color, range, note, rect_x, rect_y, rect_w, rect_h, created_at, updated_at, version, is_deleted, is_dirty, synced_version)
                      VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,0,1,0)",
                     params![
                         ann.id,
@@ -404,7 +404,7 @@ impl Database {
 
             for c in &plan.citations {
                 tx.execute(
-                    "INSERT OR REPLACE INTO literature_citations (source_id, target_id, is_dirty, is_deleted, version, updated_at, synced_version)
+                    "INSERT INTO literature_citations (source_id, target_id, is_dirty, is_deleted, version, updated_at, synced_version)
                      VALUES (?1,?2,1,0,?3,?4,0)",
                     params![c.source_id, c.target_id, c.version, c.updated_at],
                 )?;

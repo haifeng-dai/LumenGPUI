@@ -6,7 +6,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         | I18nKey::WebDavSwitchDescription
         | I18nKey::WebDavSwitchUseLocal
         | I18nKey::WebDavSwitchUseRemote
-        | I18nKey::WebDavSwitchInProgress => crate::en_us::translate(key),
+        | I18nKey::SyncTargetSwitchInProgress => crate::en_us::translate(key),
 
         I18nKey::Library => "Библиотека",
         I18nKey::Subscription => "Подписки",
@@ -185,6 +185,11 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Light => "Светлая",
         I18nKey::System => "Системная",
         I18nKey::General => "Общие",
+        I18nKey::SyncReady => "Готово",
+        I18nKey::SyncDisabled => "Отключено",
+        I18nKey::SyncRunning => "Синхронизация…",
+        I18nKey::SyncSetupRequired => "Настройте место синхронизации",
+        I18nKey::SyncDetails => "Подробнее",
         I18nKey::Sync => "Синхронизация",
         I18nKey::About => "О программе",
         I18nKey::Cancel => "Отмена",
@@ -236,8 +241,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::UpdatedAt => "Обновлено",
 
         // Sync
-        I18nKey::SyncMetadata => "Синхронизировать метаданные",
-        I18nKey::SyncAttachments => "Синхронизировать вложения",
         I18nKey::FileSyncLastRun => "Последняя синхронизация файлов",
         I18nKey::FileSyncSummaryUnavailable => "Сводка синхронизации файлов недоступна",
         I18nKey::FileSyncNeedsAttention => {
@@ -260,11 +263,13 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DatabaseSyncSetupDescription => {
             "Выбранная копия заменит все данные Lumen в месте назначения, включая уникальные записи. Файлы вложений сохраняются; отсутствующие загружаются согласно настройкам. Перед заменой облака остановите синхронизацию на других устройствах, затем подключите их заново с облачной копией. Отмена сохраняет данные."
         }
-        I18nKey::DatabaseSyncChooseDirection => "Направление синхронизации…",
         I18nKey::DatabaseSyncUseLocal => "Заменить облако локальной копией",
         I18nKey::DatabaseSyncUseRemote => "Заменить локальные данные облаком",
         I18nKey::DatabaseSyncSetupComplete => "База заменена; синхронизация возобновлена",
         I18nKey::DatabaseSyncConflict => "Конфликты синхронизации базы данных",
+        I18nKey::DatabaseSyncVersionOnlyConflict => {
+            "Отображаемых различий в содержимом нет, но версии синхронизации конфликтуют. Выберите копию для сохранения."
+        }
         I18nKey::DatabaseSyncPartialFailure => "Частичная ошибка синхронизации",
         I18nKey::DatabaseSyncPendingCount => "Новые ожидающие изменения",
         I18nKey::DatabaseSyncPendingLocalChanges => {

@@ -18,7 +18,7 @@ impl MainApp {
         let mut feed = create_feed(id.clone(), name, FeedType::Rss);
         feed.url = Some(url);
         feed.update_interval = interval;
-        self.op_notify(|| self.feed_service.save_feed(&self.db, feed))?;
+        self.op_notify(|| self.feed_service.add_feed(&self.db, feed))?;
         let feed_mgr = self.feed_service.clone();
         let db = self.db.clone();
         RUNTIME.spawn(async move {
@@ -38,7 +38,7 @@ impl MainApp {
         feed.name = name;
         feed.url = Some(url);
         feed.update_interval = interval;
-        self.op_notify(|| self.feed_service.save_feed(&self.db, feed))
+        self.op_notify(|| self.feed_service.update_feed(&self.db, &feed))
     }
 
     /// 立即刷新单个订阅（手动触发，不等待后台轮询周期）。

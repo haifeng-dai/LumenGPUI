@@ -6,7 +6,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         | I18nKey::WebDavSwitchDescription
         | I18nKey::WebDavSwitchUseLocal
         | I18nKey::WebDavSwitchUseRemote
-        | I18nKey::WebDavSwitchInProgress => crate::en_us::translate(key),
+        | I18nKey::SyncTargetSwitchInProgress => crate::en_us::translate(key),
 
         I18nKey::Library => "라이브러리",
         I18nKey::Subscription => "구독",
@@ -183,6 +183,11 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Light => "밝게",
         I18nKey::System => "시스템 설정",
         I18nKey::General => "일반",
+        I18nKey::SyncReady => "준비됨",
+        I18nKey::SyncDisabled => "비활성화됨",
+        I18nKey::SyncRunning => "동기화 중…",
+        I18nKey::SyncSetupRequired => "동기화 대상 설정 필요",
+        I18nKey::SyncDetails => "자세히",
         I18nKey::Sync => "클라우드 동기화",
         I18nKey::About => "정보",
         I18nKey::Cancel => "취소",
@@ -230,8 +235,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::UpdatedAt => "업데이트 날짜",
 
         // Sync
-        I18nKey::SyncMetadata => "메타데이터 동기화",
-        I18nKey::SyncAttachments => "첨부 파일 동기화",
         I18nKey::FileSyncLastRun => "마지막 파일 동기화",
         I18nKey::FileSyncSummaryUnavailable => "파일 동기화 요약을 사용할 수 없음",
         I18nKey::FileSyncNeedsAttention => {
@@ -254,11 +257,13 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DatabaseSyncSetupDescription => {
             "선택한 사본으로 대상의 모든 Lumen 데이터를 교체하며 대상에만 있는 항목도 삭제합니다. 첨부 파일은 유지되고 누락된 파일은 다운로드 설정을 따릅니다. 클라우드를 교체하기 전에 다른 기기의 동기화를 중지하고 완료 후 클라우드 사본으로 다시 연결하세요. 취소해도 데이터는 변경되지 않습니다."
         }
-        I18nKey::DatabaseSyncChooseDirection => "동기화 방향…",
         I18nKey::DatabaseSyncUseLocal => "로컬로 클라우드 교체",
         I18nKey::DatabaseSyncUseRemote => "클라우드로 로컬 교체",
         I18nKey::DatabaseSyncSetupComplete => "데이터베이스 교체 완료; 동기화 재개",
         I18nKey::DatabaseSyncConflict => "데이터베이스 동기화 충돌",
+        I18nKey::DatabaseSyncVersionOnlyConflict => {
+            "표시할 내용 차이는 없지만 동기화 버전이 충돌합니다. 유지할 데이터를 선택하세요."
+        }
         I18nKey::DatabaseSyncPartialFailure => "데이터베이스 동기화 일부 실패",
         I18nKey::DatabaseSyncPendingCount => "동기화 대기 중인 새 변경",
         I18nKey::DatabaseSyncPendingLocalChanges => {

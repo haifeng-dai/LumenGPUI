@@ -1,33 +1,106 @@
+use crate::ui::dialogs::sync_setup::{SyncSetupTarget, sync_setup_content, sync_setup_dialog};
 use crate::ui::notification::{NotificationType, show_notification};
-use components::{IconName, add_drag_behavior};
 use gpui::prelude::*;
-use gpui::{FontWeight, SharedString, Window, div, px, rems, size};
+use gpui::{FontWeight, SharedString, Window, div, px};
 use gpui_component::{
-    ActiveTheme, Disableable, Icon,
+    ActiveTheme, WindowExt,
     button::{Button, ButtonVariants},
     h_flex, v_flex,
 };
 use i18n::{I18nKey, t};
-use models::sync::{DatabaseSyncSummary, SyncConflict};
+use models::sync::SyncConflict;
 use services::{
     app::MainApp,
     database_sync::{DatabaseSetupDirection, DatabaseSyncTarget},
-    sync::DatabaseSyncStatus,
+    sync::{DatabaseSyncStatus, FileSyncErrorKind, FileSyncStatus},
 };
 use std::sync::Arc;
 
 impl super::super::MainWindow {
+    pub(crate) fn open_sync_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::ui::dialogs::sync_status::{SyncStatusDialog, needs_attention};
+        let enabled = self
+            .app
+            .config
+            .lock()
+            .map(|config| {
+                config.database.use_remote || config.webdav.enabled || config.google_drive.enabled
+            })
+            .unwrap_or(false);
+        if !enabled {
+            self.open_settings_modal(cx, Some(crate::ui::views::settings::SettingsTab::Sync));
+            return;
+        }
+        let (db, file) = match self.app.sync_state.lock() {
+            Ok(state) => (
+                state.database_sync_status.clone(),
+                state.file_sync_status.clone(),
+            ),
+            Err(_) => return,
+        };
+        let flags = self.app.sync_composite_flags();
+        if !flags.running
+            && !needs_attention(&db, &file)
+            && flags.file_conflict_count == 0
+            && flags.database_conflict_count == 0
+            && flags.unrecoverable_count == 0
+        {
+            let app = self.app.clone();
+            crate::RUNTIME.spawn(async move {
+                app.sync_service.force_sync().await;
+            });
+            return;
+        }
+        let app = self.app.clone();
+        let owner = cx.entity();
+        let lang = app.current_language();
+        let view = cx.new(|cx| SyncStatusDialog::new(app, owner, cx));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            dialog
+                .w(px(520.))
+                .title(t(I18nKey::Sync, lang))
+                .footer(div().hidden())
+                .on_ok(|_, _, _| false)
+                .content(move |content, _, _| content.child(view.clone()))
+        });
+    }
+
+    pub(crate) fn open_file_sync_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let status = match self.app.sync_state.lock() {
+            Ok(state) => state.file_sync_status.clone(),
+            Err(_) => return,
+        };
+        if self.app.sync_composite_flags().file_conflict_count > 0 {
+            self.open_file_sync_conflicts(window, cx);
+        } else if matches!(
+            status,
+            FileSyncStatus::InitializationRequired
+                | FileSyncStatus::UnidentifiedRemote
+                | FileSyncStatus::WaitingForDatabaseSetup
+                | FileSyncStatus::Error(FileSyncErrorKind::PreflightFailed)
+        ) {
+            self.open_settings_modal(cx, Some(crate::ui::views::settings::SettingsTab::Sync));
+        } else {
+            // Details are already shown in the overview; no file-only retry shortcut.
+            self.open_sync_action(window, cx);
+        }
+    }
+
     pub(crate) fn open_database_sync_action(
         &mut self,
         status: DatabaseSyncStatus,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match status {
-            DatabaseSyncStatus::NeedsSetup => self.open_database_setup(cx),
-            DatabaseSyncStatus::Conflict => self.open_database_sync_conflicts(cx),
+            DatabaseSyncStatus::NeedsSetup => self.open_database_setup(window, cx),
+            DatabaseSyncStatus::Conflict => self.open_database_sync_conflicts(window, cx),
             DatabaseSyncStatus::PartialFailure
             | DatabaseSyncStatus::PendingLocalChanges
-            | DatabaseSyncStatus::RemoteVersionRegression => self.open_database_sync_summary(cx),
+            | DatabaseSyncStatus::RemoteVersionRegression => {
+                self.open_database_sync_summary(window, cx)
+            }
             DatabaseSyncStatus::Idle | DatabaseSyncStatus::Error(_) => {
                 let app = self.app.clone();
                 crate::RUNTIME.spawn(async move { app.sync_service.force_sync().await });
@@ -36,7 +109,7 @@ impl super::super::MainWindow {
         }
     }
 
-    fn open_database_setup(&mut self, cx: &mut Context<Self>) {
+    fn open_database_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = match self.app.database_sync_target() {
             Ok(target) => target,
             Err(error) => {
@@ -45,44 +118,196 @@ impl super::super::MainWindow {
             }
         };
         let app = self.app.clone();
-        self.open_modal_window(size(px(640.), px(430.)), cx, move |_window, _cx| {
-            DatabaseSetupDialog {
-                app,
-                target,
-                error: None,
-                busy: false,
-                completed: false,
-            }
+        let owner = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let app = app.clone();
+            let target = target.clone();
+            let owner = owner.clone();
+            sync_setup_dialog(dialog).content(move |content, _, cx| {
+                let app = app.clone();
+                let target = target.clone();
+                let owner = owner.clone();
+                content.child(sync_setup_content(
+                    SyncSetupTarget::Database(target.label.clone()),
+                    None,
+                    app.current_language(),
+                    move |use_local, window, cx| {
+                        if let Some(owner) = owner.upgrade() {
+                            owner.update(cx, |this, cx| {
+                                this.confirm_database_direction(
+                                    target.clone(),
+                                    if use_local {
+                                        DatabaseSetupDirection::UseLocal
+                                    } else {
+                                        DatabaseSetupDirection::UseRemote
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
+                    },
+                    cx,
+                ))
+            })
         });
     }
 
-    fn open_database_sync_conflicts(&mut self, cx: &mut Context<Self>) {
-        let Ok(conflicts) = self.app.list_database_sync_conflicts() else {
-            return;
+    fn confirm_database_direction(
+        &self,
+        target: DatabaseSyncTarget,
+        direction: DatabaseSetupDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let app = self.app.clone();
+        let lang = app.current_language();
+        show_notification(
+            NotificationType::Info,
+            t(I18nKey::DatabaseSyncInProgress, lang),
+            cx,
+        );
+        // 关闭内部弹窗后，覆盖及结果通知继续运行。
+        cx.spawn(async move |_, cx| {
+            let result = app.confirm_database_setup(target, direction).await;
+            cx.update(|cx| match result {
+                Ok(()) => show_notification(
+                    NotificationType::Success,
+                    t(I18nKey::DatabaseSyncSetupComplete, lang),
+                    cx,
+                ),
+                Err(error) => show_notification(NotificationType::Error, error.to_string(), cx),
+            });
+        })
+        .detach();
+        window.close_dialog(cx);
+    }
+
+    fn open_database_sync_conflicts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let conflicts = match self.app.list_database_sync_conflicts() {
+            Ok(conflicts) => conflicts,
+            Err(error) => {
+                show_notification(NotificationType::Error, error.to_string(), cx);
+                return;
+            }
         };
         let app = self.app.clone();
-        self.open_modal_window(size(px(700.), px(560.)), cx, move |_window, _cx| {
-            DatabaseSyncConflictDialog::new(app, conflicts)
+        let lang = app.current_language();
+        let view = cx.new(|_| DatabaseSyncConflictDialog::new(app, conflicts));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            dialog
+                .w(px(700.))
+                .title(t(I18nKey::DatabaseSyncConflict, lang))
+                .footer(div().hidden())
+                .on_ok(|_, _, _| false)
+                .content(move |content, _, _| content.child(view.clone()))
         });
     }
 
-    fn open_database_sync_summary(&mut self, cx: &mut Context<Self>) {
-        let summary = self.app.database_sync_summary().ok().flatten();
+    fn open_database_sync_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let summary = self
+            .app
+            .database_sync_summary()
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         let app = self.app.clone();
-        self.open_modal_window(size(px(520.), px(300.)), cx, move |_window, _cx| {
-            DatabaseSyncSummaryDialog::new(app, summary)
+        let lang = app.current_language();
+        let title = if summary.version_regressions > 0 && summary.failures == 0 {
+            I18nKey::DatabaseSyncRemoteVersionRegression
+        } else if summary.superseded > 0 && summary.failures == 0 {
+            I18nKey::DatabaseSyncPendingLocalChanges
+        } else {
+            I18nKey::DatabaseSyncPartialFailure
+        };
+        window.open_dialog(cx, move |dialog, _, _| {
+            let app = app.clone();
+            let summary = summary.clone();
+            dialog
+                .w(px(480.))
+                .title(t(title, lang))
+                .footer(div().hidden())
+                .on_ok(|_, _, _| false)
+                .content(move |content, _, cx| {
+                    let mut stats = v_flex()
+                        .gap_2()
+                        .p_3()
+                        .rounded_md()
+                        .bg(cx.theme().muted)
+                        .text_sm();
+                    for (label, count) in [
+                        (I18nKey::DatabaseSyncUploaded, summary.uploaded),
+                        (I18nKey::DatabaseSyncDownloaded, summary.downloaded),
+                        (I18nKey::DatabaseSyncConflictsCount, summary.conflicts),
+                        (I18nKey::DatabaseSyncFailuresCount, summary.failures),
+                        (I18nKey::DatabaseSyncPendingCount, summary.superseded),
+                        (
+                            I18nKey::DatabaseSyncVersionRegressionsCount,
+                            summary.version_regressions,
+                        ),
+                    ] {
+                        if count > 0 {
+                            stats = stats.child(
+                                h_flex()
+                                    .justify_between()
+                                    .child(t(label, lang))
+                                    .child(count.to_string()),
+                            );
+                        }
+                    }
+                    let app = app.clone();
+                    content
+                        .child(
+                            v_flex().gap_4().child(stats).child(
+                                h_flex()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("database-sync-summary-close")
+                                            .label(t(I18nKey::Close, lang))
+                                            .ghost()
+                                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                                    )
+                                    .child(
+                                        Button::new("database-sync-summary-retry")
+                                            .label(t(I18nKey::Retry, lang))
+                                            .primary()
+                                            .on_click(move |_, window, cx| {
+                                                let app = app.clone();
+                                                crate::RUNTIME.spawn(async move {
+                                                    app.sync_service.force_sync().await
+                                                });
+                                                window.close_dialog(cx);
+                                            }),
+                                    ),
+                            ),
+                        )
+                        .text_color(cx.theme().foreground)
+                })
         });
     }
 
     /// UI-002 / OBS-001: 打开文件冲突列表
-    pub(crate) fn open_file_sync_conflicts(&mut self, cx: &mut Context<Self>) {
-        let conflicts = self
-            .app
-            .list_attachment_file_conflicts()
-            .unwrap_or_default();
+    fn open_file_sync_conflicts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let conflicts = match self.app.list_attachment_file_conflicts() {
+            Ok(conflicts) => conflicts,
+            Err(error) => {
+                show_notification(NotificationType::Error, error.to_string(), cx);
+                return;
+            }
+        };
         let app = self.app.clone();
-        self.open_modal_window(size(px(700.), px(480.)), cx, move |_window, _cx| {
-            FileSyncConflictDialog::new(app, conflicts)
+        let lang = app.current_language();
+        let view = cx.new(|_| FileSyncConflictDialog::new(app, conflicts));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let view = view.clone();
+            dialog
+                .w(px(700.))
+                .title(t(I18nKey::FileSyncNeedsAttention, lang))
+                .footer(div().hidden())
+                .on_ok(|_, _, _| false)
+                .content(move |content, _, _| content.child(view.clone()))
         });
     }
 }
@@ -99,44 +324,20 @@ impl FileSyncConflictDialog {
 }
 
 impl Render for FileSyncConflictDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let lang = self.app.current_language();
         let app = self.app.clone();
         let this = cx.entity().downgrade();
         v_flex()
-            .size_full()
-            .relative()
-            .child(add_drag_behavior(
-                div()
-                    .id("file-sync-conflict-drag")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(40.0)),
-                window,
-                cx,
-            ))
-            .child(
-                h_flex().h(rems(2.5)).justify_end().px_4().child(
-                    Button::new("file-conflict-close")
-                        .ghost()
-                        .child(Icon::new(IconName::Close).size(rems(0.75)))
-                        .occlude()
-                        .on_click(|_, window, _| window.remove_window()),
-                ),
-            )
-            .p_5()
+            .id("file-sync-conflicts")
+            .w_full()
+            .max_h(px(480.))
+            .overflow_y_scroll()
             .gap_3()
-            .child(
-                div()
-                    .font_weight(FontWeight::BOLD)
-                    .child(t(I18nKey::FileSyncNeedsAttention, lang)),
-            )
             .children(self.conflicts.iter().map(|c| {
                 let short_id = if c.attachment_id.len() > 8 {
-                    format!("{}…", &c.attachment_id[..8])
+                    format!("{}…", c.attachment_id.chars().take(8).collect::<String>())
                 } else {
                     c.attachment_id.clone()
                 };
@@ -211,7 +412,7 @@ impl Render for FileSyncConflictDialog {
                                             {
                                                 log::error!("采用本地文件失败: {error}");
                                                 if let Some(this) = this.upgrade() {
-                                                    let _ = this.update(cx, |_, cx| {
+                                                    this.update(cx, |_, cx| {
                                                         show_notification(
                                                             NotificationType::Error,
                                                             format!("采用本地失败: {error}"),
@@ -222,7 +423,7 @@ impl Render for FileSyncConflictDialog {
                                                 return;
                                             }
                                             if let Some(this) = this.upgrade() {
-                                                let _ = this.update(cx, |dialog, cx| {
+                                                this.update(cx, |dialog, cx| {
                                                     dialog.conflicts = dialog
                                                         .app
                                                         .list_attachment_file_conflicts()
@@ -253,7 +454,7 @@ impl Render for FileSyncConflictDialog {
                                             {
                                                 log::error!("采用远端文件失败: {error}");
                                                 if let Some(this) = this.upgrade() {
-                                                    let _ = this.update(cx, |_, cx| {
+                                                    this.update(cx, |_, cx| {
                                                         show_notification(
                                                             NotificationType::Error,
                                                             format!("采用远端失败: {error}"),
@@ -264,7 +465,7 @@ impl Render for FileSyncConflictDialog {
                                                 return;
                                             }
                                             if let Some(this) = this.upgrade() {
-                                                let _ = this.update(cx, |dialog, cx| {
+                                                this.update(cx, |dialog, cx| {
                                                     dialog.conflicts = dialog
                                                         .app
                                                         .list_attachment_file_conflicts()
@@ -295,7 +496,7 @@ impl Render for FileSyncConflictDialog {
                                             {
                                                 log::error!("重新检查文件冲突失败: {error}");
                                                 if let Some(this) = this.upgrade() {
-                                                    let _ = this.update(cx, |_, cx| {
+                                                    this.update(cx, |_, cx| {
                                                         show_notification(
                                                             NotificationType::Error,
                                                             format!("重新检查失败: {error}"),
@@ -306,7 +507,7 @@ impl Render for FileSyncConflictDialog {
                                                 return;
                                             }
                                             if let Some(this) = this.upgrade() {
-                                                let _ = this.update(cx, |dialog, cx| {
+                                                this.update(cx, |dialog, cx| {
                                                     dialog.conflicts = dialog
                                                         .app
                                                         .list_attachment_file_conflicts()
@@ -325,128 +526,8 @@ impl Render for FileSyncConflictDialog {
                     Button::new("file-conflicts-close")
                         .label(t(I18nKey::Cancel, lang))
                         .ghost()
-                        .on_click(|_, window, _| window.remove_window()),
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
                 ),
-            )
-    }
-}
-
-struct DatabaseSetupDialog {
-    app: Arc<MainApp>,
-    target: DatabaseSyncTarget,
-    error: Option<String>,
-    busy: bool,
-    completed: bool,
-}
-
-impl DatabaseSetupDialog {
-    fn confirm(&mut self, direction: DatabaseSetupDirection, cx: &mut Context<Self>) {
-        if self.busy || self.completed {
-            return;
-        }
-        self.busy = true;
-        self.error = None;
-        cx.notify();
-        let app = self.app.clone();
-        let target = self.target.clone();
-        cx.spawn(async move |this, cx| {
-            let result = app.confirm_database_setup(target, direction).await;
-            let _ = this.update(cx, |dialog, cx| {
-                dialog.busy = false;
-                match result {
-                    Ok(()) => dialog.completed = true,
-                    Err(error) => dialog.error = Some(error.to_string()),
-                }
-                cx.notify();
-            });
-            anyhow::Ok(())
-        })
-        .detach();
-    }
-}
-
-impl Render for DatabaseSetupDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let lang = self.app.current_language();
-        let message = if self.completed {
-            I18nKey::DatabaseSyncSetupComplete
-        } else if self.busy {
-            I18nKey::DatabaseSyncInProgress
-        } else {
-            I18nKey::DatabaseSyncSetupDescription
-        };
-        v_flex()
-            .size_full()
-            .relative()
-            .child(add_drag_behavior(
-                div()
-                    .id("database-setup-drag")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(40.)),
-                window,
-                cx,
-            ))
-            .child(
-                h_flex().h(rems(2.5)).justify_end().px_4().child(
-                    Button::new("database-setup-close")
-                        .ghost()
-                        .disabled(self.busy)
-                        .child(Icon::new(IconName::Close).size(rems(0.75)))
-                        .occlude()
-                        .on_click(|_, window, _| window.remove_window()),
-                ),
-            )
-            .p_6()
-            .gap_4()
-            .child(
-                div()
-                    .font_weight(FontWeight::BOLD)
-                    .child(t(I18nKey::DatabaseSyncNeedsSetup, lang)),
-            )
-            .child(div().text_sm().child(self.target.label.clone()))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(t(message, lang)),
-            )
-            .when_some(self.error.clone(), |el, error| {
-                el.child(div().text_sm().text_color(theme.danger).child(error))
-            })
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("database-setup-cancel")
-                            .label(t(I18nKey::Cancel, lang))
-                            .ghost()
-                            .disabled(self.busy)
-                            .on_click(|_, window, _| window.remove_window()),
-                    )
-                    .when(!self.completed, |el| {
-                        el.child(
-                            Button::new("database-setup-local")
-                                .label(t(I18nKey::DatabaseSyncUseLocal, lang))
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.confirm(DatabaseSetupDirection::UseLocal, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("database-setup-remote")
-                                .label(t(I18nKey::DatabaseSyncUseRemote, lang))
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.confirm(DatabaseSetupDirection::UseRemote, cx)
-                                })),
-                        )
-                    }),
             )
     }
 }
@@ -463,41 +544,17 @@ impl DatabaseSyncConflictDialog {
 }
 
 impl Render for DatabaseSyncConflictDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let lang = self.app.current_language();
         let app = self.app.clone();
         let this = cx.entity().downgrade();
         v_flex()
-            .size_full()
-            .relative()
-            .child(add_drag_behavior(
-                div()
-                    .id("database-sync-conflict-drag-overlay")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(40.0)),
-                window,
-                cx,
-            ))
-            .child(
-                h_flex().h(rems(2.5)).justify_end().px_4().child(
-                    Button::new("database-sync-conflict-close")
-                        .ghost()
-                        .child(Icon::new(IconName::Close).size(rems(0.75)))
-                        .occlude()
-                        .on_click(|_, window, _| window.remove_window()),
-                ),
-            )
-            .p_5()
+            .id("database-sync-conflict-list")
+            .w_full()
+            .max_h(px(480.))
+            .overflow_y_scroll()
             .gap_3()
-            .child(
-                div()
-                    .font_weight(FontWeight::BOLD)
-                    .child(t(I18nKey::DatabaseSyncConflict, lang)),
-            )
             .children(self.conflicts.iter().map(|conflict| {
                 let entity_type = conflict.entity_type.clone();
                 let entity_id = conflict.entity_id.clone();
@@ -522,23 +579,53 @@ impl Render for DatabaseSyncConflictDialog {
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| {
                         if entity_id.len() > 12 {
-                            format!("{}…", &entity_id[..12])
+                            format!("{}…", entity_id.chars().take(12).collect::<String>())
                         } else {
                             entity_id.clone()
                         }
                     });
+                let local_fields = conflict_display_fields(local_val);
+                let remote_fields = conflict_display_fields(remote_val);
+                let mut fields: Vec<_> = local_fields
+                    .keys()
+                    .chain(remote_fields.keys())
+                    .cloned()
+                    .collect();
+                fields.sort();
+                fields.dedup();
                 let mut field_diff = String::new();
-                if let (Some(lo), Some(ro)) = (local_val.as_object(), remote_val.as_object()) {
-                    for k in ["title", "name", "year", "doi", "content", "color"] {
-                        if let (Some(lv), Some(rv)) = (lo.get(k), ro.get(k)) {
-                            if lv != rv {
-                                field_diff.push_str(&format!("{k}: 本地 {lv} / 远端 {rv}\n"));
-                            }
-                        }
+                for field in fields {
+                    let local = local_fields.get(&field).unwrap_or(&serde_json::Value::Null);
+                    let remote = remote_fields
+                        .get(&field)
+                        .unwrap_or(&serde_json::Value::Null);
+                    if local != remote {
+                        let label = match field.as_str() {
+                            "title" => t(I18nKey::Title, lang),
+                            "authors" => t(I18nKey::Authors, lang),
+                            "year" => t(I18nKey::Year, lang),
+                            "type" => t(I18nKey::Type, lang),
+                            "journal" => t(I18nKey::Journal, lang),
+                            "doi" => t(I18nKey::Doi, lang),
+                            "abstract_text" => t(I18nKey::Abstract, lang),
+                            "publisher" => t(I18nKey::Publisher, lang),
+                            "url" => t(I18nKey::Url, lang),
+                            "volume" => t(I18nKey::Volume, lang),
+                            "issue" => t(I18nKey::Issue, lang),
+                            "pages" => t(I18nKey::Pages, lang),
+                            _ => field.as_str(),
+                        };
+                        field_diff.push_str(&format!(
+                            "{label}\n{}: {}\n{}: {}\n",
+                            t(I18nKey::LocalData, lang),
+                            conflict_display_value(local),
+                            t(I18nKey::RemoteData, lang),
+                            conflict_display_value(remote)
+                        ));
                     }
                 }
                 if field_diff.is_empty() {
-                    field_diff = format!("本地 {local_val}\n远端 {remote_val}");
+                    field_diff = t(I18nKey::DatabaseSyncVersionOnlyConflict, lang).to_string();
                 }
                 let detected = chrono::DateTime::from_timestamp(conflict.detected_at, 0)
                     .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
@@ -583,7 +670,7 @@ impl Render for DatabaseSyncConflictDialog {
                                 Button::new(SharedString::from(format!("remote-{key}")))
                                     .label(t(I18nKey::UseRemoteDatabase, lang))
                                     .primary()
-                                    .on_click(move |_, window, cx| {
+                                    .on_click(move |_, _, cx| {
                                         if let Err(error) = remote_app
                                             .choose_remote_database_conflict(
                                                 &local_entity_type,
@@ -600,22 +687,21 @@ impl Render for DatabaseSyncConflictDialog {
                                             return;
                                         }
                                         if let Some(this) = remote_this.upgrade() {
-                                            let _ = this.update(cx, |dialog, cx| {
-                                                dialog.conflicts = dialog
-                                                    .app
-                                                    .list_database_sync_conflicts()
-                                                    .unwrap_or_default();
+                                            this.update(cx, |dialog, cx| {
+                                                dialog.conflicts.retain(|entry| {
+                                                    entry.entity_type != local_entity_type
+                                                        || entry.entity_id != local_entity_id
+                                                });
                                                 cx.notify();
                                             });
                                         }
-                                        window.remove_window();
                                     }),
                             )
                             .child(
                                 Button::new(SharedString::from(format!("local-{key}")))
                                     .label(t(I18nKey::LocalData, lang))
                                     .ghost()
-                                    .on_click(move |_, window, cx| {
+                                    .on_click(move |_, _, cx| {
                                         if let Err(error) = local_app
                                             .keep_local_database_conflict(&entity_type, &entity_id)
                                         {
@@ -628,133 +714,102 @@ impl Render for DatabaseSyncConflictDialog {
                                             return;
                                         }
                                         if let Some(this) = local_this.upgrade() {
-                                            let _ = this.update(cx, |dialog, cx| {
-                                                dialog.conflicts = dialog
-                                                    .app
-                                                    .list_database_sync_conflicts()
-                                                    .unwrap_or_default();
+                                            this.update(cx, |dialog, cx| {
+                                                dialog.conflicts.retain(|entry| {
+                                                    entry.entity_type != entity_type
+                                                        || entry.entity_id != entity_id
+                                                });
                                                 cx.notify();
                                             });
                                         }
-                                        window.remove_window();
                                     }),
                             ),
                     )
             }))
             .child(
                 Button::new("database-sync-conflicts-close")
-                    .label(t(I18nKey::Cancel, lang))
+                    .label(t(I18nKey::Close, lang))
                     .ghost()
-                    .on_click(|_, window, _| window.remove_window()),
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
             )
     }
 }
 
-struct DatabaseSyncSummaryDialog {
-    app: Arc<MainApp>,
-    summary: Option<DatabaseSyncSummary>,
-}
-
-impl DatabaseSyncSummaryDialog {
-    fn new(app: Arc<MainApp>, summary: Option<DatabaseSyncSummary>) -> Self {
-        Self { app, summary }
+/// Present model and database payloads in the same form, without changing conflict decisions.
+fn conflict_display_fields(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+    use serde_json::Value;
+    let mut fields = value.as_object().cloned().unwrap_or_default();
+    if let Some(kind) = fields.remove("literature_type") {
+        fields.insert("type".into(), kind);
     }
+    if let Some(publication) = fields.remove("publication") {
+        fields.insert(
+            "publication_id".into(),
+            publication.get("id").cloned().unwrap_or(Value::Null),
+        );
+    }
+    for field in ["attachments", "tags", "folder_ids"] {
+        fields.remove(field);
+    }
+    for field in [
+        "version",
+        "synced_version",
+        "is_dirty",
+        "created_at",
+        "updated_at",
+        "added_at",
+        "id",
+    ] {
+        fields.remove(field);
+    }
+    for (key, value) in &mut fields {
+        if matches!(key.as_str(), "authors" | "type" | "range" | "kind")
+            && let Some(encoded) = value.as_str()
+            && let Ok(decoded) = serde_json::from_str::<Value>(encoded)
+        {
+            *value = decoded;
+        }
+        if key == "authors"
+            && let Some(authors) = value.as_array()
+        {
+            *value = Value::Array(authors.iter().map(|author| {
+                serde_json::json!({"first_name":author.get("first_name"),"middle_name":author.get("middle_name"),"last_name":author.get("last_name")})
+            }).collect());
+        }
+        if key.starts_with("is_")
+            && let Some(number) = value.as_i64()
+        {
+            *value = Value::Bool(number != 0);
+        }
+    }
+    fields
 }
 
-impl Render for DatabaseSyncSummaryDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let lang = self.app.current_language();
-        let summary = self.summary.clone().unwrap_or_default();
-        let app = self.app.clone();
-        v_flex()
-            .size_full()
-            .relative()
-            .child(add_drag_behavior(
-                div()
-                    .id("database-sync-summary-drag-overlay")
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(40.0)),
-                window,
-                cx,
-            ))
-            .child(
-                h_flex().h(rems(2.5)).justify_end().px_4().child(
-                    Button::new("database-sync-summary-close-icon")
-                        .ghost()
-                        .child(Icon::new(IconName::Close).size(rems(0.75)))
-                        .occlude()
-                        .on_click(|_, window, _| window.remove_window()),
-                ),
-            )
-            .p_6()
-            .gap_3()
-            .child(div().font_weight(FontWeight::BOLD).child(
-                if summary.version_regressions > 0 && summary.failures == 0 {
-                    t(I18nKey::DatabaseSyncRemoteVersionRegression, lang)
-                } else if summary.superseded > 0 && summary.failures == 0 {
-                    t(I18nKey::DatabaseSyncPendingLocalChanges, lang)
+fn conflict_display_value(value: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match value {
+        Value::Null => "—".into(),
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| {
+                if let Some(author) = item.as_object() {
+                    ["first_name", "middle_name", "last_name"]
+                        .into_iter()
+                        .filter_map(|key| author.get(key).and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 } else {
-                    t(I18nKey::DatabaseSyncPartialFailure, lang)
-                },
-            ))
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(format!(
-                        "{}: {}",
-                        t(I18nKey::DatabaseSyncUploaded, lang),
-                        summary.uploaded
-                    ))
-                    .child(format!(
-                        "{}: {}",
-                        t(I18nKey::DatabaseSyncDownloaded, lang),
-                        summary.downloaded
-                    ))
-                    .child(format!(
-                        "{}: {}",
-                        t(I18nKey::DatabaseSyncConflictsCount, lang),
-                        summary.conflicts
-                    ))
-                    .child(format!(
-                        "{}: {}",
-                        t(I18nKey::DatabaseSyncFailuresCount, lang),
-                        summary.failures
-                    ))
-                    .child(format!(
-                        "{}: {}",
-                        t(I18nKey::DatabaseSyncPendingCount, lang),
-                        summary.superseded
-                    ))
-                    .child(format!(
-                        "{}: {}",
-                        t(I18nKey::DatabaseSyncVersionRegressionsCount, lang),
-                        summary.version_regressions
-                    )),
-            )
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("database-sync-summary-close")
-                            .label(t(I18nKey::Cancel, lang))
-                            .ghost()
-                            .on_click(|_, window, _| window.remove_window()),
-                    )
-                    .child(
-                        Button::new("database-sync-summary-retry")
-                            .label(t(I18nKey::Retry, lang))
-                            .primary()
-                            .on_click(move |_, window, _| {
-                                let app = app.clone();
-                                crate::RUNTIME
-                                    .spawn(async move { app.sync_service.force_sync().await });
-                                window.remove_window();
-                            }),
-                    ),
-            )
+                    conflict_display_value(item)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| format!("{key}: {}", conflict_display_value(value)))
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => value.to_string(),
     }
 }

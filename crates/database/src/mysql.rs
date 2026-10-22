@@ -1,4 +1,5 @@
 mod schema;
+mod snapshot;
 mod sync;
 
 pub use sync::{
@@ -59,10 +60,10 @@ impl MySqlManager {
 
         let mut first_error = None;
         for pool in pools {
-            if let Err(error) = pool.disconnect().await {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
+            if let Err(error) = pool.disconnect().await
+                && first_error.is_none()
+            {
+                first_error = Some(error);
             }
         }
 

@@ -5,7 +5,7 @@ use gpui::prelude::*;
 use gpui::{AppContext, AsyncApp, Entity, PathPromptOptions, SharedString, div, rems};
 use gpui_component::{
     ActiveTheme, Icon, Sizable,
-    button::{Button, ButtonVariants},
+    button::Button,
     h_flex,
     input::{InputEvent, InputState},
     setting::{SettingField, SettingGroup, SettingItem, SettingPage},
@@ -25,20 +25,6 @@ impl SettingsWindow {
     pub(super) fn sync_page(&self, app: Arc<MainApp>, cx: &mut Context<Self>) -> SettingPage {
         let weak = cx.entity().downgrade();
         let l = lang(cx);
-        if cx.global::<ConfigStore>().inner.sync_enabled {
-            return SettingPage::new(t(I18nKey::Sync, l))
-                .icon(Icon::new(IconName::Cloud))
-                .group(
-                    SettingGroup::new()
-                        .title(t(I18nKey::Sync, l))
-                        .item(switch_setting_item(
-                            "sync-session-switch",
-                            |_| "关闭同步后才可修改同步配置".into(),
-                            config_bool(|c| c.sync_enabled),
-                            set_config_bool(|c| &mut c.sync_enabled),
-                        )),
-                );
-        }
         let webdav_password_draft = self.webdav_password_draft.clone();
         let google_drive_refresh_token_draft = self.google_drive_refresh_token_draft.clone();
 
@@ -136,7 +122,6 @@ impl SettingsWindow {
                         let l = lang(cx);
                         let theme = cx.theme();
 
-                        let webdav_tested = weak.upgrade().map(|this| this.read(cx).webdav_tested).unwrap_or(false);
                         let webdav_test_result = weak.upgrade().and_then(|this| this.read(cx).webdav_test_result.clone());
 
                         h_flex()
@@ -154,47 +139,6 @@ impl SettingsWindow {
                                             .child(div().text_xs().text_color(theme.danger).child(t(I18nKey::ConnectionFailed, l))),
                                     })
                             )
-                            .when(webdav_tested, |s| {
-                                s.child(
-                                    Button::new("sync-webdav-attachments")
-                                        .label(t(I18nKey::SyncAttachments, l))
-                                        .small()
-                                        .primary()
-                                        .on_click({
-                                            let app = app.clone();
-                                            let weak = weak.clone();
-                                            move |_, window, cx| {
-                                                let app = app.clone();
-                                                let handle = window.window_handle();
-                                                let l = l;
-                                                cx.spawn(move |cx: &mut AsyncApp| {
-                                                    let mut ax = cx.clone();
-                                                    async move {
-                                                        // 手动触发：锁冲突必须让用户知道请求未启动
-                                                        if app.perform_file_only_sync().await
-                                                            == services::sync::SyncRunOutcome::SkippedBusy
-                                                        {
-                                                            let _ = ax.update_window(
-                                                                handle,
-                                                                |_, _, cx| {
-                                                                    show_notification(
-                                                                        NotificationType::Warning,
-                                                                        t(I18nKey::SyncSkippedBusy, l),
-                                                                        cx,
-                                                                    );
-                                                                },
-                                                            );
-                                                        }
-                                                    }
-                                                })
-                                                .detach();
-                                                if let Some(this) = weak.upgrade() {
-                                                    this.update(cx, |_, cx| cx.notify());
-                                                }
-                                            }
-                                        }),
-                                )
-                            })
                             .child(
                                 Button::new("test-webdav")
                                     .label(t(I18nKey::TestConnection, l))
@@ -233,7 +177,6 @@ impl SettingsWindow {
                                                     let _ = ax.update_window(handle, |_, _, cx| {
                                                         if let Some(this) = weak.upgrade() {
                                                             this.update(cx, |this, cx| {
-                                                                this.webdav_tested = is_ok;
                                                                 this.webdav_tested_config = is_ok.then_some((
                                                                     tested_webdav.clone(),
                                                                     tested_password.clone(),
@@ -434,12 +377,6 @@ impl SettingsWindow {
             SettingGroup::new()
                 .title(t(I18nKey::DatabaseSettings, l))
                 .item(switch_setting_item(
-                    "sync-session-switch",
-                    |_| "开启同步".into(),
-                    config_bool(|c| c.sync_enabled),
-                    set_config_bool(|c| &mut c.sync_enabled),
-                ))
-                .item(switch_setting_item(
                     "db-remote-switch",
                     |l| t(I18nKey::UseRemoteDatabase, l).into(),
                     config_bool(|c| c.database.use_remote),
@@ -542,7 +479,6 @@ impl SettingsWindow {
                     move |_, _, cx| {
                         let l = lang(cx);
                         let theme = cx.theme();
-                        let db_tested = weak.upgrade().map(|this| this.read(cx).db_tested).unwrap_or(false);
                         let db_test_result = weak.upgrade().and_then(|this| this.read(cx).db_test_result.clone());
 
                         h_flex()
@@ -560,48 +496,6 @@ impl SettingsWindow {
                                             .child(div().text_xs().text_color(theme.danger).child(t(I18nKey::ConnectionFailed, l))),
                                     })
                             )
-                            .when(db_tested, |s| {
-                                s.child(
-                                    Button::new("sync-db-metadata")
-                                        .label(t(I18nKey::SyncMetadata, l))
-                                        .icon(IconName::Globe)
-                                        .small()
-                                        .primary()
-                                        .on_click({
-                                            let app = app.clone();
-                                            let weak = weak.clone();
-                                            move |_, window, cx| {
-                                                let app = app.clone();
-                                                let handle = window.window_handle();
-                                                let l = l;
-                                                cx.spawn(move |cx: &mut AsyncApp| {
-                                                    let mut ax = cx.clone();
-                                                    async move {
-                                                        // 手动触发：锁冲突必须让用户知道请求未启动
-                                                        if app.perform_sync().await
-                                                            == services::sync::SyncRunOutcome::SkippedBusy
-                                                        {
-                                                            let _ = ax.update_window(
-                                                                handle,
-                                                                |_, _, cx| {
-                                                                    show_notification(
-                                                                        NotificationType::Warning,
-                                                                        t(I18nKey::SyncSkippedBusy, l),
-                                                                        cx,
-                                                                    );
-                                                                },
-                                                            );
-                                                        }
-                                                    }
-                                                })
-                                                .detach();
-                                                if let Some(this) = weak.upgrade() {
-                                                    this.update(cx, |_, cx| cx.notify());
-                                                }
-                                            }
-                                        }),
-                                )
-                            })
                             .child(
                                 Button::new("test-db")
                                     .label(t(I18nKey::TestConnection, l))
@@ -624,7 +518,6 @@ impl SettingsWindow {
                                                     let _ = ax.update_window(handle, |_, _, cx| {
                                                         if let Some(this) = weak.upgrade() {
                                                             this.update(cx, |this, cx| {
-                                                                this.db_tested = is_ok;
                                                                 this.db_tested_config =
                                                                     is_ok.then_some(tested_cfg.clone());
                                                                 if let Err(ref e) = res {

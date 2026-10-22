@@ -17,9 +17,17 @@ impl Database {
 
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT OR REPLACE INTO feeds (id, name, title, feed_type, url, last_updated_at, update_interval, is_dirty, is_deleted, version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                "INSERT INTO feeds (id, name, title, feed_type, url, last_updated_at, update_interval, is_dirty, is_deleted, version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![feed.id, feed.name, feed.title, type_str, feed.url, feed.last_updated_at, feed.update_interval, feed.is_dirty, feed.is_deleted, feed.version, feed.created_at, feed.updated_at],
             )?;
+            Ok(())
+        })
+    }
+
+    /// Persist only fields returned by a subscription refresh.
+    pub fn update_feed_source(&self, id: &str, title: Option<&str>, updated: &str) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute("UPDATE feeds SET title=COALESCE(?1,title),last_updated_at=?2,is_dirty=1,version=version+1,updated_at=?3 WHERE id=?4 AND is_deleted=0 AND (title IS NOT COALESCE(?1,title) OR last_updated_at IS NOT ?2)", params![title,updated,chrono::Local::now().timestamp(),id])?;
             Ok(())
         })
     }
@@ -93,21 +101,13 @@ impl Database {
             "数据库: 正在更新订阅源信息 '{}' (ID: {})",
             feed.name, feed.id
         );
-        let type_str = serde_json::from_str::<serde_json::Value>(
-            &serde_json::to_string(&feed.feed_type).unwrap_or_else(|_| "\"rss\"".to_string()),
-        )
-        .unwrap_or_else(|_| serde_json::json!("rss"))
-        .as_str()
-        .unwrap_or("rss")
-        .to_string();
-
         self.with_conn(|conn| {
             let rows = conn.execute(
-                "UPDATE feeds SET name = ?1, title = ?2, feed_type = ?3, url = ?4, last_updated_at = ?5, update_interval = ?6, is_dirty = 1, version = version + 1, updated_at = ?7 WHERE id = ?8",
-                params![feed.name, feed.title, type_str, feed.url, feed.last_updated_at, feed.update_interval, chrono::Local::now().timestamp(), feed.id],
+                "UPDATE feeds SET name = ?1, url = ?2, update_interval = ?3, is_dirty = 1, version = version + 1, updated_at = ?4 WHERE id = ?5 AND is_deleted=0 AND (name IS NOT ?1 OR url IS NOT ?2 OR update_interval IS NOT ?3)",
+                params![feed.name, feed.url, feed.update_interval, chrono::Local::now().timestamp(), feed.id],
             )?;
             if rows == 0 {
-                warn!("数据库: 更新订阅源失败，未找到 ID 为 {} 的记录", feed.id);
+                debug!("数据库: 订阅源无需更新或已移除 (ID: {})", feed.id);
             }
             Ok(())
         })

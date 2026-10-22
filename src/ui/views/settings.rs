@@ -15,7 +15,7 @@ use gpui::{
     WindowId, div, px,
 };
 use gpui_component::{
-    ActiveTheme, Sizable,
+    ActiveTheme, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     h_flex,
     input::{InputEvent, InputState},
@@ -25,7 +25,7 @@ use gpui_component::{
     v_flex,
 };
 use i18n::Language;
-use log::{error, info};
+use log::info;
 use models::config::AppConfig;
 use services::app::MainApp;
 use std::sync::Arc;
@@ -55,10 +55,8 @@ pub struct SettingsWindow {
     google_drive_refresh_token_draft: Arc<std::sync::RwLock<String>>,
 
     // Test results
-    webdav_tested: bool,
     webdav_test_result: Option<Result<(), String>>,
     webdav_tested_config: Option<(models::config::WebDavConfig, String)>,
-    db_tested: bool,
     db_test_result: Option<Result<(), String>>,
     db_tested_config: Option<models::config::DatabaseConfig>,
 
@@ -249,12 +247,16 @@ impl SettingsWindow {
         let config = cx.global::<ConfigStore>().inner.clone();
         let initial_local_state = app.local_state.read().unwrap().clone();
         let saved_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let settings_window_id = window.window_handle().window_id();
 
         let close_subscription = Some(cx.on_window_closed({
             let app = app.clone();
             let initial_config = config.clone();
             let saved_flag = saved_flag.clone();
-            move |cx: &mut App, _: WindowId| {
+            move |cx: &mut App, closed_window_id: WindowId| {
+                if closed_window_id != settings_window_id {
+                    return;
+                }
                 // 只有在未主动保存/取消的情况下才恢复（窗口被强制关闭）
                 if !saved_flag.load(std::sync::atomic::Ordering::SeqCst) {
                     cx.set_global(ConfigStore {
@@ -266,8 +268,8 @@ impl SettingsWindow {
             }
         }));
 
-        let translation_keys = app.local_state.read().unwrap().translation_keys.clone();
-        let ai_entries: Vec<translate::AiBackendEntry> = translation_keys
+        let ai_entries: Vec<translate::AiBackendEntry> = initial_local_state
+            .translation_keys
             .get("ai.entries")
             .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or_default();
@@ -293,10 +295,8 @@ impl SettingsWindow {
                 initial_local_state.google_drive_refresh_token,
             )),
 
-            webdav_tested: false,
             webdav_test_result: None,
             webdav_tested_config: None,
-            db_tested: false,
             db_test_result: None,
             db_tested_config: None,
 
@@ -326,18 +326,21 @@ impl SettingsWindow {
             "ai.entries".to_string(),
             serde_json::to_string(&self.ai_entries).unwrap_or_default(),
         );
-        new_local_state.webdav_password = self.webdav_password_draft.read().unwrap().clone();
-        new_local_state.google_drive_refresh_token = self
+        let webdav_password = self.webdav_password_draft.read().unwrap().clone();
+        let webdav_changed = self.initial_config.webdav != new_config.webdav
+            || new_local_state.webdav_password != webdav_password;
+        new_local_state.webdav_password = webdav_password;
+        let google_drive_refresh_token = self
             .google_drive_refresh_token_draft
             .read()
             .unwrap()
             .clone();
+        let google_drive_changed = self.initial_config.google_drive != new_config.google_drive
+            || new_local_state.google_drive_refresh_token != google_drive_refresh_token;
+        new_local_state.google_drive_refresh_token = google_drive_refresh_token;
 
-        let sync_candidate_changed = self.initial_config.database != new_config.database
-            || self.initial_config.webdav != new_config.webdav
-            || self.initial_config.google_drive != new_config.google_drive;
-        let activating = !self.initial_config.sync_enabled && new_config.sync_enabled;
-        if (sync_candidate_changed || activating)
+        if new_config.database.use_remote
+            && self.initial_config.database != new_config.database
             && self.db_tested_config.as_ref() != Some(&new_config.database)
         {
             crate::ui::notification::show_notification(
@@ -347,8 +350,8 @@ impl SettingsWindow {
             );
             return;
         }
-        if (sync_candidate_changed || activating)
-            && new_config.webdav.enabled
+        if new_config.webdav.enabled
+            && webdav_changed
             && self.webdav_tested_config.as_ref()
                 != Some(&(
                     new_config.webdav.clone(),
@@ -362,8 +365,8 @@ impl SettingsWindow {
             );
             return;
         }
-        if (sync_candidate_changed || activating)
-            && new_config.google_drive.enabled
+        if new_config.google_drive.enabled
+            && google_drive_changed
             && (!new_config.google_drive.authorized
                 || new_local_state.google_drive_refresh_token.is_empty())
         {
@@ -391,11 +394,9 @@ impl SettingsWindow {
                     database,
                     database_direction: None,
                     webdav_required: webdav,
-                    busy: false,
-                    committed: false,
                     error: None,
                 });
-                cx.notify();
+                self.open_sync_confirmation(window, cx);
             }
             Ok(_) => self.commit_settings(new_config, new_local_state, None, None, window, cx),
             Err(error) => crate::ui::notification::show_notification(
@@ -418,10 +419,6 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let disabling_sync = self.initial_config.sync_enabled && !new_config.sync_enabled;
-        if disabling_sync {
-            self.app.begin_disable_sync_session();
-        }
         let completion = match self.app.commit_settings_config(
             new_config.clone(),
             new_local_state,
@@ -430,9 +427,6 @@ impl SettingsWindow {
         ) {
             Ok(completion) => completion,
             Err(error) => {
-                if disabling_sync {
-                    self.app.cancel_disable_sync_session();
-                }
                 if let Some(pending) = self.pending_sync_setup.as_mut() {
                     pending.error = Some(error.to_string());
                 }
@@ -446,58 +440,51 @@ impl SettingsWindow {
             }
         };
         // 持久化已提交：此后强制关闭窗口不能把全局预览退回旧目标。
-        self.initial_config = new_config.clone();
         cx.set_global(ConfigStore { inner: new_config });
         self.saved_flag
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.app.clear_language_preview();
         self.app.notify_ui_changed();
-        if disabling_sync {
-            let app = self.app.clone();
-            crate::RUNTIME.spawn(async move {
-                if let Err(error) = app.wait_for_sync_quiescence().await {
-                    error!("停止同步失败: {error}");
-                }
-            });
-        }
         if let Some(completion) = completion {
-            if let Some(pending) = self.pending_sync_setup.as_mut() {
-                pending.busy = true;
-                pending.committed = true;
-                pending.error = None;
-            }
-            cx.notify();
-            let handle = window.window_handle();
-            cx.spawn(async move |this, cx| {
+            crate::ui::notification::show_notification(
+                crate::ui::notification::NotificationType::Info,
+                i18n::t(
+                    i18n::I18nKey::SyncTargetSwitchInProgress,
+                    self.app.current_language(),
+                )
+                .to_string(),
+                cx,
+            );
+            // 结果通知不依赖设置窗口的生命周期，关闭窗口不取消后台切换。
+            cx.spawn(async move |_, cx| {
                 let result = completion.await.unwrap_or_else(|_| {
                     Err("同步目标切换任务已取消或被新配置替换，请重新确认".to_string())
                 });
-                let success = result.is_ok();
-                let _ = this.update(cx, |settings, cx| {
-                    if let Some(pending) = settings.pending_sync_setup.as_mut() {
-                        pending.busy = false;
-                        pending.error = result.err();
+                cx.update(|cx| {
+                    use crate::ui::notification::{NotificationType, show_notification};
+                    match result {
+                        Ok(()) => {
+                            show_notification(NotificationType::Success, "同步目标切换完成", cx)
+                        }
+                        Err(error) => show_notification(
+                            NotificationType::Error,
+                            format!("同步目标切换未完成：{error}"),
+                            cx,
+                        ),
                     }
-                    cx.notify();
                 });
-                if success {
-                    let _ = cx.update_window(handle, |_, window, _| window.remove_window());
-                }
-                anyhow::Ok(())
             })
             .detach();
-        } else {
-            info!("设置窗口: 配置已保存");
-            window.remove_window();
         }
+        self.pending_sync_setup = None;
+        info!("设置窗口: 配置已保存");
+        window.close_dialog(cx);
+        window.remove_window();
     }
 
     fn handle_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .pending_sync_setup
-            .as_ref()
-            .is_some_and(|pending| pending.busy)
-        {
+        if self.pending_sync_setup.is_some() {
+            window.dispatch_action(Box::new(gpui_component::dialog::Cancel), cx);
             return;
         }
         info!("设置窗口: 取消并还原配置");
@@ -528,9 +515,6 @@ impl SettingsWindow {
 
 impl gpui::Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
-        if self.pending_sync_setup.is_some() {
-            return self.render_sync_confirmation(window, cx);
-        }
         let pages = self.pages(window, cx);
 
         let default_ix = self
@@ -622,6 +606,7 @@ impl gpui::Render for SettingsWindow {
                     ),
             )
             .child(self.toast_overlay.clone())
+            .children(gpui_component::Root::render_dialog_layer(window, cx))
             .into_any_element()
     }
 }

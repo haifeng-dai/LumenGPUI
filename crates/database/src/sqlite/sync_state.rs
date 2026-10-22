@@ -57,7 +57,7 @@ impl Database {
                 "DELETE FROM sync_conflicts WHERE entity_type = ?1 AND entity_id = ?2",
                 params![entity_type, entity_id],
             )?;
-            if changed != 1 || self_key_exists(tx, entity, &key)? == false {
+            if changed != 1 || !self_key_exists(tx, entity, &key)? {
                 return Err(rusqlite::Error::InvalidQuery);
             }
             Ok(())
@@ -297,7 +297,7 @@ fn update_local_conflict_state(
     let sql = format!("UPDATE {table} SET is_dirty = 1, synced_version = ?1 WHERE {where_sql}");
     let mut bind = vec![rusqlite::types::Value::Integer(version)];
     bind.extend(values);
-    Ok(tx.execute(&sql, rusqlite::params_from_iter(bind))?)
+    tx.execute(&sql, rusqlite::params_from_iter(bind))
 }
 
 fn key_sql(

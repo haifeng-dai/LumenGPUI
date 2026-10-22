@@ -54,7 +54,6 @@ pub fn default_app_config() -> AppConfig {
         filename_template: "{author}{year}-{title}".to_string(),
         log_level: "info".to_string(),
         notification_level: "all".to_string(),
-        sync_enabled: false,
         ui: UiConfig {
             theme_mode: "light".to_string(),
             theme_style: "default".to_string(),

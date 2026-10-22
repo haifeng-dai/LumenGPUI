@@ -115,11 +115,11 @@ impl Database {
 
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT OR REPLACE INTO annotations (
+                "INSERT INTO annotations (
                     id, document_id, page, kind, color, range, note,
                     rect_x, rect_y, rect_w, rect_h,
                     created_at, updated_at, version, is_deleted, is_dirty
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) ON CONFLICT(id) DO UPDATE SET document_id=excluded.document_id,page=excluded.page,kind=excluded.kind,color=excluded.color,range=excluded.range,note=excluded.note,rect_x=excluded.rect_x,rect_y=excluded.rect_y,rect_w=excluded.rect_w,rect_h=excluded.rect_h,updated_at=excluded.updated_at,version=annotations.version+1,is_deleted=excluded.is_deleted,is_dirty=1",
                 params![
                     ann.id,
                     ann.document_id,

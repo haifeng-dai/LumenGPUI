@@ -3,6 +3,7 @@
 
 use rusqlite::{OptionalExtension, Transaction, params, types::Value};
 use serde_json::Value as JsonValue;
+use std::sync::LazyLock;
 
 use crate::{Database, SyncEntityKey, SyncEntityType};
 use models::sync::{DownloadAction, LocalRecordState};
@@ -163,16 +164,14 @@ pub(crate) fn normalize_annotation_payload(
     payload: &JsonValue,
     batch_index: usize,
 ) -> Result<(crate::RemoteAnnotationPayload, JsonValue), RemoteRecordValidationError> {
-    let obj = payload
-        .as_object()
-        .ok_or_else(|| RemoteRecordValidationError {
-            entity_type: SyncEntityType::Annotation,
-            batch_index,
-            reason: "invalid_payload_shape",
-            kind_encoding: None,
-            rect_presence: None,
-            field: None,
-        })?;
+    let obj = payload.as_object().ok_or(RemoteRecordValidationError {
+        entity_type: SyncEntityType::Annotation,
+        batch_index,
+        reason: "invalid_payload_shape",
+        kind_encoding: None,
+        rect_presence: None,
+        field: None,
+    })?;
 
     let make_err = |reason: &'static str,
                     field: Option<&'static str>,
@@ -558,6 +557,8 @@ pub(crate) fn normalize_annotation_payload(
     Ok((payload, JsonValue::Object(canonical_json)))
 }
 
+type DecodedAnnotationKind = (String, Option<f32>, Option<f32>, Option<f32>, Option<f32>);
+
 fn decode_legacy_kind_object<F>(
     map: &serde_json::Map<String, JsonValue>,
     flat_x: Option<f32>,
@@ -566,7 +567,7 @@ fn decode_legacy_kind_object<F>(
     flat_h: Option<f32>,
     rect_presence: &'static str,
     make_err: F,
-) -> Result<(String, Option<f32>, Option<f32>, Option<f32>, Option<f32>), RemoteRecordValidationError>
+) -> Result<DecodedAnnotationKind, RemoteRecordValidationError>
 where
     F: Fn(
         &'static str,
@@ -698,12 +699,10 @@ pub fn apply_remote_records(
     tx: &Transaction<'_>,
     records: &[RemoteRecord],
 ) -> rusqlite::Result<usize> {
-    let mut count = 0;
     for (batch_index, record) in records.iter().enumerate() {
-        apply_single_remote_record_unconditional(tx, record, batch_index)?;
-        count += 1;
+        upsert_remote_record(tx, record, batch_index, false)?;
     }
-    Ok(count)
+    Ok(records.len())
 }
 
 fn canonical_remote_payload(
@@ -711,10 +710,10 @@ fn canonical_remote_payload(
     batch_index: usize,
 ) -> rusqlite::Result<serde_json::Map<String, JsonValue>> {
     let entity = record.entity_type;
-    let _object = record
+    record
         .payload
         .as_object()
-        .ok_or_else(|| RemoteRecordValidationError {
+        .ok_or(RemoteRecordValidationError {
             entity_type: entity,
             batch_index,
             reason: "invalid_payload_shape",
@@ -741,13 +740,13 @@ fn canonical_remote_payload(
     })
 }
 
-fn validated_column_names(
+fn validate_remote_columns(
     record: &RemoteRecord,
     batch_index: usize,
     canon_obj: &serde_json::Map<String, JsonValue>,
-) -> rusqlite::Result<Vec<&'static str>> {
+) -> rusqlite::Result<()> {
     let entity = record.entity_type;
-    let (_, keys, columns) = columns(entity);
+    let (_, _, columns) = columns(entity);
     for column in columns {
         if !canon_obj.contains_key(*column) {
             return Err(RemoteRecordValidationError {
@@ -761,39 +760,48 @@ fn validated_column_names(
             .into());
         }
     }
-    let mut names = columns.to_vec();
-    names.extend(["is_dirty", "synced_version"]);
-    let _ = keys;
-    Ok(names)
+    Ok(())
 }
 
-fn build_upsert_sql(table: &str, keys: &[&str], names: &[&str], dirty_guard: bool) -> String {
-    let placeholders = (1..=names.len())
-        .map(|i| format!("?{i}"))
-        .collect::<Vec<_>>();
-    let updates = names
-        .iter()
-        .filter(|name| !keys.contains(name))
-        .map(|name| format!("`{name}` = excluded.`{name}`"))
-        .collect::<Vec<_>>();
-    let mut sql = format!(
-        "INSERT INTO `{table}` ({}) VALUES ({}) ON CONFLICT ({}) DO UPDATE SET {}",
-        names
-            .iter()
-            .map(|n| format!("`{n}`"))
-            .collect::<Vec<_>>()
-            .join(","),
-        placeholders.join(","),
-        keys.iter()
-            .map(|k| format!("`{k}`"))
-            .collect::<Vec<_>>()
-            .join(","),
-        updates.join(",")
-    );
-    if dirty_guard {
-        sql.push_str(" WHERE `is_dirty` = 0");
-    }
-    sql
+/// 两种写入共用字段映射；SQL 只生成一次，预编译语句由 SQLite 连接缓存。
+fn upsert_sql(entity: SyncEntityType, dirty_guard: bool) -> rusqlite::Result<&'static str> {
+    static SQL: LazyLock<Vec<(SyncEntityType, [String; 2])>> = LazyLock::new(|| {
+        SyncEntityType::ALL
+            .into_iter()
+            .map(|entity| {
+                let (table, keys, columns) = columns(entity);
+                let mut names = columns.to_vec();
+                names.extend(["is_dirty", "synced_version"]);
+                let fields = names
+                    .iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let placeholders = (1..=names.len())
+                    .map(|i| format!("?{i}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let updates = names
+                    .iter()
+                    .filter(|name| !keys.contains(name))
+                    .map(|name| format!("`{name}` = excluded.`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let keys = keys
+                    .iter()
+                    .map(|key| format!("`{key}`"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = format!("INSERT INTO `{table}` ({fields}) VALUES ({placeholders}) ON CONFLICT ({keys}) DO UPDATE SET {updates}");
+                let guarded = format!("{sql} WHERE `is_dirty` = 0");
+                (entity, [sql, guarded])
+            })
+            .collect()
+    });
+    SQL.iter()
+        .find(|(mapped, _)| *mapped == entity)
+        .map(|(_, sql)| sql[usize::from(dirty_guard)].as_str())
+        .ok_or(rusqlite::Error::InvalidQuery)
 }
 
 fn upsert_remote_record(
@@ -802,28 +810,15 @@ fn upsert_remote_record(
     batch_index: usize,
     dirty_guard: bool,
 ) -> rusqlite::Result<usize> {
-    let (table, keys, _) = columns(record.entity_type);
     let canon_obj = canonical_remote_payload(record, batch_index)?;
-    let names = validated_column_names(record, batch_index, &canon_obj)?;
-    let values: Vec<Value> = names
+    validate_remote_columns(record, batch_index, &canon_obj)?;
+    let (_, _, columns) = columns(record.entity_type);
+    let values = columns
         .iter()
-        .map(|name| match *name {
-            "is_dirty" => Value::Integer(0),
-            "synced_version" => Value::Integer(record.version),
-            _ => json_value(canon_obj.get(*name)),
-        })
-        .collect();
-    let sql = build_upsert_sql(table, keys, &names, dirty_guard);
-    tx.execute(&sql, rusqlite::params_from_iter(values))
-}
-
-fn apply_single_remote_record_unconditional(
-    tx: &Transaction<'_>,
-    record: &RemoteRecord,
-    batch_index: usize,
-) -> rusqlite::Result<()> {
-    upsert_remote_record(tx, record, batch_index, false)?;
-    Ok(())
+        .map(|name| json_value(canon_obj.get(*name)))
+        .chain([Value::Integer(0), Value::Integer(record.version)]);
+    tx.prepare_cached(upsert_sql(record.entity_type, dirty_guard)?)?
+        .execute(rusqlite::params_from_iter(values))
 }
 
 fn key_params(key: &SyncEntityKey) -> Vec<String> {
@@ -1282,7 +1277,7 @@ impl Database {
             let mut outcome = DownloadApplyOutcome::default();
             for (batch_index, record) in records.iter().enumerate() {
                 let entity = record.entity_type;
-                let key = record.key().ok_or_else(|| RemoteRecordValidationError {
+                let key = record.key().ok_or(RemoteRecordValidationError {
                     entity_type: entity,
                     batch_index,
                     reason: "remote_record_missing_key",

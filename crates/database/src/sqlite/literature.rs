@@ -69,12 +69,12 @@ impl Database {
             let publication_id = Self::set_publication(tx, lit.publication.as_ref())?;
 
             tx.execute(
-                "INSERT OR REPLACE INTO literatures (
+                "INSERT INTO literatures (
                     id, title, year, month, day, type, publication_id, volume, issue, pages,
                     abstract_text, doi, arxiv_id, url,
                     rating, reading_status, is_dirty, is_deleted, version,
                     created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21) ON CONFLICT(id) DO UPDATE SET title=excluded.title,year=excluded.year,month=excluded.month,day=excluded.day,type=excluded.type,publication_id=excluded.publication_id,volume=excluded.volume,issue=excluded.issue,pages=excluded.pages,abstract_text=excluded.abstract_text,doi=excluded.doi,arxiv_id=excluded.arxiv_id,url=excluded.url,rating=excluded.rating,reading_status=excluded.reading_status,is_dirty=1,is_deleted=excluded.is_deleted,version=literatures.version+1,updated_at=excluded.updated_at",
                 params![
                     lit.id, lit.title, lit.year, lit.month, lit.day,
                     serde_json::to_string(&lit.literature_type).unwrap_or_else(|_| "\"article\"".to_string()).trim_matches('"'),

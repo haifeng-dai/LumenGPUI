@@ -39,12 +39,17 @@ impl Default for FeedService {
 impl FeedService {
     // --- Subscription Operations ---
 
-    pub fn save_feed(&self, db: &Database, feed: Feed) -> Result<()> {
+    pub fn add_feed(&self, db: &Database, feed: Feed) -> Result<()> {
         info!(
             "数据库管理: 正在保存订阅源: '{}' (ID: {})",
             feed.name, feed.id
         );
         db.insert_feed(&feed)?;
+        Ok(())
+    }
+
+    pub fn update_feed(&self, db: &Database, feed: &Feed) -> Result<()> {
+        db.update_feed(feed)?;
         Ok(())
     }
 
@@ -84,14 +89,38 @@ impl FeedService {
         Ok(())
     }
 
-    pub fn add_feed_item(&self, db: &Database, item: FeedItem) -> Result<()> {
-        debug!(
-            "数据库管理: 正在添加订阅项: '{}' (feed_id: {})",
-            item.title, item.feed_id
-        );
-        if let Err(e) = db.insert_feed_item(&item) {
-            warn!("数据库管理: 添加订阅项 '{}' 失败: {e}", item.title);
-            return Err(e.into());
+    pub fn add_feed_item(&self, db: &Database, mut item: FeedItem) -> Result<()> {
+        let Some(existing) = db.get_feed_item(&item.id)? else {
+            db.insert_feed_item(&item)?;
+            return Ok(());
+        };
+        if existing.feed_id != item.feed_id {
+            return Ok(());
+        }
+        // Parser-created author IDs and timestamps do not indicate a source change.
+        let same_authors = existing
+            .authors
+            .iter()
+            .map(|a| (&a.first_name, &a.middle_name, &a.last_name))
+            .eq(item
+                .authors
+                .iter()
+                .map(|a| (&a.first_name, &a.middle_name, &a.last_name)));
+        if same_authors {
+            item.authors = existing.authors.clone();
+        }
+        let metadata = |v: &FeedItem| {
+            serde_json::json!({
+                "title":v.title,"authors":v.authors,"year":v.year,"type":v.literature_type,
+                "journal":v.journal,"publisher":v.publisher,"abstract":v.abstract_text,
+                "doi":v.doi,"url":v.url,"volume":v.volume,"issue":v.issue,
+                "pages":v.pages,"published_at":v.published_at
+            })
+        };
+        if metadata(&existing) != metadata(&item)
+            && !db.update_feed_item_metadata(&item, existing.version)?
+        {
+            return Err(anyhow!("订阅条目已发生变化，请重新刷新"));
         }
         Ok(())
     }
@@ -183,11 +212,11 @@ impl FeedService {
                     }
 
                     // 将项目存入数据库
-                    let mut added_count = 0;
+                    let mut processed_count = 0;
                     let mut failed_count = 0;
                     for item in items {
                         match FeedService::new().add_feed_item(&db, item) {
-                            Ok(()) => added_count += 1,
+                            Ok(()) => processed_count += 1,
                             Err(e) => {
                                 warn!("订阅管理: 保存订阅项失败: {e}");
                                 failed_count += 1;
@@ -195,26 +224,13 @@ impl FeedService {
                         }
                     }
                     if failed_count > 0 {
-                        warn!("订阅管理: [{name}] 保存完成，成功 {added_count} 条，失败 {failed_count} 条");
+                        return Err(anyhow!("订阅源[{name}]保存失败 {failed_count} 条，成功 {processed_count} 条"));
                     }
-                    debug!("订阅管理: 已将 {added_count} 条新项目写入数据库");
+                    debug!("订阅管理: 已处理 {processed_count} 条订阅项目");
 
                     // 更新 Feed 的最后更新时间与频道标题
                     if let Some(new_time) = source_update_time {
-                        let feed = db.get_feed(&feed_id).ok().flatten();
-                        if let Some(mut f) = feed {
-                            f.last_updated_at = Some(new_time.clone());
-                            // 频道标题（如 "Nature Communications"）来自解析器，
-                            // 优先展示；为空时保留已有值。
-                            if let Some(t) = channel_title.clone().filter(|s| !s.trim().is_empty()) {
-                                f.title = Some(t);
-                            }
-                            if let Err(e) = FeedService::new().save_feed(&db, f) {
-                                warn!("订阅管理: 更新订阅源最后同步时间失败: {e}");
-                            } else {
-                                debug!("订阅管理: 订阅源 [{name}] 最后同步时间已更新为 {new_time}");
-                            }
-                        }
+                        db.update_feed_source(&feed_id, channel_title.as_deref().filter(|s| !s.trim().is_empty()), &new_time)?;
                     }
                 } else {
                     warn!("订阅管理: 未找到 ID 为 {feed_id} 的订阅源 URL");

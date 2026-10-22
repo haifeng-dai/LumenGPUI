@@ -26,13 +26,7 @@ use log::{debug, error, info};
 use models::config::AppConfig;
 use models::file_sync::{FileSyncSummary, WebDavSetupDirection};
 use models::sync::{DatabaseSyncSummary, SyncConflict};
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Instant,
-};
+use std::{sync::Arc, time::Instant};
 use tokio::{
     sync::{Mutex, MutexGuard, mpsc},
     time::{Duration, interval, sleep},
@@ -80,10 +74,10 @@ impl SyncRunLog {
             )
         };
         info!("{line}");
-        if let Some(recorded) = &self.recorded {
-            if let Ok(mut entries) = recorded.lock() {
-                entries.push(line);
-            }
+        if let Some(recorded) = &self.recorded
+            && let Ok(mut entries) = recorded.lock()
+        {
+            entries.push(line);
         }
     }
 }
@@ -186,8 +180,6 @@ pub enum SyncRunOutcome {
     Started,
     /// 已有同步流程在运行，本轮请求未启动（未覆盖任何状态，也未启动第二轮）
     SkippedBusy,
-    /// Synchronization is disabled by the persisted session switch.
-    Disabled,
 }
 
 #[derive(Debug)]
@@ -209,6 +201,9 @@ struct PendingConfigState {
     worker_running: bool,
 }
 
+#[cfg(test)]
+type SummaryPersistOverride = Arc<dyn Fn(&FileSyncSummary) -> Result<()> + Send + Sync>;
+
 /// 同步协调器
 #[derive(Clone)]
 pub struct SyncService {
@@ -217,7 +212,6 @@ pub struct SyncService {
     file_sync: Arc<FileSyncService>,
     database_sync: Arc<DatabaseSyncService>,
     auto_sync_paused: Arc<Mutex<bool>>,
-    sync_enabled: Arc<AtomicBool>,
     sync_trigger: mpsc::Sender<()>,
     /// 统一协调锁（RAII）：Full 与 FileOnly 共用同一把锁，guard 在整个协调过程中持有，
     /// 提前返回 / 任务取消 / panic 时自动释放，禁止手工复位 bool。
@@ -231,8 +225,7 @@ pub struct SyncService {
     /// 测试注入点（仅测试构建存在）：非 None 时替代真实 Summary 写库，
     /// 用于确定性注入持久化失败，不依赖文件系统权限等平台语义。
     #[cfg(test)]
-    summary_persist_override:
-        Option<Arc<dyn Fn(&models::file_sync::FileSyncSummary) -> Result<()> + Send + Sync>>,
+    summary_persist_override: Option<SummaryPersistOverride>,
 }
 
 impl std::fmt::Debug for SyncService {
@@ -288,7 +281,6 @@ impl SyncService {
             file_sync: Arc::new(file_sync),
             database_sync: Arc::new(database_sync),
             auto_sync_paused: Arc::new(Mutex::new(false)),
-            sync_enabled: Arc::new(AtomicBool::new(config.sync_enabled)),
             sync_trigger: tx,
             coordinator_lock: Arc::new(Mutex::new(())),
             pending_config: Arc::new(std::sync::Mutex::new(PendingConfigState::default())),
@@ -373,20 +365,17 @@ impl SyncService {
             self.file_sync.swap_backend(backend).await;
             self.file_sync.set_on_demand(candidate.on_demand);
             self.database_sync.update_config(&candidate.config);
-            self.sync_enabled
-                .store(candidate.config.sync_enabled, Ordering::Release);
             if candidate.database_setup.is_some() || candidate.webdav_setup.is_some() {
                 *self.auto_sync_paused.lock().await = true;
                 let result: Result<()> = async {
-                    if let Some((target, direction)) = candidate.database_setup {
-                        if let Err(error) =
+                    if let Some((target, direction)) = candidate.database_setup
+                        && let Err(error) =
                             self.database_sync.confirm_setup(&target, direction).await
-                        {
-                            if let Ok(mut state) = self.sync_state.lock() {
-                                state.database_sync_status = DatabaseSyncStatus::NeedsSetup;
-                            }
-                            return Err(error);
+                    {
+                        if let Ok(mut state) = self.sync_state.lock() {
+                            state.database_sync_status = DatabaseSyncStatus::NeedsSetup;
                         }
+                        return Err(error);
                     }
                     if let Some(direction) = candidate.webdav_setup {
                         if let Ok(mut state) = self.sync_state.lock() {
@@ -397,10 +386,8 @@ impl SyncService {
                         if let Ok(mut state) = self.sync_state.lock() {
                             state.file_sync_status = if result.is_err() {
                                 FileSyncStatus::Error(FileSyncErrorKind::TransferFailed)
-                            } else if candidate.config.sync_enabled {
-                                FileSyncStatus::Idle
                             } else {
-                                FileSyncStatus::Disabled
+                                FileSyncStatus::Idle
                             };
                             state.refresh_composite(
                                 self.db.list_sync_conflicts()?.len(),
@@ -430,11 +417,6 @@ impl SyncService {
                     continue;
                 }
             }
-            if !candidate.config.sync_enabled {
-                *self.auto_sync_paused.lock().await = true;
-                drop(guard);
-                continue;
-            }
             {
                 let mut paused = self.auto_sync_paused.lock().await;
                 *paused = false;
@@ -444,9 +426,6 @@ impl SyncService {
     }
 
     pub fn request_sync(&self) {
-        if !self.is_sync_enabled() {
-            return;
-        }
         debug!("存储管理: 接收到手动同步请求");
         let tx = self.sync_trigger.clone();
         RUNTIME.spawn(async move {
@@ -457,36 +436,6 @@ impl SyncService {
     /// OPS-001: 同步协调锁是否被占用（危险维护操作前置检查）。
     pub fn is_sync_running(&self) -> bool {
         self.coordinator_lock.try_lock().is_err()
-    }
-
-    pub fn is_sync_enabled(&self) -> bool {
-        self.sync_enabled.load(Ordering::Acquire)
-    }
-
-    /// Immediately prevents any new automatic or manual synchronization round.
-    /// The caller may then persist the disabled session before waiting for an
-    /// already-running round to leave the coordinator.
-    pub fn begin_disable(&self) {
-        self.sync_enabled.store(false, Ordering::Release);
-    }
-
-    /// Restore the admission gate when persisting a requested disable fails
-    /// before any configuration has been committed.
-    pub fn cancel_disable(&self) {
-        self.sync_enabled.store(true, Ordering::Release);
-    }
-
-    /// Wait until a round that was already in progress when the session was
-    /// disabled has completed. `begin_disable` must be called first.
-    pub async fn wait_for_quiescence(&self) {
-        *self.auto_sync_paused.lock().await = true;
-        let guard = self.coordinator_lock.lock().await;
-        drop(guard);
-    }
-
-    pub async fn disable(&self) {
-        self.begin_disable();
-        self.wait_for_quiescence().await;
     }
 
     pub fn start_auto_sync_loop(self: Arc<Self>, mut receiver: mpsc::Receiver<()>) {
@@ -523,9 +472,6 @@ impl SyncService {
 
     pub async fn force_sync(&self) {
         info!("存储管理: 正在强制执行全量同步...");
-        if !self.is_sync_enabled() {
-            return;
-        }
         {
             let mut paused = self.auto_sync_paused.lock().await;
             *paused = false;
@@ -541,9 +487,6 @@ impl SyncService {
     /// RAII 锁：未拿到锁说明已有同步流程在运行，跳过本次请求（绝不静默启动第二轮），
     /// guard 在整个协调过程中持有，提前返回/任务取消/panic 时自动释放。
     pub async fn perform_full_sync(&self) -> SyncRunOutcome {
-        if !self.is_sync_enabled() {
-            return SyncRunOutcome::Disabled;
-        }
         let guard = match self.coordinator_lock.try_lock() {
             Ok(guard) => guard,
             Err(_) => return Self::log_skipped_busy(SyncMode::Full),
@@ -554,9 +497,6 @@ impl SyncService {
 
     /// 启动 FileOnly 同步并等待其完成；语义同 `perform_full_sync`。
     pub async fn perform_file_only_sync(&self) -> SyncRunOutcome {
-        if !self.is_sync_enabled() {
-            return SyncRunOutcome::Disabled;
-        }
         let guard = match self.coordinator_lock.try_lock() {
             Ok(guard) => guard,
             Err(_) => return Self::log_skipped_busy(SyncMode::FileOnly),
@@ -928,8 +868,8 @@ impl SyncService {
         target: DatabaseSyncTarget,
         direction: DatabaseSetupDirection,
     ) -> Result<()> {
-        if !self.is_sync_enabled() {
-            anyhow::bail!("synchronization is disabled");
+        if !self.database_sync.remote_database_enabled() {
+            anyhow::bail!("remote database synchronization is disabled");
         }
         let guard = self
             .coordinator_lock
@@ -1400,7 +1340,6 @@ mod tests {
             file_sync: Arc::new(file_sync),
             database_sync: Arc::new(database_sync),
             auto_sync_paused: Arc::new(tokio::sync::Mutex::new(false)),
-            sync_enabled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             sync_trigger,
             coordinator_lock: Arc::new(tokio::sync::Mutex::new(())),
             pending_config: Arc::new(std::sync::Mutex::new(PendingConfigState::default())),
@@ -1529,7 +1468,6 @@ mod tests {
                 Arc::new(|| {}),
             )),
             auto_sync_paused: Arc::new(tokio::sync::Mutex::new(false)),
-            sync_enabled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             sync_trigger: tx,
             coordinator_lock: Arc::new(tokio::sync::Mutex::new(())),
             pending_config: Arc::new(std::sync::Mutex::new(PendingConfigState::default())),
@@ -1614,23 +1552,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn disabled_session_never_starts_full_or_file_only_sync() {
-        let db = Arc::new(Database::new(":memory:").unwrap());
-        let dir = unique_temp_dir("disabled-session");
-        let (_counter, notify) = TestNotifyCounter::new();
-        let service = test_sync_service(db, &dir, notify);
-        service
-            .sync_enabled
-            .store(false, std::sync::atomic::Ordering::Release);
-
-        assert_eq!(service.perform_full_sync().await, SyncRunOutcome::Disabled);
-        assert_eq!(
-            service.perform_file_only_sync().await,
-            SyncRunOutcome::Disabled
-        );
-    }
-
     #[test]
     fn file_only_requires_a_confirmed_database_target() {
         assert_eq!(
@@ -1641,33 +1562,6 @@ mod tests {
             SyncService::file_only_policy_for_setup(false),
             FileMutationPolicy::block_mutations_and_recovery()
         );
-    }
-
-    #[tokio::test]
-    async fn begin_disable_closes_the_gate_before_waiting_for_an_active_round() {
-        let db = Arc::new(Database::new(":memory:").unwrap());
-        let dir = unique_temp_dir("disable-gate");
-        let (_counter, notify) = TestNotifyCounter::new();
-        let service = test_sync_service(db, &dir, notify);
-        let guard = service.coordinator_lock.lock().await;
-
-        service.begin_disable();
-        assert!(!service.is_sync_enabled());
-        assert_eq!(service.perform_full_sync().await, SyncRunOutcome::Disabled);
-
-        let waiter_service = service.clone();
-        let waiter = tokio::spawn(async move {
-            waiter_service.wait_for_quiescence().await;
-        });
-        tokio::task::yield_now().await;
-        assert!(
-            !waiter.is_finished(),
-            "quiescence must wait for the active coordinator holder"
-        );
-
-        drop(guard);
-        waiter.await.unwrap();
-        assert!(*service.auto_sync_paused.lock().await);
     }
 
     #[tokio::test]

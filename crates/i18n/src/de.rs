@@ -6,7 +6,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         | I18nKey::WebDavSwitchDescription
         | I18nKey::WebDavSwitchUseLocal
         | I18nKey::WebDavSwitchUseRemote
-        | I18nKey::WebDavSwitchInProgress => crate::en_us::translate(key),
+        | I18nKey::SyncTargetSwitchInProgress => crate::en_us::translate(key),
 
         I18nKey::Library => "Bibliothek",
         I18nKey::Subscription => "Abonnement",
@@ -187,6 +187,11 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Light => "Hell",
         I18nKey::System => "System",
         I18nKey::General => "Allgemein",
+        I18nKey::SyncReady => "Bereit",
+        I18nKey::SyncDisabled => "Deaktiviert",
+        I18nKey::SyncRunning => "Synchronisierung läuft…",
+        I18nKey::SyncSetupRequired => "Synchronisierungsziel einrichten",
+        I18nKey::SyncDetails => "Details",
         I18nKey::Sync => "Synchronisation",
         I18nKey::About => "Über",
         I18nKey::Cancel => "Abbrechen",
@@ -234,8 +239,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::UpdatedAt => "Aktualisiert am",
 
         // Sync
-        I18nKey::SyncMetadata => "Metadaten synchronisieren",
-        I18nKey::SyncAttachments => "Anhänge synchronisieren",
         I18nKey::FileSyncLastRun => "Letzte Dateisynchronisierung",
         I18nKey::FileSyncSummaryUnavailable => "Dateisync-Zusammenfassung nicht verfügbar",
         I18nKey::FileSyncNeedsAttention => {
@@ -258,11 +261,13 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DatabaseSyncSetupDescription => {
             "Die gewählte Kopie ersetzt alle Lumen-Daten am Ziel, einschließlich dort einzigartiger Einträge. Anhänge bleiben erhalten; fehlende Dateien folgen den Download-Einstellungen. Vor dem Ersetzen der Cloud die Synchronisierung anderer Geräte stoppen und sie anschließend mit der Cloud-Kopie verbinden. Abbrechen behält die Daten bei."
         }
-        I18nKey::DatabaseSyncChooseDirection => "Synchronisierungsrichtung…",
         I18nKey::DatabaseSyncUseLocal => "Cloud durch lokal ersetzen",
         I18nKey::DatabaseSyncUseRemote => "Lokal durch Cloud ersetzen",
         I18nKey::DatabaseSyncSetupComplete => "Datenbank ersetzt; Synchronisierung fortgesetzt",
         I18nKey::DatabaseSyncConflict => "Konflikte bei der Datenbanksynchronisierung",
+        I18nKey::DatabaseSyncVersionOnlyConflict => {
+            "Keine darstellbaren Inhaltsunterschiede gefunden, aber die Synchronisierungsversionen stehen in Konflikt. Wählen Sie die zu behaltenden Daten."
+        }
         I18nKey::DatabaseSyncPartialFailure => "Datenbanksynchronisierung teilweise fehlgeschlagen",
         I18nKey::DatabaseSyncPendingCount => "Ausstehende neue Änderungen",
         I18nKey::DatabaseSyncPendingLocalChanges => {

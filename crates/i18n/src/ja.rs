@@ -6,7 +6,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         | I18nKey::WebDavSwitchDescription
         | I18nKey::WebDavSwitchUseLocal
         | I18nKey::WebDavSwitchUseRemote
-        | I18nKey::WebDavSwitchInProgress => crate::en_us::translate(key),
+        | I18nKey::SyncTargetSwitchInProgress => crate::en_us::translate(key),
 
         I18nKey::Library => "ライブラリ",
         I18nKey::Subscription => "購読",
@@ -183,6 +183,11 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Light => "ライト",
         I18nKey::System => "システム",
         I18nKey::General => "全般",
+        I18nKey::SyncReady => "準備完了",
+        I18nKey::SyncDisabled => "無効",
+        I18nKey::SyncRunning => "同期中…",
+        I18nKey::SyncSetupRequired => "同期先の設定が必要です",
+        I18nKey::SyncDetails => "詳細",
         I18nKey::Sync => "クラウド同期",
         I18nKey::About => "このアプリについて",
         I18nKey::Cancel => "キャンセル",
@@ -234,8 +239,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::UpdatedAt => "更新日時",
 
         // Sync
-        I18nKey::SyncMetadata => "メタデータを同期",
-        I18nKey::SyncAttachments => "添付ファイルを同期",
         I18nKey::FileSyncLastRun => "最終ファイル同期",
         I18nKey::FileSyncSummaryUnavailable => "ファイル同期サマリーを取得できません",
         I18nKey::FileSyncNeedsAttention => {
@@ -258,11 +261,13 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DatabaseSyncSetupDescription => {
             "選択したコピーで宛先のすべての Lumen データを置き換えます。宛先だけにあるレコードも削除されます。添付ファイルは保持され、不足分はダウンロード設定に従います。クラウドを置き換える前に他の端末の同期を停止し、完了後はクラウドのコピーで再接続してください。キャンセルしてもデータは変更されません。"
         }
-        I18nKey::DatabaseSyncChooseDirection => "同期の方向…",
         I18nKey::DatabaseSyncUseLocal => "ローカルでクラウドを置換",
         I18nKey::DatabaseSyncUseRemote => "クラウドでローカルを置換",
         I18nKey::DatabaseSyncSetupComplete => "置換が完了し、同期を再開しました",
         I18nKey::DatabaseSyncConflict => "データベース同期に競合があります",
+        I18nKey::DatabaseSyncVersionOnlyConflict => {
+            "表示できる内容の差分はありませんが、同期バージョンが競合しています。保持するデータを選択してください。"
+        }
         I18nKey::DatabaseSyncPartialFailure => "データベース同期が一部失敗しました",
         I18nKey::DatabaseSyncPendingCount => "同期待ちの新しい変更",
         I18nKey::DatabaseSyncPendingLocalChanges => {

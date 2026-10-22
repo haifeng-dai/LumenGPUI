@@ -319,10 +319,6 @@ impl FileSyncService {
 
     /// 用户已确认本次目标及方向；只做切换，不在这里触发普通下载或删除云端文件。
     pub(crate) async fn confirm_webdav_setup(&self, direction: WebDavSetupDirection) -> Result<()> {
-        let state = self.db.get_local_sync_state()?;
-        if state.target.is_none() || state.setup_pending {
-            anyhow::bail!("请先完成数据库同步设置");
-        }
         let backend = self.backend().await;
         if backend.name() != "webdav" || !backend.is_enabled() {
             anyhow::bail!("WebDAV 未启用");

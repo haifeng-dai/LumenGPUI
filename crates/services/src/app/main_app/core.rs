@@ -4,7 +4,6 @@ use crate::feed::FeedService;
 use crate::feed::FetcherService;
 use crate::library::{AttachmentService, FolderService, LiteratureService, TagService};
 use crate::sync::FileSyncSummaryView;
-use crate::sync::SyncRunOutcome;
 use crate::sync::SyncService;
 use crate::sync::SyncStateInner;
 use anyhow::{Result, anyhow};
@@ -138,11 +137,12 @@ impl MainApp {
             ));
         }
         let mut slot = self.dangerous_op_confirm.lock().unwrap();
-        if let Some((prev, at)) = slot.as_ref() {
-            if prev == op && at.elapsed() < std::time::Duration::from_secs(30) {
-                *slot = None;
-                return Ok(true);
-            }
+        if let Some((prev, at)) = slot.as_ref()
+            && prev == op
+            && at.elapsed() < std::time::Duration::from_secs(30)
+        {
+            *slot = None;
+            return Ok(true);
         }
         *slot = Some((op.to_string(), std::time::Instant::now()));
         Ok(false)
@@ -150,7 +150,6 @@ impl MainApp {
 
     pub fn update_config(&self, new_config: AppConfig) -> Result<()> {
         debug!("MainApp: 正在更新配置...");
-        self.reject_live_sync_config_change(&new_config)?;
         if self.database_setup_for_settings(&new_config)?.is_some() {
             return Err(anyhow!("请先在设置中确认数据库同步方向"));
         }
@@ -163,7 +162,7 @@ impl MainApp {
             .map(|_| ())
     }
 
-    /// 密码、按需下载及普通同步开关变更不属于文件目标切换。
+    /// 密码和按需下载变更不属于文件目标切换。
     pub fn webdav_setup_for_settings(&self, new_config: &AppConfig) -> Result<bool> {
         if !new_config.webdav.enabled {
             return Ok(false);
@@ -173,15 +172,7 @@ impl MainApp {
             || current.webdav.endpoint != new_config.webdav.endpoint
             || current.webdav.username != new_config.webdav.username
             || current.webdav.remote_path != new_config.webdav.remote_path;
-        let needs_setup = self.db.webdav_setup_pending()?
-            || matches!(
-                self.sync_state.lock().unwrap().file_sync_status,
-                crate::sync::FileSyncStatus::InitializationRequired
-                    | crate::sync::FileSyncStatus::UnidentifiedRemote
-            );
-        // 旧配置缺少文件库时也走同一确认入口；单纯关闭同步不执行文件切换。
-        let disabling = current.sync_enabled && !new_config.sync_enabled;
-        Ok(target_changed || (needs_setup && !disabling))
+        Ok(target_changed)
     }
 
     /// 在提交目标变更或启用未确认的数据库前，要求用户选择覆盖方向。
@@ -196,12 +187,13 @@ impl MainApp {
         let target = DatabaseSyncTarget::for_config(&new_config.database);
         let target_changed =
             target.fingerprint != DatabaseSyncTarget::for_config(&current.database).fingerprint;
-        let activating = (!current.sync_enabled && new_config.sync_enabled)
-            || (!current.database.use_remote && new_config.database.use_remote);
+        let activating = !current.database.use_remote && new_config.database.use_remote;
         let state = self.db.get_local_sync_state()?;
+        // 未完成的切换在重新启用远程数据库时要求再次确认。
         if target_changed
-            || state.setup_pending
-            || (activating && state.target.as_deref() != Some(target.fingerprint.as_str()))
+            || (activating
+                && (state.setup_pending
+                    || state.target.as_deref() != Some(target.fingerprint.as_str())))
         {
             Ok(Some(target))
         } else {
@@ -217,7 +209,6 @@ impl MainApp {
         database_setup: Option<(DatabaseSyncTarget, DatabaseSetupDirection)>,
         webdav_setup: Option<WebDavSetupDirection>,
     ) -> Result<Option<tokio::sync::oneshot::Receiver<Result<(), String>>>> {
-        self.reject_live_sync_config_change(&new_config)?;
         match (
             self.database_setup_for_settings(&new_config)?,
             database_setup.as_ref(),
@@ -301,7 +292,6 @@ impl MainApp {
             };
         let on_demand = new_config.webdav.on_demand;
         let sync_config_changed = secrets_changed
-            || old_config.sync_enabled != new_config.sync_enabled
             || old_config.database != new_config.database
             || old_config.webdav != new_config.webdav
             || old_config.google_drive != new_config.google_drive;
@@ -326,22 +316,6 @@ impl MainApp {
         *self.config.lock().unwrap() = new_config;
         self.notify_ui_changed();
         Ok(completion)
-    }
-
-    fn reject_live_sync_config_change(&self, new_config: &AppConfig) -> Result<()> {
-        let current = self.config.lock().unwrap();
-        if !current.sync_enabled {
-            return Ok(());
-        }
-        let connection_changed = current.database != new_config.database
-            || current.webdav != new_config.webdav
-            || current.google_drive != new_config.google_drive;
-        if connection_changed {
-            return Err(anyhow!(
-                "同步已开启；请先关闭同步后再修改数据库或文件同步配置"
-            ));
-        }
-        Ok(())
     }
 
     /// 设置窗口中的可撤销局部预览；不持久化，也不触碰同步配置。
@@ -402,38 +376,6 @@ impl MainApp {
         if let Some(ref tx) = *self.refresh_tx.lock().unwrap() {
             let _ = tx.send(crate::notify::RefreshMsg::UiChanged);
         }
-    }
-
-    pub async fn perform_sync(self: Arc<Self>) -> SyncRunOutcome {
-        self.sync_service.perform_full_sync().await
-    }
-    pub async fn perform_file_only_sync(self: Arc<Self>) -> SyncRunOutcome {
-        self.sync_service.perform_file_only_sync().await
-    }
-
-    /// Immediately closes the synchronization admission gate. Call this
-    /// before persisting a disabled session so a concurrent trigger cannot
-    /// start another round with the old configuration.
-    pub fn begin_disable_sync_session(&self) {
-        self.sync_service.begin_disable();
-    }
-
-    /// Reopen the admission gate when the settings transaction that requested
-    /// a disable could not be persisted.
-    pub fn cancel_disable_sync_session(&self) {
-        self.sync_service.cancel_disable();
-    }
-
-    /// Wait for an in-flight synchronization round to leave the coordinator
-    /// after `begin_disable_sync_session` has closed the admission gate.
-    pub async fn wait_for_sync_quiescence(&self) -> Result<()> {
-        let sync_service = self.sync_service.clone();
-        crate::runtime::RUNTIME
-            .spawn(async move { sync_service.wait_for_quiescence().await })
-            .await
-            .map_err(|error| anyhow!("停止同步任务失败: {error}"))?;
-        self.notify_ui_changed();
-        Ok(())
     }
 
     /// 只读接口：最近一次文件同步摘要（UI 不得直接访问 database）。
