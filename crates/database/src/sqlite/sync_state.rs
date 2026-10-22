@@ -5,7 +5,6 @@ use super::Database;
 
 const TARGET_KEY: &str = "database_sync_target";
 const SETUP_PENDING_KEY: &str = "database_sync_setup_pending";
-const LAST_SEQUENCE_KEY: &str = "database_sync_last_sequence";
 const LAST_SUMMARY_KEY: &str = "database_sync_last_summary";
 
 pub use models::sync::{
@@ -148,9 +147,6 @@ impl Database {
                 .optional()
             };
             Ok(LocalSyncState {
-                last_sequence: get(LAST_SEQUENCE_KEY)?
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(0),
                 target: get(TARGET_KEY)?,
                 setup_pending: get(SETUP_PENDING_KEY)?.as_deref() == Some("1"),
             })
@@ -166,15 +162,11 @@ impl Database {
         })
     }
 
-    pub fn set_last_sequence(&self, sequence: i64) -> Result<()> {
-        self.set_sync_meta(LAST_SEQUENCE_KEY, &sequence.to_string())
-    }
-
-    /// Explicit remote clear invalidates the old position and requires a
+    /// Explicit remote clear invalidates the confirmed target and requires a
     /// fresh user choice; business data and attachment files are retained.
     pub fn reset_database_sync_state_after_remote_clear(&self) -> Result<()> {
         self.with_transaction(|tx| {
-            tx.execute("DELETE FROM sync_meta WHERE key IN (?1, ?2)", params![LAST_SEQUENCE_KEY, TARGET_KEY])?;
+            tx.execute("DELETE FROM sync_meta WHERE key = ?1", [TARGET_KEY])?;
             tx.execute("INSERT INTO sync_meta (key,value) VALUES (?1,'1') ON CONFLICT(key) DO UPDATE SET value='1'", [SETUP_PENDING_KEY])?;
             Ok(())
         })
@@ -361,12 +353,12 @@ mod tests {
 
         db.set_sync_meta("database_sync_target", "target-a")
             .unwrap();
-        db.set_last_sequence(42).unwrap();
+
         assert_eq!(
             db.get_local_sync_state().unwrap(),
             LocalSyncState {
                 target: Some("target-a".to_string()),
-                last_sequence: 42,
+
                 setup_pending: false,
             }
         );

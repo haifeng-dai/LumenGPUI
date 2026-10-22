@@ -1,3 +1,4 @@
+use crate::ui::dialogs::sync_status::{sync_error_message, sync_error_text};
 mod about;
 mod ai_backends;
 mod ai_chat;
@@ -345,7 +346,10 @@ impl SettingsWindow {
         {
             crate::ui::notification::show_notification(
                 crate::ui::notification::NotificationType::Warning,
-                "请先成功测试当前数据库同步配置",
+                i18n::t(
+                    i18n::I18nKey::SyncTestDatabaseFirst,
+                    self.app.current_language(),
+                ),
                 cx,
             );
             return;
@@ -360,7 +364,10 @@ impl SettingsWindow {
         {
             crate::ui::notification::show_notification(
                 crate::ui::notification::NotificationType::Warning,
-                "请先成功测试当前 WebDAV 配置",
+                i18n::t(
+                    i18n::I18nKey::SyncTestWebDavFirst,
+                    self.app.current_language(),
+                ),
                 cx,
             );
             return;
@@ -372,7 +379,10 @@ impl SettingsWindow {
         {
             crate::ui::notification::show_notification(
                 crate::ui::notification::NotificationType::Warning,
-                "请先完成当前 Google Drive 配置的授权",
+                i18n::t(
+                    i18n::I18nKey::SyncAuthorizeDriveFirst,
+                    self.app.current_language(),
+                ),
                 cx,
             );
             return;
@@ -401,7 +411,7 @@ impl SettingsWindow {
             Ok(_) => self.commit_settings(new_config, new_local_state, None, None, window, cx),
             Err(error) => crate::ui::notification::show_notification(
                 crate::ui::notification::NotificationType::Error,
-                error.to_string(),
+                sync_error_message(&error, self.app.current_language()),
                 cx,
             ),
         }
@@ -428,11 +438,12 @@ impl SettingsWindow {
             Ok(completion) => completion,
             Err(error) => {
                 if let Some(pending) = self.pending_sync_setup.as_mut() {
-                    pending.error = Some(error.to_string());
+                    pending.error =
+                        Some(sync_error_message(&error, self.app.current_language()).to_string());
                 }
                 crate::ui::notification::show_notification(
                     crate::ui::notification::NotificationType::Error,
-                    error.to_string(),
+                    sync_error_message(&error, self.app.current_language()),
                     cx,
                 );
                 cx.notify();
@@ -456,19 +467,22 @@ impl SettingsWindow {
                 cx,
             );
             // 结果通知不依赖设置窗口的生命周期，关闭窗口不取消后台切换。
+            let app = self.app.clone();
             cx.spawn(async move |_, cx| {
-                let result = completion.await.unwrap_or_else(|_| {
-                    Err("同步目标切换任务已取消或被新配置替换，请重新确认".to_string())
-                });
+                let result = completion
+                    .await
+                    .unwrap_or_else(|_| Err(services::sync::SyncError::SetupInterrupted));
                 cx.update(|cx| {
                     use crate::ui::notification::{NotificationType, show_notification};
                     match result {
-                        Ok(()) => {
-                            show_notification(NotificationType::Success, "同步目标切换完成", cx)
-                        }
+                        Ok(()) => show_notification(
+                            NotificationType::Success,
+                            i18n::t(i18n::I18nKey::SyncSetupComplete, app.current_language()),
+                            cx,
+                        ),
                         Err(error) => show_notification(
                             NotificationType::Error,
-                            format!("同步目标切换未完成：{error}"),
+                            sync_error_text(error, app.current_language()),
                             cx,
                         ),
                     }

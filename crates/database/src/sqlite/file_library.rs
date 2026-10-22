@@ -330,9 +330,25 @@ impl Database {
         self.set_sync_meta(FILE_SYNC_LAST_SUMMARY_KEY, &value)
     }
 
+    /// Read current metadata, including tombstones, before executing a file plan.
+    pub fn attachment_sync_snapshot(&self, id: &str) -> Result<Option<AttachmentSyncSnapshot>> {
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT id, version, synced_version, is_dirty, is_deleted, file_path, file_name FROM attachments WHERE id = ?1",
+                [id],
+                |row| Ok(AttachmentSyncSnapshot {
+                    id: row.get(0)?, version: row.get(1)?, synced_version: row.get(2)?,
+                    is_dirty: row.get::<_, i64>(3)? != 0,
+                    is_deleted: row.get::<_, i64>(4)? != 0,
+                    file_path: row.get(5)?, file_name: row.get(6)?,
+                }),
+            ).optional()
+        })
+    }
+
     /// 一次读取事务批量返回附件确认状态快照，禁止 N+1 查询。
     ///
-    /// 只返回参与文件同步所需字段；database 不计算 `database_confirmed`。
+    /// 只返回本地记录事实，不判断 MySQL 确认或文件传输条件。
     pub fn attachment_sync_snapshots(&self) -> Result<Vec<AttachmentSyncSnapshot>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(

@@ -3,7 +3,7 @@ use crate::ui::dialogs::sync_setup::{SyncSetupTarget, sync_setup_content, sync_s
 use crate::ui::notification::{NotificationType, show_notification};
 use gpui::prelude::*;
 use gpui::{AnyElement, Window, div};
-use gpui_component::WindowExt;
+use gpui_component::{WindowExt, v_flex};
 use models::file_sync::WebDavSetupDirection;
 use models::{AppConfig, AppUiState};
 use services::database_sync::{DatabaseSetupDirection, DatabaseSyncTarget};
@@ -66,7 +66,10 @@ impl SettingsWindow {
             window.close_dialog(cx);
             show_notification(
                 NotificationType::Warning,
-                "设置已变化，请重新保存并确认",
+                i18n::t(
+                    i18n::I18nKey::SyncTargetChanged,
+                    self.app.current_language(),
+                ),
                 cx,
             );
             return;
@@ -133,7 +136,13 @@ impl SettingsWindow {
             ))
         };
         let settings = cx.entity().downgrade();
-        sync_setup_content(
+        let total = usize::from(pending.database.is_some()) + usize::from(pending.webdav_required);
+        let step = if database_step || pending.database.is_none() {
+            1
+        } else {
+            2
+        };
+        let content = sync_setup_content(
             target,
             pending.error.clone(),
             self.app.current_language(),
@@ -145,6 +154,13 @@ impl SettingsWindow {
                 }
             },
             cx,
-        )
+        );
+        v_flex()
+            .gap_2()
+            .when(total > 1, |view| {
+                view.child(div().text_sm().child(format!("{step} / {total}")))
+            })
+            .child(content)
+            .into_any_element()
     }
 }

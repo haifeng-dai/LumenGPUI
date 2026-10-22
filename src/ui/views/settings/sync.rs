@@ -1,4 +1,5 @@
 use crate::app_state::config::ConfigStore;
+use crate::ui::dialogs::sync_status::sync_error_message;
 use crate::ui::notification::{NotificationType, show_notification};
 use components::{IconName, password_input};
 use gpui::prelude::*;
@@ -182,7 +183,8 @@ impl SettingsWindow {
                                                                     tested_password.clone(),
                                                                 ));
                                                                 if let Err(ref e) = res {
-                                                                    crate::ui::notification::show_notification(crate::ui::notification::NotificationType::Error, format!("{}: {}", t(I18nKey::ConnectionFailed, l), e), cx);
+                                                                    error!("Sync connection test failed: {e}");
+                                                                    crate::ui::notification::show_notification(crate::ui::notification::NotificationType::Error, t(I18nKey::ConnectionFailed, l), cx);
                                                                 }
                                                                 this.webdav_test_result = Some(res);
                                                                 cx.notify();
@@ -352,7 +354,7 @@ impl SettingsWindow {
                                                                 let _ = ax.update_window(handle, |_, _, cx| {
                                                                     crate::ui::notification::show_notification(
                                                                         crate::ui::notification::NotificationType::Error,
-                                                                        format!("{}: {e}", t(I18nKey::ConnectionFailed, l)),
+                                                                        t(I18nKey::ConnectionFailed, l),
                                                                         cx,
                                                                     );
                                                                 });
@@ -521,7 +523,8 @@ impl SettingsWindow {
                                                                 this.db_tested_config =
                                                                     is_ok.then_some(tested_cfg.clone());
                                                                 if let Err(ref e) = res {
-                                                                    crate::ui::notification::show_notification(crate::ui::notification::NotificationType::Error, format!("{}: {}", t(I18nKey::ConnectionFailed, l), e), cx);
+                                                                    error!("Sync connection test failed: {e}");
+                                                                    crate::ui::notification::show_notification(crate::ui::notification::NotificationType::Error, t(I18nKey::ConnectionFailed, l), cx);
                                                                 }
                                                                 this.db_test_result = Some(res);
                                                                 cx.notify();
@@ -616,7 +619,7 @@ impl SettingsWindow {
                                                                     tf(
                                                                         I18nKey::ExportLibraryFailed,
                                                                         language,
-                                                                        &[&e.to_string()],
+                                                                        &[sync_error_message(&e, language)],
                                                                     ),
                                                                     cx,
                                                                 );
@@ -700,7 +703,7 @@ impl SettingsWindow {
                                                                     tf(
                                                                         I18nKey::ImportLibraryFailed,
                                                                         language,
-                                                                        &[&e.to_string()],
+                                                                        &[sync_error_message(&e, language)],
                                                                     ),
                                                                     cx,
                                                                 );
@@ -725,7 +728,7 @@ impl SettingsWindow {
                                         move |_, _, cx| match app.begin_dangerous_op("clear_local_db") {
                                             Ok(false) => show_notification(
                                                 NotificationType::Warning,
-                                                "危险操作：请在 30 秒内再次点击以确认清空本地数据库",
+                                                t(I18nKey::SyncConfirmClearLocalDb, l),
                                                 cx,
                                             ),
                                             Ok(true) => {
@@ -733,20 +736,20 @@ impl SettingsWindow {
                                                     error!("清空本地数据库失败: {e}");
                                                     show_notification(
                                                         NotificationType::Error,
-                                                        format!("清空本地数据库失败: {e}"),
+                                                        sync_error_message(&e, l),
                                                         cx,
                                                     );
                                                 } else {
                                                     show_notification(
                                                         NotificationType::Success,
-                                                        "本地数据库已清空",
+                                                        t(I18nKey::SyncLocalDbCleared, l),
                                                         cx,
                                                     );
                                                 }
                                             }
                                             Err(e) => show_notification(
                                                 NotificationType::Error,
-                                                e.to_string(),
+                                                sync_error_message(&e, l),
                                                 cx,
                                             ),
                                         }
@@ -763,7 +766,7 @@ impl SettingsWindow {
                                         {
                                             Ok(false) => show_notification(
                                                 NotificationType::Warning,
-                                                "危险操作：请在 30 秒内再次点击以确认清空本地文件",
+                                                t(I18nKey::SyncConfirmClearLocalFiles, l),
                                                 cx,
                                             ),
                                             Ok(true) => {
@@ -771,20 +774,20 @@ impl SettingsWindow {
                                                     error!("清空本地文件失败: {e}");
                                                     show_notification(
                                                         NotificationType::Error,
-                                                        format!("清空本地文件失败: {e}"),
+                                                        sync_error_message(&e, l),
                                                         cx,
                                                     );
                                                 } else {
                                                     show_notification(
                                                         NotificationType::Success,
-                                                        "本地文件已移入回收站",
+                                                        t(I18nKey::SyncLocalFilesTrashed, l),
                                                         cx,
                                                     );
                                                 }
                                             }
                                             Err(e) => show_notification(
                                                 NotificationType::Error,
-                                                e.to_string(),
+                                                sync_error_message(&e, l),
                                                 cx,
                                             ),
                                         }
@@ -801,17 +804,14 @@ impl SettingsWindow {
                                             Ok((checked, missing)) if missing.is_empty() => {
                                                 show_notification(
                                                     NotificationType::Success,
-                                                    format!("本地文件校对完成：共检查 {checked} 个，全部存在"),
+                                                    tf(I18nKey::SyncLocalCheckComplete, l, &[&checked.to_string(), "0"]),
                                                     cx,
                                                 );
                                             }
                                             Ok((checked, missing)) => {
                                                 show_notification(
                                                     NotificationType::Warning,
-                                                    format!(
-                                                        "本地文件校对完成：共检查 {checked} 个，缺失 {} 个",
-                                                        missing.len()
-                                                    ),
+                                                    tf(I18nKey::SyncLocalCheckComplete, l, &[&checked.to_string(), &missing.len().to_string()]),
                                                     cx,
                                                 );
                                             }
@@ -819,7 +819,7 @@ impl SettingsWindow {
                                                 error!("校对本地文件失败: {e}");
                                                 show_notification(
                                                     NotificationType::Error,
-                                                    format!("校对本地文件失败: {e}"),
+                                                    sync_error_message(&e, l),
                                                     cx,
                                                 );
                                             }
@@ -838,7 +838,7 @@ impl SettingsWindow {
                                         move |_, _, cx| match app.begin_dangerous_op("clear_cloud_db") {
                                             Ok(false) => show_notification(
                                                 NotificationType::Warning,
-                                                "危险操作：请在 30 秒内再次点击以确认清空云端数据库",
+                                                t(I18nKey::SyncConfirmClearRemoteDb, l),
                                                 cx,
                                             ),
                                             Ok(true) => {
@@ -851,13 +851,13 @@ impl SettingsWindow {
                                                 .detach();
                                                 show_notification(
                                                     NotificationType::Warning,
-                                                    "已开始清空云端数据库，请查看日志结果",
+                                                    tf(I18nKey::SyncMaintenanceStarted, l, &[t(I18nKey::ClearCloudDb, l)]),
                                                     cx,
                                                 );
                                             }
                                             Err(e) => show_notification(
                                                 NotificationType::Error,
-                                                e.to_string(),
+                                                sync_error_message(&e, l),
                                                 cx,
                                             ),
                                         }
@@ -874,7 +874,7 @@ impl SettingsWindow {
                                         {
                                             Ok(false) => show_notification(
                                                 NotificationType::Warning,
-                                                "危险操作：请在 30 秒内再次点击以确认清空云端文件",
+                                                t(I18nKey::SyncConfirmClearRemoteFiles, l),
                                                 cx,
                                             ),
                                             Ok(true) => {
@@ -887,13 +887,13 @@ impl SettingsWindow {
                                                 .detach();
                                                 show_notification(
                                                     NotificationType::Warning,
-                                                    "已开始清空云端文件，请查看日志结果",
+                                                    tf(I18nKey::SyncMaintenanceStarted, l, &[t(I18nKey::ClearCloudFiles, l)]),
                                                     cx,
                                                 );
                                             }
                                             Err(e) => show_notification(
                                                 NotificationType::Error,
-                                                e.to_string(),
+                                                sync_error_message(&e, l),
                                                 cx,
                                             ),
                                         }

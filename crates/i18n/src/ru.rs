@@ -2,6 +2,13 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::SyncRecheckRequired => "Необходимо повторно проверить синхронизацию вложений",
+        I18nKey::SyncCancelled => "Ожидание отменено",
+
+        I18nKey::SyncQueued => "Ожидание завершения предыдущей синхронизации",
+        I18nKey::SyncCancelWaiting => "Отменить ожидание",
+        I18nKey::SyncChooseDirection => "Выбрать направление",
+
         I18nKey::WebDavSwitchTitle
         | I18nKey::WebDavSwitchDescription
         | I18nKey::WebDavSwitchUseLocal
@@ -190,6 +197,81 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncRunning => "Синхронизация…",
         I18nKey::SyncSetupRequired => "Настройте место синхронизации",
         I18nKey::SyncDetails => "Подробнее",
+        I18nKey::SyncOperationFailed => {
+            "Синхронизация не удалась. Повторите попытку или проверьте журнал."
+        }
+        I18nKey::SyncTargetChanged => {
+            "Место синхронизации или настройки изменены. Сохраните и подтвердите снова."
+        }
+        I18nKey::SyncLocalChanged => "Локальные данные изменены. Проверьте и подтвердите снова.",
+        I18nKey::SyncRemoteChanged => {
+            "Удалённые данные изменены или версия неизвестна. Проверьте снова."
+        }
+        I18nKey::SyncUnsupported => {
+            "Сервис не поддерживает эту безопасную операцию. Запись не выполнялась."
+        }
+        I18nKey::SyncLocalUnavailable => {
+            "Локальный файл или запись недоступны. Проверьте и повторите попытку."
+        }
+        I18nKey::SyncRemoteRecordMissing => {
+            "Ожидаемые записи отсутствуют на сервере. Локальные данные сохранены. Проверьте место синхронизации и при необходимости подтвердите направление заново."
+        }
+        I18nKey::SyncRemoteMissing => "Удалённый файл отсутствует. Локальные данные сохранены.",
+        I18nKey::SyncConflictMissing => "Конфликт больше не существует. Обновите состояние.",
+        I18nKey::SyncSetupInterrupted => {
+            "Смена места синхронизации прервана или заменена новыми настройками. Подтвердите снова."
+        }
+        I18nKey::SyncSetupComplete => "Место синхронизации изменено",
+        I18nKey::SyncTestDatabaseFirst => "Сначала проверьте текущие настройки базы данных",
+        I18nKey::SyncTestWebDavFirst => "Сначала проверьте текущие настройки WebDAV",
+        I18nKey::SyncAuthorizeDriveFirst => "Сначала авторизуйте текущие настройки Google Drive",
+        I18nKey::SyncKeepLocal => "Сохранить локальную версию",
+        I18nKey::SyncTakeRemote => "Использовать удалённую версию",
+        I18nKey::SyncErrorBackend => "Сервис синхронизации отключён или настройки недоступны.",
+        I18nKey::SyncErrorList => {
+            "Не удалось получить список файлов. Проверьте подключение и повторите попытку."
+        }
+        I18nKey::SyncErrorTransfer => {
+            "Передача не завершена. Проверьте подключение или разрешения."
+        }
+        I18nKey::SyncErrorSummary => {
+            "Не удалось сохранить результат. Проверьте локальное хранилище."
+        }
+        I18nKey::SyncConfirmClearLocalDb => {
+            "Опасно: нажмите снова в течение 30 секунд для очистки локальной базы"
+        }
+        I18nKey::SyncConfirmClearLocalFiles => {
+            "Опасно: нажмите снова в течение 30 секунд для удаления локальных файлов"
+        }
+        I18nKey::SyncConfirmClearRemoteDb => {
+            "Опасно: нажмите снова в течение 30 секунд для очистки удалённой базы"
+        }
+        I18nKey::SyncConfirmClearRemoteFiles => {
+            "Опасно: нажмите снова в течение 30 секунд для удаления удалённых файлов"
+        }
+        I18nKey::SyncLocalDbCleared => "Локальная база очищена",
+        I18nKey::SyncLocalFilesTrashed => "Локальные файлы перемещены в корзину",
+        I18nKey::SyncMaintenanceStarted => "Операция начата; проверьте журнал: {}",
+        I18nKey::SyncLocalCheckComplete => "Проверка завершена: проверено {}, отсутствует {}",
+        I18nKey::SyncRemoteVersion => "Удалённая версия",
+        I18nKey::SyncLocalHash => "Локальная контрольная сумма",
+        I18nKey::SyncFieldOther => "Другое поле",
+        I18nKey::SyncFieldName => "Название",
+        I18nKey::SyncFieldRead => "Прочитано",
+        I18nKey::SyncFieldAdded => "Добавлено в библиотеку",
+        I18nKey::SyncFieldDeleted => "Удалено",
+        I18nKey::SyncFieldSize => "Размер файла",
+        I18nKey::SyncFieldOrder => "Порядок",
+        I18nKey::SyncFieldDate => "Дата",
+        I18nKey::SyncFieldInterval => "Интервал обновления",
+        I18nKey::SyncFieldReference => "Связанная запись",
+        I18nKey::SyncFieldGeometry => "Положение и диапазон",
+        I18nKey::SyncFieldColor => "Цвет",
+        I18nKey::SyncFieldRating => "Оценка",
+        I18nKey::SyncYes => "Да",
+        I18nKey::SyncNo => "Нет",
+        I18nKey::SyncReadingStatus => "Статус чтения",
+        I18nKey::SyncToRead => "К прочтению",
         I18nKey::Sync => "Синхронизация",
         I18nKey::About => "О программе",
         I18nKey::Cancel => "Отмена",

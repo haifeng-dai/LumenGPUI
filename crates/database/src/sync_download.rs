@@ -8,21 +8,54 @@ use std::sync::LazyLock;
 use crate::{Database, SyncEntityKey, SyncEntityType};
 use models::sync::{DownloadAction, LocalRecordState};
 
-pub use models::sync::{DownloadApplyOutcome, RemoteReadBatch, RemoteRecord};
+pub use models::sync::{DownloadApplyOutcome, RemoteRecord};
 
-fn finish_setup(tx: &Transaction<'_>, target: &str, sequence: i64) -> rusqlite::Result<()> {
+fn finish_setup(tx: &Transaction<'_>, target: &str) -> rusqlite::Result<()> {
     tx.execute("DELETE FROM sync_conflicts", [])?;
     tx.execute("DELETE FROM sync_meta WHERE key IN ('database_sync_setup_pending','database_sync_library_id','database_sync_remote_fingerprint','database_sync_last_summary')", [])?;
-    for (key, value) in [
-        ("database_sync_target", target.to_string()),
-        ("database_sync_last_sequence", sequence.to_string()),
-    ] {
-        tx.execute("INSERT INTO sync_meta (key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key,value])?;
-    }
+    tx.execute("INSERT INTO sync_meta (key,value) VALUES ('database_sync_target',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [target])?;
     Ok(())
 }
 
 impl Database {
+    /// Read confirmed baselines for all records, including tombstones.
+    pub fn read_local_sync_index(&self) -> rusqlite::Result<Vec<models::sync::LocalSyncEntry>> {
+        self.with_transaction(|tx| {
+            let mut entries = Vec::new();
+            for entity_type in SyncEntityType::ALL {
+                let (table, keys, _) = columns(entity_type);
+                let fields = keys
+                    .iter()
+                    .map(|key| format!("`{key}`"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let mut statement =
+                    tx.prepare(&format!("SELECT {fields},synced_version FROM `{table}`"))?;
+                let mut rows = statement.query([])?;
+                while let Some(row) = rows.next()? {
+                    let key = if keys.len() == 1 {
+                        SyncEntityKey::Id(row.get(0)?)
+                    } else {
+                        SyncEntityKey::Relation {
+                            left: row.get(0)?,
+                            right: row.get(1)?,
+                        }
+                    };
+                    let synced_version: i64 = row.get(keys.len())?;
+                    if synced_version < 0 {
+                        return Err(rusqlite::Error::InvalidQuery);
+                    }
+                    entries.push(models::sync::LocalSyncEntry {
+                        entity_type,
+                        key,
+                        synced_version,
+                    });
+                }
+            }
+            Ok(entries)
+        })
+    }
+
     /// A complete, consistent local source, including clean rows and tombstones.
     pub fn read_sync_snapshot(&self) -> rusqlite::Result<Vec<RemoteRecord>> {
         self.with_transaction(|tx| {
@@ -61,10 +94,10 @@ impl Database {
     }
 
     /// User-confirmed replacement. No intermediate empty local database is
-    /// observable, and invalid data rolls back rows, positions and file state.
+    /// observable, and invalid data rolls back rows and file state.
     pub fn replace_from_remote(
         &self,
-        batch: &RemoteReadBatch,
+        records: &[RemoteRecord],
         target: &str,
         expected_revision: u64,
     ) -> rusqlite::Result<()> {
@@ -77,7 +110,7 @@ impl Database {
             for entity in SyncEntityType::ALL.iter().rev() {
                 tx.execute(&format!("DELETE FROM `{}`", entity.as_str()), [])?;
             }
-            apply_remote_records(tx, &batch.records)?;
+            apply_remote_records(tx, records)?;
             Self::insert_default_data(tx)?;
             for table in [
                 "attachment_file_baselines",
@@ -90,7 +123,7 @@ impl Database {
                 "DELETE FROM sync_meta WHERE key = 'file_sync_last_summary'",
                 [],
             )?;
-            finish_setup(tx, target, batch.last_sequence)
+            finish_setup(tx, target)
         })
     }
 
@@ -100,7 +133,6 @@ impl Database {
         &self,
         records: &[RemoteRecord],
         target: &str,
-        sequence: i64,
     ) -> rusqlite::Result<()> {
         self.with_transaction(|tx| {
             // Rows created after the snapshot must also start at remote base 0.
@@ -115,7 +147,7 @@ impl Database {
                 let where_sql = keys.iter().enumerate().map(|(i,k)| format!("`{k}`=?{}", i+2)).collect::<Vec<_>>().join(" AND ");
                 tx.execute(&format!("UPDATE `{table}` SET synced_version=1,is_dirty=CASE WHEN version=?1 THEN 0 ELSE 1 END WHERE {where_sql}"), rusqlite::params_from_iter(values))?;
             }
-            finish_setup(tx, target, sequence)
+            finish_setup(tx, target)
         })
     }
 }
@@ -693,7 +725,7 @@ where
     }
 }
 
-/// 在单个事务中应用所有记录并推进 sequence；任一记录失败时整体回滚。
+/// 在单个事务中应用所有记录；任一记录失败时整体回滚。
 /// Used by explicit conflict resolution ("use remote") — unconditional apply.
 pub fn apply_remote_records(
     tx: &Transaction<'_>,
@@ -1265,11 +1297,10 @@ impl Database {
         })
     }
 
-    /// 在同一个事务中读取当前状态、执行服务层选择的操作并推进游标。
+    /// 在同一个事务中读取当前状态、执行服务层选择的操作。
     /// 裁决函数仅接收纯数据，不能访问连接；事务边界始终由数据库持有。
     pub fn apply_remote_download_atomically(
         &self,
-        last_sequence: i64,
         records: &[RemoteRecord],
         decide: fn(Option<LocalRecordState>, i64) -> DownloadAction,
     ) -> rusqlite::Result<DownloadApplyOutcome> {
@@ -1304,10 +1335,6 @@ impl Database {
                     DownloadAction::VersionRegression => outcome.version_regressions += 1,
                 }
             }
-            tx.execute(
-                "INSERT INTO sync_meta (key,value) VALUES ('database_sync_last_sequence',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                params![last_sequence.to_string()],
-            )?;
             Ok(outcome)
         })
     }
@@ -1335,19 +1362,18 @@ mod tests {
     }
 
     #[test]
-    fn invalid_record_rolls_back_sequence() {
+    fn invalid_record_is_rejected() {
         let db = Database::new(":memory:").unwrap();
-        db.set_last_sequence(3).unwrap();
+
         let record = RemoteRecord {
             entity_type: SyncEntityType::Tag,
             version: 1,
             payload: serde_json::json!({"id":"x"}),
         };
         assert!(
-            db.apply_remote_download_atomically(4, &[record], |_, _| DownloadAction::Apply)
+            db.apply_remote_download_atomically(&[record], |_, _| DownloadAction::Apply)
                 .is_err()
         );
-        assert_eq!(db.get_local_sync_state().unwrap().last_sequence, 3);
     }
 
     #[test]
@@ -1396,12 +1422,11 @@ mod tests {
             }),
         };
         let applied = db
-            .apply_remote_download_atomically(10, &[canonical_rect, legacy_rect], |_, _| {
+            .apply_remote_download_atomically(&[canonical_rect, legacy_rect], |_, _| {
                 DownloadAction::Apply
             })
             .unwrap();
         assert_eq!(applied.applied, 2);
-        assert_eq!(db.get_local_sync_state().unwrap().last_sequence, 10);
     }
 
     #[test]
@@ -1470,7 +1495,7 @@ mod tests {
     #[test]
     fn mixed_valid_and_invalid_batch_rolls_back_completely() {
         let db = Database::new(":memory:").unwrap();
-        db.set_last_sequence(5).unwrap();
+
         let valid_tag = RemoteRecord {
             entity_type: SyncEntityType::Tag,
             version: 1,
@@ -1506,14 +1531,13 @@ mod tests {
             }),
         };
         let err = db
-            .apply_remote_download_atomically(6, &[valid_tag, bad_annotation], |_, _| {
+            .apply_remote_download_atomically(&[valid_tag, bad_annotation], |_, _| {
                 DownloadAction::Apply
             })
             .unwrap_err();
         let err_msg = err.to_string();
         assert!(err_msg.contains("invalid_remote_record"));
         assert!(err_msg.contains("reason=unknown_annotation_kind"));
-        assert_eq!(db.get_local_sync_state().unwrap().last_sequence, 5);
         let tag_exists = db
             .with_conn(|conn| {
                 conn.query_row("SELECT id FROM tags WHERE id='tag-good'", [], |_| Ok(()))
@@ -1686,10 +1710,7 @@ mod tests {
         let db = Database::new(":memory:").unwrap();
         let local = db.create_tag("local-only", None).unwrap();
         let revision = db.begin_database_setup().unwrap();
-        let batch = RemoteReadBatch {
-            records: vec![tag_record("cloud", 3, "cloud-name")],
-            last_sequence: 12,
-        };
+        let batch = vec![tag_record("cloud", 3, "cloud-name")];
         db.replace_from_remote(&batch, "target", revision).unwrap();
         let tags = db.get_all_tags_with_counts().unwrap();
         assert!(!tags.iter().any(|(tag, _)| tag.id == local.id));
@@ -1704,7 +1725,6 @@ mod tests {
         );
         let state = db.get_local_sync_state().unwrap();
         assert_eq!(state.target.as_deref(), Some("target"));
-        assert_eq!(state.last_sequence, 12);
         assert!(!state.setup_pending);
     }
 
@@ -1713,17 +1733,14 @@ mod tests {
         let db = Database::new(":memory:").unwrap();
         let local = db.create_tag("keep-me", None).unwrap();
         let revision = db.begin_database_setup().unwrap();
-        let batch = RemoteReadBatch {
-            records: vec![
-                tag_record("valid", 1, "valid"),
-                RemoteRecord {
-                    entity_type: SyncEntityType::Tag,
-                    version: 1,
-                    payload: serde_json::json!({"id":"invalid"}),
-                },
-            ],
-            last_sequence: 9,
-        };
+        let batch = vec![
+            tag_record("valid", 1, "valid"),
+            RemoteRecord {
+                entity_type: SyncEntityType::Tag,
+                version: 1,
+                payload: serde_json::json!({"id":"invalid"}),
+            },
+        ];
         assert!(db.replace_from_remote(&batch, "target", revision).is_err());
         let tags = db.get_all_tags_with_counts().unwrap();
         assert_eq!(tags.len(), 1);
@@ -1737,10 +1754,7 @@ mod tests {
         let db = Database::new(":memory:").unwrap();
         let revision = db.begin_database_setup().unwrap();
         let tag = db.create_tag("new-edit", None).unwrap();
-        let batch = RemoteReadBatch {
-            records: vec![],
-            last_sequence: 0,
-        };
+        let batch = vec![];
         assert!(db.replace_from_remote(&batch, "target", revision).is_err());
         assert_eq!(db.get_all_tags_with_counts().unwrap()[0].0.id, tag.id);
     }
@@ -1753,8 +1767,7 @@ mod tests {
         db.begin_database_setup().unwrap();
         let records = db.read_sync_snapshot().unwrap();
         db.with_conn(|conn| conn.execute("UPDATE tags SET name='edited-during-upload',version=version+1,is_dirty=1 WHERE id=?1", [&tag.id]).map(|_| ())).unwrap();
-        db.confirm_remote_replacement(&records, "target", 21)
-            .unwrap();
+        db.confirm_remote_replacement(&records, "target").unwrap();
         assert_eq!(
             db.get_download_state(SyncEntityType::Tag, &SyncEntityKey::Id(tag.id))
                 .unwrap(),

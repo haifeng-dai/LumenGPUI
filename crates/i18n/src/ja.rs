@@ -2,6 +2,13 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::SyncRecheckRequired => "添付ファイルの同期状態を再確認してください",
+        I18nKey::SyncCancelled => "待機をキャンセルしました",
+
+        I18nKey::SyncQueued => "先行する同期処理の完了を待機中",
+        I18nKey::SyncCancelWaiting => "待機をキャンセル",
+        I18nKey::SyncChooseDirection => "同期方向を選択",
+
         I18nKey::WebDavSwitchTitle
         | I18nKey::WebDavSwitchDescription
         | I18nKey::WebDavSwitchUseLocal
@@ -188,6 +195,81 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncRunning => "同期中…",
         I18nKey::SyncSetupRequired => "同期先の設定が必要です",
         I18nKey::SyncDetails => "詳細",
+        I18nKey::SyncOperationFailed => "同期に失敗しました。再試行するかログを確認してください。",
+        I18nKey::SyncTargetChanged => {
+            "同期先または設定が変更されました。保存して再確認してください。"
+        }
+        I18nKey::SyncLocalChanged => "ローカルデータが変更されました。再確認してください。",
+        I18nKey::SyncRemoteChanged => {
+            "リモートデータが変更されたか、バージョンが不明です。再確認してください。"
+        }
+        I18nKey::SyncUnsupported => {
+            "このバックエンドは安全な操作に対応していません。書き込みは行われませんでした。"
+        }
+        I18nKey::SyncLocalUnavailable => {
+            "ローカルファイルまたはレコードを利用できません。確認して再試行してください。"
+        }
+        I18nKey::SyncRemoteRecordMissing => {
+            "リモートに必要なレコードがありません。ローカルデータは保持されています。同期先を確認し、必要に応じて同期方向を再確認してください。"
+        }
+        I18nKey::SyncRemoteMissing => {
+            "リモートファイルがありません。既存のローカルデータは保持されています。"
+        }
+        I18nKey::SyncConflictMissing => "競合レコードは存在しません。状態を更新してください。",
+        I18nKey::SyncSetupInterrupted => {
+            "同期先の切り替えが中断されたか、新しい設定に置き換わりました。再確認してください。"
+        }
+        I18nKey::SyncSetupComplete => "同期先の切り替えが完了しました",
+        I18nKey::SyncTestDatabaseFirst => "先に現在のデータベース設定をテストしてください",
+        I18nKey::SyncTestWebDavFirst => "先に現在の WebDAV 設定をテストしてください",
+        I18nKey::SyncAuthorizeDriveFirst => "先に現在の Google Drive 設定を認証してください",
+        I18nKey::SyncKeepLocal => "ローカルを使用",
+        I18nKey::SyncTakeRemote => "リモートを使用",
+        I18nKey::SyncErrorBackend => "同期バックエンドが無効か、設定を利用できません。",
+        I18nKey::SyncErrorList => {
+            "リモートファイル一覧を取得できません。接続を確認して再試行してください。"
+        }
+        I18nKey::SyncErrorTransfer => {
+            "ファイル転送が完了しませんでした。接続と権限を確認して再試行してください。"
+        }
+        I18nKey::SyncErrorSummary => {
+            "同期結果を保存できません。ローカルストレージを確認してください。"
+        }
+        I18nKey::SyncConfirmClearLocalDb => {
+            "危険な操作：30 秒以内に再クリックしてローカルデータベースの消去を確認してください"
+        }
+        I18nKey::SyncConfirmClearLocalFiles => {
+            "危険な操作：30 秒以内に再クリックしてローカルファイルの消去を確認してください"
+        }
+        I18nKey::SyncConfirmClearRemoteDb => {
+            "危険な操作：30 秒以内に再クリックしてリモートデータベースの消去を確認してください"
+        }
+        I18nKey::SyncConfirmClearRemoteFiles => {
+            "危険な操作：30 秒以内に再クリックしてリモートファイルの消去を確認してください"
+        }
+        I18nKey::SyncLocalDbCleared => "ローカルデータベースを消去しました",
+        I18nKey::SyncLocalFilesTrashed => "ローカルファイルをゴミ箱に移動しました",
+        I18nKey::SyncMaintenanceStarted => "操作を開始しました。ログを確認してください：{}",
+        I18nKey::SyncLocalCheckComplete => "ローカルファイルの確認完了：確認済み {} 件、不足 {} 件",
+        I18nKey::SyncRemoteVersion => "リモートバージョン",
+        I18nKey::SyncLocalHash => "ローカルチェックサム",
+        I18nKey::SyncFieldOther => "その他の項目",
+        I18nKey::SyncFieldName => "名前",
+        I18nKey::SyncFieldRead => "既読",
+        I18nKey::SyncFieldAdded => "ライブラリに追加済み",
+        I18nKey::SyncFieldDeleted => "削除済み",
+        I18nKey::SyncFieldSize => "ファイルサイズ",
+        I18nKey::SyncFieldOrder => "並び順",
+        I18nKey::SyncFieldDate => "日付",
+        I18nKey::SyncFieldInterval => "更新間隔",
+        I18nKey::SyncFieldReference => "関連レコード",
+        I18nKey::SyncFieldGeometry => "位置と範囲",
+        I18nKey::SyncFieldColor => "色",
+        I18nKey::SyncFieldRating => "評価",
+        I18nKey::SyncYes => "はい",
+        I18nKey::SyncNo => "いいえ",
+        I18nKey::SyncReadingStatus => "読書状態",
+        I18nKey::SyncToRead => "未読リスト",
         I18nKey::Sync => "クラウド同期",
         I18nKey::About => "このアプリについて",
         I18nKey::Cancel => "キャンセル",

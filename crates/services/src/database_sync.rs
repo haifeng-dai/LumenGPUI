@@ -2,12 +2,13 @@
 
 mod conflict;
 
+use crate::sync::SyncError;
 use crate::sync::progress::{DatabaseSyncStatus, SyncStateInner};
 use anyhow::Result;
 use conflict::{UploadOne, apply_upload_outcome, decide_download};
 use database::{Database, LocalDirtyRecord, MySqlManager};
 use log::{info, warn};
-use models::sync::{DatabaseSyncSummary, RemoteReadBatch, SyncConflict, SyncEntityType};
+use models::sync::{DatabaseSyncSummary, RemoteRecord, SyncConflict, SyncEntityType};
 use sha2::{Digest, Sha256};
 use std::{future::Future, sync::Arc, time::Instant};
 use tokio::time::{Duration, interval};
@@ -204,6 +205,7 @@ pub(crate) struct DatabaseSyncRunResult {
     pub upload: Option<UploadResult>,
     pub setup_required: bool,
     pub failures: usize,
+    pub remote_missing: bool,
 }
 
 impl std::fmt::Debug for DatabaseSyncService {
@@ -301,7 +303,9 @@ impl DatabaseSyncService {
             match self.download_from_remote(&context).await {
                 Ok(value) => result.download = Some(value),
                 Err(error) => {
-                    warn!("database sync download failed: {error}");
+                    warn!("database sync download failed: {error:#}");
+                    result.remote_missing =
+                        SyncError::from_error(&error) == SyncError::RemoteRecordMissing;
                     result.failures += 1;
                 }
             }
@@ -325,6 +329,7 @@ impl DatabaseSyncService {
         self.set_status(status);
         // SUMMARY-001: 整轮只提交一次摘要；失败不得把状态标为成功
         if let Err(error) = self.persist_round_summary(&result) {
+            log::error!("Database sync summary failed: {error:#}");
             self.set_status(DatabaseSyncStatus::Error(error.to_string()));
             return Err(error);
         }
@@ -376,11 +381,11 @@ impl DatabaseSyncService {
         direction: DatabaseSetupDirection,
     ) -> Result<()> {
         if &self.target()? != target {
-            anyhow::bail!("数据库配置已变化，请重新确认");
+            anyhow::bail!(SyncError::TargetChanged);
         }
         let mysql = &self.mysql;
         if !mysql.get_config().use_remote {
-            anyhow::bail!("远程数据库未启用");
+            anyhow::bail!(SyncError::BackendUnavailable);
         }
         let context = SyncLogContext::new(format!("setup-{}", uuid::Uuid::new_v4().simple()));
         let direction_name = match direction {
@@ -409,17 +414,17 @@ impl DatabaseSyncService {
                     mysql.ensure_remote_tables().await?;
                     phase = "replace_remote_snapshot";
                     context.event(phase, "start", "");
-                    let sequence = mysql.replace_sync_snapshot(&records).await?;
+                    mysql.replace_sync_snapshot(&records).await?;
                     phase = "confirm_local_snapshot";
-                    context.event(phase, "start", &format!("sequence={sequence}"));
+                    context.event(phase, "start", "");
                     self.db
-                        .confirm_remote_replacement(&records, &target.fingerprint, sequence)?;
+                        .confirm_remote_replacement(&records, &target.fingerprint)?;
                 }
                 DatabaseSetupDirection::UseRemote => {
                     phase = "read_remote_snapshot";
                     context.event(phase, "start", "");
                     let mut batch = mysql.read_sync_snapshot(Some(&context.run_id)).await?;
-                    context.event(phase, "complete", &format!("rows={}", batch.records.len()));
+                    context.event(phase, "complete", &format!("rows={}", batch.len()));
                     phase = "prepare_local_snapshot";
                     context.event(phase, "start", "");
                     self.prepare_remote_replacement(&mut batch)?;
@@ -474,14 +479,14 @@ impl DatabaseSyncService {
     }
 
     /// 云端绝对路径不能用于本设备；只保留本地已知的同 ID 附件路径。
-    fn prepare_remote_replacement(&self, batch: &mut RemoteReadBatch) -> Result<()> {
+    fn prepare_remote_replacement(&self, records: &mut [RemoteRecord]) -> Result<()> {
         let paths: std::collections::HashMap<_, _> = self
             .db
             .get_all_attachments_include_deleted()?
             .into_iter()
             .map(|a| (a.id, a.file_path))
             .collect();
-        for record in &mut batch.records {
+        for record in records {
             if record.entity_type == SyncEntityType::Attachment {
                 let path = record.payload["id"]
                     .as_str()
@@ -497,7 +502,7 @@ impl DatabaseSyncService {
 
     async fn upload_to_remote(&self, context: &SyncLogContext) -> Result<UploadResult> {
         if self.needs_setup()? {
-            anyhow::bail!("请先选择数据库同步方向");
+            anyhow::bail!(SyncError::SetupRequired);
         }
         let records = observe_stage(context, "collect_dirty_records", String::new, || async {
             self.upload_candidates()
@@ -609,63 +614,109 @@ impl DatabaseSyncService {
     }
 
     async fn download_from_remote(&self, context: &SyncLogContext) -> Result<DownloadResult> {
-        let local = self.db.get_local_sync_state()?;
+        use std::collections::{HashMap, HashSet};
         if self.needs_setup()? {
             return Ok(DownloadResult::SetupRequired);
         }
-        let download_mode = if local.last_sequence == 0 {
-            "mode=snapshot".to_string()
-        } else {
-            format!(
-                "mode=incremental from_sequence={} limit=1000",
-                local.last_sequence
-            )
-        };
-        context.event("remote_download", "start", &download_mode);
-        let remote_batch = observe_stage(
-            context,
-            "remote_download_fetch",
-            || download_mode.clone(),
-            || async {
-                if local.last_sequence == 0 {
-                    self.mysql.read_sync_snapshot(Some(&context.run_id)).await
-                } else {
-                    self.mysql
-                        .read_sync_changes_after(
-                            local.last_sequence as u64,
-                            1000,
-                            Some(&context.run_id),
-                        )
-                        .await
-                }
-            },
-        )
-        .await
-        .inspect_err(|error| {
+        context.event("remote_download", "start", "mode=record_versions");
+        // A complete remote inventory is required before considering a record absent.
+        let remote = observe_stage(context, "remote_index_fetch", String::new, || async {
+            self.mysql.read_sync_index(Some(&context.run_id)).await
+        })
+        .await?;
+        let local = self.db.read_local_sync_index()?;
+        let remote_keys: HashSet<_> = remote
+            .iter()
+            .map(|entry| (entry.entity_type, entry.key.clone()))
+            .collect();
+        if remote_keys.len() != remote.len() {
+            anyhow::bail!(SyncError::RemoteChanged);
+        }
+        let local: HashMap<_, _> = local
+            .into_iter()
+            .map(|entry| ((entry.entity_type, entry.key), entry.synced_version))
+            .collect();
+        let missing = local
+            .iter()
+            .filter(|(key, state)| **state > 0 && !remote_keys.contains(key))
+            .count();
+        if missing > 0 {
             context.event(
                 "remote_download",
                 "failed",
                 &format!(
-                    "{download_mode} operation=remote_download_fetch error_category={}",
-                    error_category(error),
+                    "operation=record_reconcile reason=remote_records_missing count={missing}"
                 ),
             );
-        })?;
-        let batch = RemoteReadBatch {
-            last_sequence: remote_batch.last_sequence.max(local.last_sequence),
-            records: remote_batch.records,
-        };
+            anyhow::bail!(SyncError::RemoteRecordMissing);
+        }
+        let candidates: Vec<_> = remote
+            .into_iter()
+            .filter(|entry| {
+                local
+                    .get(&(entry.entity_type, entry.key.clone()))
+                    .is_none_or(|state| *state != entry.version)
+            })
+            .collect();
+        context.event(
+            "remote_download",
+            "progress",
+            &format!(
+                "remote_records={} changed_records={}",
+                remote_keys.len(),
+                candidates.len()
+            ),
+        );
+        let records = observe_stage(
+            context,
+            "remote_records_fetch",
+            || format!("records={}", candidates.len()),
+            || async {
+                self.mysql
+                    .read_sync_records(&candidates, Some(&context.run_id))
+                    .await
+            },
+        )
+        .await?;
+        // Fetches may observe a newer version than the inventory. Never require exact equality.
+        let requested: HashMap<_, _> = candidates
+            .iter()
+            .map(|entry| ((entry.entity_type, entry.key.clone()), entry.version))
+            .collect();
+        let mut received = HashSet::new();
+        for record in &records {
+            let key = (
+                record.entity_type,
+                record.key().ok_or(SyncError::RemoteChanged)?,
+            );
+            if !received.insert(key.clone())
+                || requested
+                    .get(&key)
+                    .is_none_or(|version| record.version < *version)
+            {
+                anyhow::bail!(SyncError::RemoteChanged);
+            }
+        }
+        if received.len() != requested.len() {
+            anyhow::bail!(SyncError::RemoteRecordMissing);
+        }
         let result = observe_stage(
             context,
             "sqlite_apply_remote_batch",
-            || format!("records={}", batch.records.len()),
-            || async { self.apply_download(&batch) },
-        ).await.inspect_err(|error| {
+            || format!("records={}", records.len()),
+            || async { self.apply_download(&records) },
+        )
+        .await
+        .inspect_err(|error| {
             let category = error_category(error);
-            let detail = invalid_record_detail(error).map(|d| format!(" {d}")).unwrap_or_default();
-            context.event("remote_download", "failed", &format!(
-                "{download_mode} operation=sqlite_apply_remote_batch error_category={category}{detail}",
-            ));
+            let detail = invalid_record_detail(error)
+                .map(|value| format!(" {value}"))
+                .unwrap_or_default();
+            context.event(
+                "remote_download",
+                "failed",
+                &format!("operation=sqlite_apply_remote_batch error_category={category}{detail}"),
+            );
         })?;
         let (applied, conflicts) = match &result {
             DownloadResult::Applied {
@@ -677,15 +728,13 @@ impl DatabaseSyncService {
             "remote_download",
             "complete",
             &format!(
-                "{download_mode} records={} applied={applied} conflicts={conflicts} to_sequence={}",
-                batch.records.len(),
-                batch.last_sequence,
+                "mode=record_versions records={} applied={applied} conflicts={conflicts}",
+                records.len()
             ),
         );
         Ok(result)
     }
 
-    /// Return persistent conflicts for presentation by a later UI/controller.
     pub(crate) fn list_conflicts(&self) -> Result<Vec<SyncConflict>> {
         Ok(self.db.list_sync_conflicts()?)
     }
@@ -722,12 +771,10 @@ impl DatabaseSyncService {
         Ok(())
     }
 
-    fn apply_download(&self, batch: &RemoteReadBatch) -> Result<DownloadResult> {
-        let outcome = self.db.apply_remote_download_atomically(
-            batch.last_sequence,
-            &batch.records,
-            decide_download,
-        )?;
+    fn apply_download(&self, records: &[RemoteRecord]) -> Result<DownloadResult> {
+        let outcome = self
+            .db
+            .apply_remote_download_atomically(records, decide_download)?;
         if outcome.version_regressions > 0 {
             warn!(
                 "database sync download skipped remote version regressions: {}",
@@ -789,6 +836,7 @@ impl DatabaseSyncService {
             downloaded,
             conflicts: download_conflicts + upload.conflicts,
             failures,
+            remote_missing: result.remote_missing,
             version_regressions,
             complete,
             updated_at: chrono::Utc::now().timestamp(),
@@ -904,15 +952,8 @@ mod tests {
             payload: database::SyncEntityPayload::Tag(before.clone()),
         };
         assert!(matches!(
-            apply_upload_outcome(
-                &db,
-                record,
-                VersionedWriteResult::Applied {
-                    sequence: 1,
-                    version: 7
-                }
-            )
-            .unwrap(),
+            apply_upload_outcome(&db, record, VersionedWriteResult::Applied { version: 7 })
+                .unwrap(),
             UploadOne::Uploaded
         ));
         assert_eq!(
@@ -1074,12 +1115,7 @@ mod tests {
         remote.payload["is_deleted"] = serde_json::json!(true);
         let service = test_service(db.clone());
         assert_eq!(
-            service
-                .apply_download(&RemoteReadBatch {
-                    last_sequence: 8,
-                    records: vec![remote]
-                })
-                .unwrap(),
+            service.apply_download(&vec![remote]).unwrap(),
             DownloadResult::Applied {
                 records: 1,
                 conflicts: 0,
@@ -1107,12 +1143,7 @@ mod tests {
         remote.payload["is_deleted"] = serde_json::json!(true);
         let service = test_service(db.clone());
         assert_eq!(
-            service
-                .apply_download(&RemoteReadBatch {
-                    last_sequence: 8,
-                    records: vec![remote]
-                })
-                .unwrap(),
+            service.apply_download(&vec![remote]).unwrap(),
             DownloadResult::Applied {
                 records: 0,
                 conflicts: 1,
@@ -1152,6 +1183,7 @@ mod tests {
                 superseded: 0,
                 conflicts: 1,
                 failures: 1,
+                remote_missing: false,
                 version_regressions: 0,
                 complete: false,
                 updated_at: db.get_database_sync_summary().unwrap().unwrap().updated_at,
@@ -1181,6 +1213,7 @@ mod tests {
         let db = Arc::new(Database::new(":memory:").unwrap());
         let service = test_service(db.clone());
         let result = DatabaseSyncRunResult {
+            remote_missing: false,
             download: Some(DownloadResult::Applied {
                 records: 4,
                 conflicts: 2,
@@ -1227,6 +1260,7 @@ mod tests {
 
         // 安静轮次：无新冲突，status_for_run 本应 Idle
         let quiet = DatabaseSyncRunResult {
+            remote_missing: false,
             setup_required: false,
             download: Some(DownloadResult::Applied {
                 records: 1,
@@ -1283,10 +1317,7 @@ mod tests {
         let db = Arc::new(Database::new(":memory:").unwrap());
 
         let service = test_service(db.clone());
-        let batch = RemoteReadBatch {
-            last_sequence: 1,
-            records: vec![record("tag-1", 1)],
-        };
+        let batch = vec![record("tag-1", 1)];
         assert_eq!(
             service.apply_download(&batch).unwrap(),
             DownloadResult::Applied {
@@ -1295,7 +1326,6 @@ mod tests {
                 version_regressions: 0,
             }
         );
-        assert_eq!(db.get_local_sync_state().unwrap().last_sequence, 1);
     }
 
     #[test]
@@ -1310,10 +1340,7 @@ mod tests {
         )
         .unwrap();
         let service = test_service(db.clone());
-        let batch = RemoteReadBatch {
-            last_sequence: 2,
-            records: vec![record(&local.id, 3)],
-        };
+        let batch = vec![record(&local.id, 3)];
         assert_eq!(
             service.apply_download(&batch).unwrap(),
             DownloadResult::Applied {
@@ -1322,7 +1349,6 @@ mod tests {
                 version_regressions: 0,
             }
         );
-        assert_eq!(db.get_local_sync_state().unwrap().last_sequence, 2);
         assert_eq!(db.list_sync_conflicts().unwrap().len(), 1);
         assert_eq!(
             db.get_all_tags_with_counts()
@@ -1357,10 +1383,7 @@ mod tests {
         )
         .unwrap();
         let service = test_service(db.clone());
-        let batch = RemoteReadBatch {
-            last_sequence: 5,
-            records: vec![record(&local.id, 4)],
-        };
+        let batch = vec![record(&local.id, 4)];
         assert_eq!(
             service.apply_download(&batch).unwrap(),
             DownloadResult::Applied {
@@ -1405,10 +1428,7 @@ mod tests {
         db.set_synced_version(SyncEntityType::Tag, &SyncEntityKey::Id(local.id.clone()), 9)
             .unwrap();
         let service = test_service(db.clone());
-        let batch = RemoteReadBatch {
-            last_sequence: 4,
-            records: vec![record(&local.id, 2)],
-        };
+        let batch = vec![record(&local.id, 2)];
         assert_eq!(
             service.apply_download(&batch).unwrap(),
             DownloadResult::Applied {
@@ -1437,10 +1457,7 @@ mod tests {
         )
         .unwrap();
         let service = test_service(db.clone());
-        let batch = RemoteReadBatch {
-            last_sequence: 3,
-            records: vec![record(&local.id, 3)],
-        };
+        let batch = vec![record(&local.id, 3)];
         assert_eq!(
             service.apply_download(&batch).unwrap(),
             DownloadResult::Applied {
@@ -1665,10 +1682,7 @@ mod tests {
         let mut foreign = known.clone();
         foreign.payload["id"] = serde_json::Value::String("foreign-id".into());
         let revision = db.begin_database_setup().unwrap();
-        let mut batch = RemoteReadBatch {
-            records: vec![known, foreign],
-            last_sequence: 2,
-        };
+        let mut batch = vec![known, foreign];
         service.prepare_remote_replacement(&mut batch).unwrap();
         db.replace_from_remote(&batch, "target", revision).unwrap();
         assert_eq!(

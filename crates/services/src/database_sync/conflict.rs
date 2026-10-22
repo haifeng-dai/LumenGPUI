@@ -34,7 +34,7 @@ pub(super) fn apply_upload_outcome(
     outcome: VersionedWriteResult,
 ) -> Result<UploadOne> {
     match outcome {
-        VersionedWriteResult::Applied { version, .. } => {
+        VersionedWriteResult::Applied { version } => {
             match db.confirm_uploaded_snapshot(
                 record.entity,
                 &record.key,
@@ -94,13 +94,12 @@ mod tests {
     #[test]
     fn atomic_download_dirty_local_is_preserved_with_real_conflict_snapshot() {
         let db = Database::new(":memory:").unwrap();
-        db.set_last_sequence(1).unwrap();
+
         let tag = db.create_tag("local-name", None).unwrap();
         db.set_synced_version(SyncEntityType::Tag, &SyncEntityKey::Id(tag.id.clone()), 1)
             .unwrap();
         let outcome = db
             .apply_remote_download_atomically(
-                2,
                 &[tag_record(&tag.id, 5, "remote-name")],
                 decide_download,
             )
@@ -124,7 +123,6 @@ mod tests {
         );
         let remote: JsonValue = serde_json::from_str(&conflict.remote_record).unwrap();
         assert_eq!(remote["name"], "remote-name");
-        assert_eq!(db.get_local_sync_state().unwrap().last_sequence, 2);
     }
 
     #[test]
@@ -141,7 +139,6 @@ mod tests {
         .unwrap();
         let outcome = db
             .apply_remote_download_atomically(
-                3,
                 &[tag_record(&tag.id, 4, "older-remote")],
                 decide_download,
             )
@@ -162,7 +159,6 @@ mod tests {
             .unwrap();
         assert_eq!(name, "local-name");
         assert!(db.list_sync_conflicts().unwrap().is_empty());
-        assert_eq!(db.get_local_sync_state().unwrap().last_sequence, 3);
     }
 
     #[test]
@@ -179,7 +175,6 @@ mod tests {
         .unwrap();
         let outcome = db
             .apply_remote_download_atomically(
-                4,
                 &[tag_record(&tag.id, 7, "remote-name")],
                 decide_download,
             )
@@ -201,9 +196,9 @@ mod tests {
     }
 
     #[test]
-    fn atomic_download_invalid_batch_rolls_back_conflicts_and_sequence() {
+    fn atomic_download_invalid_batch_rolls_back_conflicts() {
         let db = Database::new(":memory:").unwrap();
-        db.set_last_sequence(3).unwrap();
+
         let tag = db.create_tag("local-name", None).unwrap();
         db.set_synced_version(SyncEntityType::Tag, &SyncEntityKey::Id(tag.id.clone()), 1)
             .unwrap();
@@ -213,10 +208,8 @@ mod tests {
             version: 6,
             payload: serde_json::json!({"id": "other"}),
         };
-        let result = db.apply_remote_download_atomically(9, &[good, bad], decide_download);
+        let result = db.apply_remote_download_atomically(&[good, bad], decide_download);
         assert!(result.is_err());
-        let state = db.get_local_sync_state().unwrap();
-        assert_eq!(state.last_sequence, 3);
         assert!(db.list_sync_conflicts().unwrap().is_empty());
         assert_eq!(
             db.get_download_state(SyncEntityType::Tag, &SyncEntityKey::Id(tag.id.clone()))

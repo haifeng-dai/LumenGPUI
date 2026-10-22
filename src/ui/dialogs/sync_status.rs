@@ -12,17 +12,6 @@ use services::{
 };
 use std::sync::Arc;
 
-pub(crate) fn needs_attention(db: &DatabaseSyncStatus, file: &FileSyncStatus) -> bool {
-    !matches!(db, DatabaseSyncStatus::Idle | DatabaseSyncStatus::Syncing)
-        || !matches!(
-            file,
-            FileSyncStatus::Idle
-                | FileSyncStatus::Complete
-                | FileSyncStatus::Disabled
-                | FileSyncStatus::Syncing
-        )
-}
-
 pub(crate) fn status_text(
     db: &DatabaseSyncStatus,
     file: &FileSyncStatus,
@@ -45,11 +34,17 @@ pub(crate) fn status_text(
             DatabaseSyncStatus::Error(_) => I18nKey::DatabaseSyncError,
         }
     };
+    if let FileSyncStatus::Error(kind) = file {
+        return (
+            t(database, lang).to_string(),
+            file_error_text(*kind, lang).to_string(),
+        );
+    }
     let attachments = match file {
         FileSyncStatus::Disabled => I18nKey::SyncDisabled,
         FileSyncStatus::Idle | FileSyncStatus::Complete => I18nKey::SyncReady,
         FileSyncStatus::Syncing => I18nKey::SyncRunning,
-        FileSyncStatus::WaitingForDatabaseSetup => I18nKey::DatabaseSyncNeedsSetup,
+        FileSyncStatus::NeedsRecheck => I18nKey::SyncRecheckRequired,
         FileSyncStatus::InitializationRequired | FileSyncStatus::UnidentifiedRemote => {
             I18nKey::SyncSetupRequired
         }
@@ -86,157 +81,165 @@ impl SyncStatusDialog {
 
 impl Render for SyncStatusDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (db, file) = self
-            .app
-            .sync_state
-            .lock()
-            .map(|state| {
-                (
-                    state.database_sync_status.clone(),
-                    state.file_sync_status.clone(),
-                )
-            })
-            .unwrap_or((DatabaseSyncStatus::Idle, FileSyncStatus::Idle));
-        let db_enabled = self
-            .app
-            .config
-            .lock()
-            .map(|config| config.database.use_remote)
-            .unwrap_or(false);
+        let state = self.app.sync_state.lock().unwrap().clone();
+        let config = self.app.config.lock().unwrap().clone();
         let lang = self.app.current_language();
-        let (database, attachments) = status_text(&db, &file, db_enabled, lang);
-        let running =
-            matches!(db, DatabaseSyncStatus::Syncing) || matches!(file, FileSyncStatus::Syncing);
-        let setup_required = matches!(db, DatabaseSyncStatus::NeedsSetup)
-            || matches!(
-                file,
-                FileSyncStatus::InitializationRequired
-                    | FileSyncStatus::UnidentifiedRemote
-                    | FileSyncStatus::WaitingForDatabaseSetup
-            );
-        let owner = self.owner.clone();
-        let file_owner = self.owner.clone();
-        let settings_owner = self.owner.clone();
-        let app = self.app.clone();
-        let mut database_card = v_flex()
-            .gap_2()
-            .p_3()
-            .rounded_md()
-            .bg(cx.theme().muted)
-            .child(div().text_sm().child(t(I18nKey::SyncMetadataTab, lang)))
-            .child(div().text_sm().child(database));
-        if let DatabaseSyncStatus::Error(error) = &db {
-            database_card = database_card.child(div().text_sm().child(error.clone()));
-        }
-        if db_enabled
-            && !matches!(
-                db,
-                DatabaseSyncStatus::Idle
-                    | DatabaseSyncStatus::Syncing
-                    | DatabaseSyncStatus::Error(_)
-            )
-        {
-            database_card = database_card.child(
-                Button::new("sync-database-details")
-                    .label(t(I18nKey::SyncDetails, lang))
-                    .ghost()
-                    .on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        if let Some(owner) = owner.upgrade() {
-                            owner.update(cx, |main, cx| {
-                                main.open_database_sync_action(db.clone(), window, cx)
-                            });
-                        }
-                    }),
-            );
-        }
+        let (database, attachments) = status_text(
+            &state.database_sync_status,
+            &state.file_sync_status,
+            config.database.use_remote,
+            lang,
+        );
         let summary = match self.app.file_sync_summary() {
             Ok(Some(summary)) => format_file_sync_summary(&summary, lang),
             Ok(None) => String::new(),
             Err(_) => t(I18nKey::FileSyncSummaryUnavailable, lang).to_string(),
         };
-        let file_actionable = self.app.sync_composite_flags().file_conflict_count > 0
-            || matches!(
-                file,
-                FileSyncStatus::InitializationRequired
-                    | FileSyncStatus::UnidentifiedRemote
-                    | FileSyncStatus::WaitingForDatabaseSetup
-                    | FileSyncStatus::Error(services::sync::FileSyncErrorKind::PreflightFailed)
-            );
-        v_flex()
+        let mut cards = v_flex()
             .id("sync-status-details")
             .w_full()
             .max_h(px(480.))
             .overflow_y_scroll()
-            .gap_3()
-            .child(database_card)
-            .child(
+            .gap_3();
+        for files in [false, true] {
+            let owner = self.owner.clone();
+            let app = self.app.clone();
+            let enabled = if files {
+                config.webdav.enabled || config.google_drive.enabled
+            } else {
+                config.database.use_remote
+            };
+            let configuring = self.app.sync_service.configuration_pending_for(files);
+            let queued = if files {
+                state.file_queued
+            } else {
+                state.database_queued
+            };
+            let running = if files {
+                matches!(state.file_sync_status, FileSyncStatus::Syncing)
+            } else {
+                matches!(state.database_sync_status, DatabaseSyncStatus::Syncing)
+            };
+            let setup = if files {
+                matches!(
+                    state.file_sync_status,
+                    FileSyncStatus::InitializationRequired | FileSyncStatus::UnidentifiedRemote
+                )
+            } else {
+                matches!(state.database_sync_status, DatabaseSyncStatus::NeedsSetup)
+            };
+            let conflict = if files {
+                self.app.sync_composite_flags().file_conflict_count > 0
+            } else {
+                matches!(state.database_sync_status, DatabaseSyncStatus::Conflict)
+            };
+            let text = if configuring && !running {
+                t(I18nKey::SyncTargetSwitchInProgress, lang).to_string()
+            } else if queued {
+                t(I18nKey::SyncQueued, lang).to_string()
+            } else if files {
+                attachments.clone()
+            } else {
+                database.clone()
+            };
+            let action = if queued {
+                I18nKey::SyncCancelWaiting
+            } else if !enabled {
+                I18nKey::Settings
+            } else if setup {
+                I18nKey::SyncChooseDirection
+            } else if conflict
+                || (!files
+                    && matches!(
+                        state.database_sync_status,
+                        DatabaseSyncStatus::PartialFailure
+                            | DatabaseSyncStatus::PendingLocalChanges
+                            | DatabaseSyncStatus::RemoteVersionRegression
+                    ))
+            {
+                I18nKey::SyncDetails
+            } else {
+                I18nKey::Sync
+            };
+            let db = state.database_sync_status.clone();
+            cards = cards.child(
                 v_flex()
                     .gap_2()
                     .p_3()
                     .rounded_md()
                     .bg(cx.theme().muted)
-                    .child(div().text_sm().child(t(I18nKey::Attachments, lang)))
-                    .child(div().text_sm().child(attachments))
-                    .when(!summary.is_empty(), |card| {
-                        card.child(div().text_xs().child(summary))
+                    .child(div().text_sm().child(t(
+                        if files {
+                            I18nKey::Attachments
+                        } else {
+                            I18nKey::SyncMetadataTab
+                        },
+                        lang,
+                    )))
+                    .child(div().text_sm().child(text))
+                    .when(files && !summary.is_empty(), |card| {
+                        card.child(div().text_xs().child(summary.clone()))
                     })
-                    .when(file_actionable, |card| {
-                        card.child(
-                            Button::new("sync-file-details")
-                                .label(t(I18nKey::SyncDetails, lang))
-                                .ghost()
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    if let Some(owner) = file_owner.upgrade() {
-                                        owner.update(cx, |main, cx| {
-                                            main.open_file_sync_action(window, cx)
-                                        });
-                                    }
-                                }),
-                        )
-                    }),
-            )
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
                     .child(
-                        Button::new("sync-settings")
-                            .label(t(I18nKey::Settings, lang))
-                            .ghost()
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                if let Some(owner) = settings_owner.upgrade() {
-                                    owner.update(cx, |main, cx| {
+                        Button::new(if files {
+                            "sync-file-action"
+                        } else {
+                            "sync-database-action"
+                        })
+                        .label(t(action, lang))
+                        .disabled(configuring || (running && !queued))
+                        .on_click(move |_, window, cx| {
+                            if queued {
+                                app.sync_service.cancel_waiting(files);
+                                return;
+                            }
+                            window.close_dialog(cx);
+                            if let Some(owner) = owner.upgrade() {
+                                owner.update(cx, |main, cx| {
+                                    if !enabled {
                                         main.open_settings_modal(
                                             cx,
                                             Some(crate::ui::views::settings::SettingsTab::Sync),
-                                        )
-                                    });
-                                }
-                            }),
-                    )
-                    .child(
-                        Button::new("sync-close")
-                            .label(t(I18nKey::Close, lang))
-                            .ghost()
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("sync-retry")
-                            .label(t(I18nKey::Sync, lang))
-                            .primary()
-                            .disabled(running || setup_required)
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                let app = app.clone();
-                                crate::RUNTIME.spawn(async move {
-                                    app.sync_service.force_sync().await;
+                                        );
+                                    } else if files {
+                                        main.open_file_sync_action(window, cx);
+                                    } else {
+                                        main.open_database_sync_action(db.clone(), window, cx);
+                                    }
                                 });
-                            }),
+                            }
+                        }),
                     ),
-            )
+            );
+        }
+        let owner = self.owner.clone();
+        cards.child(
+            h_flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("sync-settings")
+                        .label(t(I18nKey::Settings, lang))
+                        .ghost()
+                        .on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            if let Some(owner) = owner.upgrade() {
+                                owner.update(cx, |main, cx| {
+                                    main.open_settings_modal(
+                                        cx,
+                                        Some(crate::ui::views::settings::SettingsTab::Sync),
+                                    )
+                                });
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("sync-close")
+                        .label(t(I18nKey::Close, lang))
+                        .ghost()
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                ),
+        )
     }
 }
 
@@ -338,4 +341,48 @@ mod tests {
         assert!(out.contains("Divergence 4"), "got: {out}");
         assert!(out.contains("Unrecoverable 5"), "got: {out}");
     }
+}
+
+pub(crate) fn sync_error_text(error: services::sync::SyncError, lang: Language) -> &'static str {
+    use services::sync::SyncError;
+    let key = match error {
+        SyncError::Cancelled => I18nKey::SyncCancelled,
+        SyncError::Busy => I18nKey::SyncSkippedBusy,
+        SyncError::SetupRequired => I18nKey::SyncSetupRequired,
+        SyncError::TargetChanged => I18nKey::SyncTargetChanged,
+        SyncError::LocalChanged => I18nKey::SyncLocalChanged,
+        SyncError::RemoteChanged => I18nKey::SyncRemoteChanged,
+        SyncError::Unsupported => I18nKey::SyncUnsupported,
+        SyncError::LocalUnavailable => I18nKey::SyncLocalUnavailable,
+        SyncError::RemoteMissing => I18nKey::SyncRemoteMissing,
+        SyncError::RemoteRecordMissing => I18nKey::SyncRemoteRecordMissing,
+        SyncError::ConflictMissing => I18nKey::SyncConflictMissing,
+        SyncError::BackendUnavailable => I18nKey::SyncErrorBackend,
+        SyncError::OperationFailed => I18nKey::SyncOperationFailed,
+        SyncError::SetupInterrupted => I18nKey::SyncSetupInterrupted,
+    };
+    t(key, lang)
+}
+
+pub(crate) fn sync_error_message(error: &anyhow::Error, lang: Language) -> &'static str {
+    log::error!("Sync operation failed: {error:#}");
+    sync_error_text(services::sync::SyncError::from_error(error), lang)
+}
+
+pub(crate) fn file_error_text(
+    error: services::sync::FileSyncErrorKind,
+    lang: Language,
+) -> &'static str {
+    use services::sync::FileSyncErrorKind;
+    t(
+        match error {
+            FileSyncErrorKind::BackendDisabled => I18nKey::SyncErrorBackend,
+            FileSyncErrorKind::ListFailed => I18nKey::SyncErrorList,
+            FileSyncErrorKind::PreflightFailed => I18nKey::SyncSetupRequired,
+            FileSyncErrorKind::TransferFailed => I18nKey::SyncErrorTransfer,
+            FileSyncErrorKind::SummaryPersistFailed => I18nKey::SyncErrorSummary,
+            FileSyncErrorKind::Internal => I18nKey::SyncOperationFailed,
+        },
+        lang,
+    )
 }

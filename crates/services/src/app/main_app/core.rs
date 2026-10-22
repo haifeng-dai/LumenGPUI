@@ -4,6 +4,7 @@ use crate::feed::FeedService;
 use crate::feed::FetcherService;
 use crate::library::{AttachmentService, FolderService, LiteratureService, TagService};
 use crate::sync::FileSyncSummaryView;
+use crate::sync::SyncError;
 use crate::sync::SyncService;
 use crate::sync::SyncStateInner;
 use anyhow::{Result, anyhow};
@@ -132,9 +133,7 @@ impl MainApp {
     /// - 30s 内对同一 op 再次调用：清除确认，返回 Ok(true)（允许执行）
     pub fn begin_dangerous_op(&self, op: &str) -> Result<bool> {
         if self.sync_service.is_sync_running() {
-            return Err(anyhow::anyhow!(
-                "同步正在进行中，请等待完成后再执行维护操作"
-            ));
+            return Err(anyhow::anyhow!(SyncError::Busy));
         }
         let mut slot = self.dangerous_op_confirm.lock().unwrap();
         if let Some((prev, at)) = slot.as_ref()
@@ -151,10 +150,10 @@ impl MainApp {
     pub fn update_config(&self, new_config: AppConfig) -> Result<()> {
         debug!("MainApp: 正在更新配置...");
         if self.database_setup_for_settings(&new_config)?.is_some() {
-            return Err(anyhow!("请先在设置中确认数据库同步方向"));
+            return Err(anyhow!(SyncError::SetupRequired));
         }
         if self.webdav_setup_for_settings(&new_config)? {
-            return Err(anyhow!("请先在设置中确认 WebDAV 切换方向"));
+            return Err(anyhow!(SyncError::SetupRequired));
         }
         crate::config::save_config(&self.local_state_manager, &new_config)?;
         let local_state = self.local_state.read().unwrap().clone();
@@ -208,23 +207,24 @@ impl MainApp {
         new_local_state: models::local_state::AppUiState,
         database_setup: Option<(DatabaseSyncTarget, DatabaseSetupDirection)>,
         webdav_setup: Option<WebDavSetupDirection>,
-    ) -> Result<Option<tokio::sync::oneshot::Receiver<Result<(), String>>>> {
+    ) -> Result<Option<tokio::sync::oneshot::Receiver<Result<(), SyncError>>>> {
+        if self.sync_service.configuration_pending() {
+            return Err(anyhow!(SyncError::Busy));
+        }
         match (
             self.database_setup_for_settings(&new_config)?,
             database_setup.as_ref(),
         ) {
             (Some(expected), Some((target, _))) if &expected == target => {}
-            (Some(_), _) => return Err(anyhow!("数据库目标未确认或已经变化，请重新选择同步方向")),
-            (None, Some(_)) => return Err(anyhow!("数据库设置已变化，请重新保存")),
+            (Some(_), _) => return Err(anyhow!(SyncError::TargetChanged)),
+            (None, Some(_)) => return Err(anyhow!(SyncError::TargetChanged)),
             (None, None) => {}
         }
         if self.webdav_setup_for_settings(&new_config)? != webdav_setup.is_some() {
-            return Err(anyhow!(
-                "WebDAV 目标未确认或设置已变化，请重新保存并选择方向"
-            ));
+            return Err(anyhow!(SyncError::TargetChanged));
         }
         if webdav_setup.is_some() && new_local_state.webdav_password.is_empty() {
-            return Err(anyhow!("请先填写并验证 WebDAV 密码"));
+            return Err(anyhow!(SyncError::SetupRequired));
         }
         let old_local_state = self.local_state.read().unwrap().clone();
         let was_pending = self.db.webdav_setup_pending()?;
@@ -263,7 +263,7 @@ impl MainApp {
         secrets_changed: bool,
         database_setup: Option<(DatabaseSyncTarget, DatabaseSetupDirection)>,
         webdav_setup: Option<WebDavSetupDirection>,
-    ) -> Result<Option<tokio::sync::oneshot::Receiver<Result<(), String>>>> {
+    ) -> Result<Option<tokio::sync::oneshot::Receiver<Result<(), SyncError>>>> {
         let old_config = self.config.lock().unwrap().clone();
         let (backend_name, backend_config_json) =
             if new_config.webdav.enabled && !local_state.webdav_password.is_empty() {
@@ -424,16 +424,12 @@ impl MainApp {
         self.sync_service.database_sync_target()
     }
 
-    pub async fn confirm_database_setup(
+    pub fn confirm_database_setup(
         &self,
         target: DatabaseSyncTarget,
         direction: DatabaseSetupDirection,
-    ) -> Result<()> {
-        let sync_service = self.sync_service.clone();
-        crate::runtime::RUNTIME
-            .spawn(async move { sync_service.confirm_database_setup(target, direction).await })
-            .await
-            .map_err(|error| anyhow!("数据库同步设置失败: {error}"))?
+    ) -> tokio::sync::oneshot::Receiver<Result<(), SyncError>> {
+        self.sync_service.confirm_database_setup(target, direction)
     }
 
     pub async fn clear_remote_database(&self) -> Result<()> {
@@ -513,12 +509,16 @@ impl MainApp {
         &self,
         entity_type: &str,
         entity_id: &str,
-    ) -> Result<()> {
+    ) -> tokio::sync::oneshot::Receiver<Result<(), SyncError>> {
         self.sync_service
             .choose_remote_database_conflict(entity_type, entity_id)
     }
 
-    pub fn keep_local_database_conflict(&self, entity_type: &str, entity_id: &str) -> Result<()> {
+    pub fn keep_local_database_conflict(
+        &self,
+        entity_type: &str,
+        entity_id: &str,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), SyncError>> {
         self.sync_service
             .keep_local_database_conflict(entity_type, entity_id)
     }

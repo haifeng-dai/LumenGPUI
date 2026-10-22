@@ -18,7 +18,7 @@ pub enum DownloadAction {
 }
 
 /// 数据库同步支持的实体；SQL 表名只从此枚举取得。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum SyncEntityType {
     Literature,
     Publication,
@@ -85,10 +85,9 @@ impl SyncEntityType {
     }
 }
 
-/// 本地资料库级别的同步位置。
+/// 当前设备已确认的数据库目标和待确认状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LocalSyncState {
-    pub last_sequence: i64,
     pub target: Option<String>,
     pub setup_pending: bool,
 }
@@ -101,6 +100,9 @@ pub struct DatabaseSyncSummary {
     pub downloaded: usize,
     pub conflicts: usize,
     pub failures: usize,
+    /// A complete inventory or selected fetch could not find a previously observed record.
+    #[serde(default)]
+    pub remote_missing: bool,
     /// DB-004: remote.version < synced_version observations this run.
     #[serde(default)]
     pub version_regressions: usize,
@@ -121,7 +123,7 @@ pub struct SyncConflict {
     pub detected_at: i64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub enum SyncEntityKey {
     Id(String),
     Relation { left: String, right: String },
@@ -170,10 +172,20 @@ pub struct RemoteRecord {
     pub payload: JsonValue,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct RemoteReadBatch {
-    pub records: Vec<RemoteRecord>,
-    pub last_sequence: i64,
+/// Remote inventory entry; includes live records and tombstones.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncRecordVersion {
+    pub entity_type: SyncEntityType,
+    pub key: SyncEntityKey,
+    pub version: i64,
+}
+
+/// Local confirmed baseline, read without loading full business payloads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalSyncEntry {
+    pub entity_type: SyncEntityType,
+    pub key: SyncEntityKey,
+    pub synced_version: i64,
 }
 
 impl RemoteRecord {
@@ -198,7 +210,7 @@ impl RemoteRecord {
     }
 }
 
-/// 原子下载批处理结果。服务层裁决，数据库执行并推进游标。
+/// 原子下载批处理结果。服务层裁决，数据库在事务中执行。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DownloadApplyOutcome {
     pub applied: usize,

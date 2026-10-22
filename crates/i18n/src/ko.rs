@@ -2,6 +2,13 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::SyncRecheckRequired => "첨부 파일 동기화 상태를 다시 확인하세요",
+        I18nKey::SyncCancelled => "대기가 취소되었습니다",
+
+        I18nKey::SyncQueued => "이전 동기화 작업 완료 대기 중",
+        I18nKey::SyncCancelWaiting => "대기 취소",
+        I18nKey::SyncChooseDirection => "동기화 방향 선택",
+
         I18nKey::WebDavSwitchTitle
         | I18nKey::WebDavSwitchDescription
         | I18nKey::WebDavSwitchUseLocal
@@ -188,6 +195,77 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncRunning => "동기화 중…",
         I18nKey::SyncSetupRequired => "동기화 대상 설정 필요",
         I18nKey::SyncDetails => "자세히",
+        I18nKey::SyncOperationFailed => "동기화에 실패했습니다. 다시 시도하거나 로그를 확인하세요.",
+        I18nKey::SyncTargetChanged => {
+            "동기화 대상 또는 설정이 변경되었습니다. 저장 후 다시 확인하세요."
+        }
+        I18nKey::SyncLocalChanged => "로컬 데이터가 변경되었습니다. 다시 확인하세요.",
+        I18nKey::SyncRemoteChanged => {
+            "원격 데이터가 변경되었거나 버전이 불확실합니다. 다시 확인하세요."
+        }
+        I18nKey::SyncUnsupported => {
+            "이 백엔드는 안전한 작업을 지원하지 않습니다. 쓰기가 수행되지 않았습니다."
+        }
+        I18nKey::SyncLocalUnavailable => {
+            "로컬 파일 또는 레코드를 사용할 수 없습니다. 확인 후 다시 시도하세요."
+        }
+        I18nKey::SyncRemoteRecordMissing => {
+            "원격에 필요한 레코드가 없습니다. 로컬 데이터는 유지됩니다. 대상을 확인하고 필요하면 동기화 방향을 다시 확인하세요."
+        }
+        I18nKey::SyncRemoteMissing => "원격 파일이 없습니다. 기존 로컬 데이터는 유지됩니다.",
+        I18nKey::SyncConflictMissing => "충돌 레코드가 더 이상 없습니다. 상태를 새로 고치세요.",
+        I18nKey::SyncSetupInterrupted => {
+            "동기화 대상 전환이 중단되었거나 새 설정으로 대체되었습니다. 다시 확인하세요."
+        }
+        I18nKey::SyncSetupComplete => "동기화 대상 전환 완료",
+        I18nKey::SyncTestDatabaseFirst => "먼저 현재 데이터베이스 설정을 테스트하세요",
+        I18nKey::SyncTestWebDavFirst => "먼저 현재 WebDAV 설정을 테스트하세요",
+        I18nKey::SyncAuthorizeDriveFirst => "먼저 현재 Google Drive 설정을 인증하세요",
+        I18nKey::SyncKeepLocal => "로컬 유지",
+        I18nKey::SyncTakeRemote => "원격 사용",
+        I18nKey::SyncErrorBackend => "동기화 백엔드가 비활성화되었거나 설정을 사용할 수 없습니다.",
+        I18nKey::SyncErrorList => {
+            "원격 파일 목록을 읽을 수 없습니다. 연결을 확인하고 다시 시도하세요."
+        }
+        I18nKey::SyncErrorTransfer => {
+            "파일 전송이 완료되지 않았습니다. 연결 또는 권한을 확인하고 다시 시도하세요."
+        }
+        I18nKey::SyncErrorSummary => "동기화 결과를 저장할 수 없습니다. 로컬 저장소를 확인하세요.",
+        I18nKey::SyncConfirmClearLocalDb => {
+            "위험: 30초 안에 다시 클릭하여 로컬 데이터베이스 삭제를 확인하세요"
+        }
+        I18nKey::SyncConfirmClearLocalFiles => {
+            "위험: 30초 안에 다시 클릭하여 로컬 파일 삭제를 확인하세요"
+        }
+        I18nKey::SyncConfirmClearRemoteDb => {
+            "위험: 30초 안에 다시 클릭하여 원격 데이터베이스 삭제를 확인하세요"
+        }
+        I18nKey::SyncConfirmClearRemoteFiles => {
+            "위험: 30초 안에 다시 클릭하여 원격 파일 삭제를 확인하세요"
+        }
+        I18nKey::SyncLocalDbCleared => "로컬 데이터베이스 삭제 완료",
+        I18nKey::SyncLocalFilesTrashed => "로컬 파일을 휴지통으로 이동했습니다",
+        I18nKey::SyncMaintenanceStarted => "작업을 시작했습니다. 로그를 확인하세요: {}",
+        I18nKey::SyncLocalCheckComplete => "로컬 파일 확인 완료: 확인 {}개, 누락 {}개",
+        I18nKey::SyncRemoteVersion => "원격 버전",
+        I18nKey::SyncLocalHash => "로컬 체크섬",
+        I18nKey::SyncFieldOther => "기타 필드",
+        I18nKey::SyncFieldName => "이름",
+        I18nKey::SyncFieldRead => "읽음",
+        I18nKey::SyncFieldAdded => "라이브러리에 추가됨",
+        I18nKey::SyncFieldDeleted => "삭제됨",
+        I18nKey::SyncFieldSize => "파일 크기",
+        I18nKey::SyncFieldOrder => "순서",
+        I18nKey::SyncFieldDate => "날짜",
+        I18nKey::SyncFieldInterval => "새로 고침 간격",
+        I18nKey::SyncFieldReference => "관련 레코드",
+        I18nKey::SyncFieldGeometry => "위치 및 범위",
+        I18nKey::SyncFieldColor => "색상",
+        I18nKey::SyncFieldRating => "평점",
+        I18nKey::SyncYes => "예",
+        I18nKey::SyncNo => "아니요",
+        I18nKey::SyncReadingStatus => "읽기 상태",
+        I18nKey::SyncToRead => "읽을 예정",
         I18nKey::Sync => "클라우드 동기화",
         I18nKey::About => "정보",
         I18nKey::Cancel => "취소",

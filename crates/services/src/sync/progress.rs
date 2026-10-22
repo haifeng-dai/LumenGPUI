@@ -5,14 +5,6 @@
 
 use crate::sync::attachments::FileLibraryPreflight;
 
-/// 同步状态
-#[derive(Debug, Clone, PartialEq)]
-pub enum SyncStatus {
-    Idle,
-    Syncing,
-    Error(String),
-}
-
 /// 脱敏的文件同步错误类别。
 ///
 /// 禁止携带路径、文件名、object key、URL、版本、hash、账号或 Token。
@@ -50,7 +42,7 @@ impl FileSyncErrorKind {
 ///
 /// 与数据库状态分开保存与展示，禁止互相覆盖。
 /// `InitializationRequired` / `UnidentifiedRemote` /
-/// `WaitingForDatabaseSetup` / `Disabled` 与 `FileLibraryPreflight` 一一对应，
+/// `NeedsRecheck` / `Disabled` 与 `FileLibraryPreflight` 一一对应，
 /// 由 `from_preflight` 固定映射（测试锁定）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileSyncStatus {
@@ -61,10 +53,10 @@ pub enum FileSyncStatus {
     PartialFailure,
     /// STATE-001: 存在冲突/未知分歧/无法恢复对象，需要用户关注
     NeedsAttention,
-    /// STATE-001: 仅等待数据库确认或按需下载，不得显示 Complete
+    /// 存在待处理记录或按需下载，不得显示 Complete
     Waiting,
     Error(FileSyncErrorKind),
-    WaitingForDatabaseSetup,
+    NeedsRecheck,
     InitializationRequired,
     UnidentifiedRemote,
 }
@@ -77,7 +69,6 @@ impl FileSyncStatus {
     pub(crate) fn from_preflight(preflight: &FileLibraryPreflight) -> Self {
         match preflight {
             FileLibraryPreflight::BackendDisabled => Self::Disabled,
-            FileLibraryPreflight::WaitingForDatabaseSetup => Self::WaitingForDatabaseSetup,
             FileLibraryPreflight::InitializationRequired => Self::InitializationRequired,
             FileLibraryPreflight::UnidentifiedRemote => Self::UnidentifiedRemote,
             // ID 只用于判定，不进入状态（脱敏）
@@ -98,7 +89,7 @@ impl FileSyncStatus {
             Self::NeedsAttention => "needs_attention",
             Self::Waiting => "waiting",
             Self::Error(_) => "error",
-            Self::WaitingForDatabaseSetup => "waiting_for_database_setup",
+            Self::NeedsRecheck => "needs_recheck",
             Self::InitializationRequired => "initialization_required",
             Self::UnidentifiedRemote => "unidentified_remote",
         }
@@ -116,12 +107,12 @@ impl FileSyncStatus {
             "partial_failure" => Self::PartialFailure,
             "needs_attention" => Self::NeedsAttention,
             "waiting" => Self::Waiting,
-            "waiting_for_database_setup" | "waiting_for_database_identity" => {
-                Self::WaitingForDatabaseSetup
+            "needs_recheck" | "waiting_for_database_setup" | "waiting_for_database_identity" => {
+                Self::NeedsRecheck
             }
             "initialization_required" => Self::InitializationRequired,
             "unidentified_remote" => Self::UnidentifiedRemote,
-            "identity_mismatch" => Self::WaitingForDatabaseSetup,
+            "identity_mismatch" => Self::NeedsRecheck,
             "error" => Self::Error(match reason {
                 Some("backend_disabled") => FileSyncErrorKind::BackendDisabled,
                 Some("list_failed") => FileSyncErrorKind::ListFailed,
@@ -133,107 +124,6 @@ impl FileSyncStatus {
             _ => return None,
         };
         Some(status)
-    }
-}
-
-/// 数据库阶段的类型化结果。
-///
-/// 协调器不得再用 `failures == 0` 推断一切：必须区分未配置与失败，
-/// 并明确本轮是否允许远端删除。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DatabaseDisposition {
-    /// 未配置远端数据库
-    Disabled,
-    /// 本轮数据库同步成功完成
-    CompleteReady,
-    /// 部分成功（存在失败记录，但已有确认状态可用）
-    PartialFailure,
-    PendingLocalChanges,
-    /// DB-004: remote versions regressed below local synced_version
-    RemoteVersionRegression,
-    /// 首次接入或切换目标，等待用户选择覆盖方向。
-    SetupRequired,
-    /// 数据库同步阶段错误
-    Error,
-}
-
-impl DatabaseDisposition {
-    /// 仅完整成功的一轮才允许远端删除（其余一律禁止 Delete）。
-    pub fn allows_remote_delete(&self) -> bool {
-        matches!(self, Self::CompleteReady)
-    }
-
-    /// 文件恢复下载：身份阻断/未配置远端时禁止；失败/冲突/回退仍允许只读恢复。
-    pub fn allows_file_recovery(&self) -> bool {
-        !matches!(self, Self::SetupRequired | Self::Disabled)
-    }
-
-    /// COORD-001: 已确认附件对象的条件上传/更新。
-    /// 身份阻断与 Disabled 禁止；PartialFailure/Pending/Regression/Error 允许
-    /// （逐附件仍须 database_confirmed）。
-    pub fn allows_confirmed_file_upload(&self) -> bool {
-        matches!(
-            self,
-            Self::CompleteReady
-                | Self::PartialFailure
-                | Self::PendingLocalChanges
-                | Self::RemoteVersionRegression
-                | Self::Error
-        )
-    }
-}
-
-/// 本轮文件变更策略，替换粗粒度的上传/删除布尔开关。
-///
-/// 具体每个对象是否可上传/删除，仍由逐附件 `database_confirmed` 决定。
-/// COORD-001 矩阵：
-/// - CompleteReady: 确认上传 + 确认删除 + 恢复
-/// - PartialFailure / Pending / Regression / Error: 确认上传，禁止删除，允许恢复
-/// - SetupRequired / Disabled: 禁止确认上传/删除；恢复见 `allow_file_recovery`
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FileMutationPolicy {
-    pub allow_confirmed_upload: bool,
-    pub allow_confirmed_delete: bool,
-    /// 缺失文件的安全恢复下载（身份阻断时为 false）
-    pub allow_file_recovery: bool,
-}
-
-impl FileMutationPolicy {
-    /// 完全成功（CompleteReady）的一轮：已确认对象可上传、已确认 tombstone 可删除。
-    pub fn allow_all() -> Self {
-        Self {
-            allow_confirmed_upload: true,
-            allow_confirmed_delete: true,
-            allow_file_recovery: true,
-        }
-    }
-
-    /// 禁止变更（上传/删除），仍允许安全恢复 — 用于策略测试与部分失败语义。
-    #[cfg(test)]
-    pub fn deny_all() -> Self {
-        Self {
-            allow_confirmed_upload: false,
-            allow_confirmed_delete: false,
-            allow_file_recovery: true,
-        }
-    }
-
-    /// 身份阻断/远端未配置：变更与恢复均禁止。
-    pub fn block_mutations_and_recovery() -> Self {
-        Self {
-            allow_confirmed_upload: false,
-            allow_confirmed_delete: false,
-            allow_file_recovery: false,
-        }
-    }
-
-    /// 由数据库 disposition 推导本轮策略。
-    pub fn from_disposition(disposition: DatabaseDisposition) -> Self {
-        Self {
-            allow_confirmed_upload: disposition.allows_confirmed_file_upload(),
-            allow_confirmed_delete: disposition.allows_remote_delete(),
-            allow_file_recovery: disposition.allows_file_recovery(),
-        }
     }
 }
 
@@ -324,7 +214,7 @@ impl SyncCompositeFlags {
         let setup_blocked = matches!(db, DatabaseSyncStatus::NeedsSetup)
             || matches!(
                 file,
-                FileSyncStatus::WaitingForDatabaseSetup
+                FileSyncStatus::NeedsRecheck
                     | FileSyncStatus::InitializationRequired
                     | FileSyncStatus::UnidentifiedRemote
             );
@@ -367,8 +257,8 @@ impl SyncCompositeFlags {
 /// - `composite`：STATE-003 正交 flags，与主 status 并存。
 #[derive(Debug, Clone)]
 pub struct SyncStateInner {
-    /// 顶层聚合状态，供窗口级错误展示（database_sync 写入）。
-    pub sync_status: SyncStatus,
+    pub database_queued: bool,
+    pub file_queued: bool,
     pub database_sync_status: DatabaseSyncStatus,
     /// 类型化文件同步状态（阶段 4 真源），独立于 `database_sync_status`。
     pub file_sync_status: FileSyncStatus,
@@ -378,7 +268,8 @@ pub struct SyncStateInner {
 impl SyncStateInner {
     pub fn new() -> Self {
         Self {
-            sync_status: SyncStatus::Idle,
+            database_queued: false,
+            file_queued: false,
             database_sync_status: DatabaseSyncStatus::Idle,
             file_sync_status: FileSyncStatus::Idle,
             composite: SyncCompositeFlags::default(),
@@ -420,32 +311,6 @@ mod tests {
     // ---------- FileLibraryPreflight → FileSyncStatus 一一映射 ----------
 
     #[test]
-    fn file_sync_status_maps_every_preflight_variant() {
-        assert_eq!(
-            FileSyncStatus::from_preflight(&FileLibraryPreflight::BackendDisabled),
-            FileSyncStatus::Disabled
-        );
-        assert_eq!(
-            FileSyncStatus::from_preflight(&FileLibraryPreflight::WaitingForDatabaseSetup),
-            FileSyncStatus::WaitingForDatabaseSetup
-        );
-        assert_eq!(
-            FileSyncStatus::from_preflight(&FileLibraryPreflight::InitializationRequired),
-            FileSyncStatus::InitializationRequired
-        );
-        assert_eq!(
-            FileSyncStatus::from_preflight(&FileLibraryPreflight::UnidentifiedRemote),
-            FileSyncStatus::UnidentifiedRemote
-        );
-        assert_eq!(
-            FileSyncStatus::from_preflight(&FileLibraryPreflight::Ready {
-                file_library_id: "flib-A".to_string(),
-            }),
-            FileSyncStatus::Syncing
-        );
-    }
-
-    #[test]
     fn file_sync_status_mapping_drops_sensitive_payloads() {
         // 原始错误信息不得进入状态
         let errored = FileSyncStatus::from_preflight(&FileLibraryPreflight::Error(
@@ -470,7 +335,7 @@ mod tests {
             FileSyncStatus::PartialFailure,
             FileSyncStatus::NeedsAttention,
             FileSyncStatus::Waiting,
-            FileSyncStatus::WaitingForDatabaseSetup,
+            FileSyncStatus::NeedsRecheck,
             FileSyncStatus::InitializationRequired,
             FileSyncStatus::UnidentifiedRemote,
             FileSyncStatus::Error(FileSyncErrorKind::ListFailed),
@@ -499,36 +364,6 @@ mod tests {
     // ---------- disposition / policy 矩阵 ----------
 
     #[test]
-    fn database_disposition_delete_matrix() {
-        // 仅完整成功允许远端删除
-        assert!(DatabaseDisposition::CompleteReady.allows_remote_delete());
-        assert!(!DatabaseDisposition::PartialFailure.allows_remote_delete());
-        assert!(!DatabaseDisposition::Error.allows_remote_delete());
-        assert!(!DatabaseDisposition::Disabled.allows_remote_delete());
-        assert!(!DatabaseDisposition::SetupRequired.allows_remote_delete());
-        assert!(!DatabaseDisposition::SetupRequired.allows_remote_delete());
-        assert!(!DatabaseDisposition::SetupRequired.allows_remote_delete());
-        assert!(!DatabaseDisposition::RemoteVersionRegression.allows_remote_delete());
-        assert!(DatabaseDisposition::RemoteVersionRegression.allows_file_recovery());
-    }
-
-    #[test]
-    fn database_disposition_recovery_matrix() {
-        // 数据库失败时文件恢复仍可继续（身份阻断除外）
-        assert!(DatabaseDisposition::CompleteReady.allows_file_recovery());
-        assert!(DatabaseDisposition::PartialFailure.allows_file_recovery());
-        assert!(DatabaseDisposition::Error.allows_file_recovery());
-        assert!(!DatabaseDisposition::SetupRequired.allows_file_recovery());
-        assert!(!DatabaseDisposition::SetupRequired.allows_file_recovery());
-        assert!(!DatabaseDisposition::SetupRequired.allows_file_recovery());
-        // COORD-001: Disabled 不得冒充 CompleteReady
-        assert!(!DatabaseDisposition::Disabled.allows_file_recovery());
-        assert!(!DatabaseDisposition::Disabled.allows_confirmed_file_upload());
-        assert!(DatabaseDisposition::PartialFailure.allows_confirmed_file_upload());
-        assert!(DatabaseDisposition::PendingLocalChanges.allows_confirmed_file_upload());
-    }
-
-    #[test]
     fn state_003_composite_flags_coexist_with_primary_status() {
         let mut state = SyncStateInner::new();
         state.database_sync_status = DatabaseSyncStatus::Conflict;
@@ -544,40 +379,10 @@ mod tests {
         assert_eq!(state.file_sync_status, FileSyncStatus::NeedsAttention);
 
         state.database_sync_status = DatabaseSyncStatus::NeedsSetup;
-        state.file_sync_status = FileSyncStatus::WaitingForDatabaseSetup;
+        state.file_sync_status = FileSyncStatus::NeedsRecheck;
         state.refresh_composite(1, 0, 0, 0, 0);
         assert!(state.composite.setup_blocked);
         assert_eq!(state.composite.database_conflict_count, 1);
-    }
-
-    #[test]
-    fn file_mutation_policy_follows_disposition() {
-        let ready = FileMutationPolicy::from_disposition(DatabaseDisposition::CompleteReady);
-        assert!(ready.allow_confirmed_upload);
-        assert!(ready.allow_confirmed_delete);
-
-        let partial = FileMutationPolicy::from_disposition(DatabaseDisposition::PartialFailure);
-        assert!(partial.allow_confirmed_upload);
-        assert!(!partial.allow_confirmed_delete, "部分失败禁止删除");
-
-        let errored = FileMutationPolicy::from_disposition(DatabaseDisposition::Error);
-        assert!(errored.allow_confirmed_upload);
-        assert!(!errored.allow_confirmed_delete);
-
-        let mismatch = FileMutationPolicy::from_disposition(DatabaseDisposition::SetupRequired);
-        assert!(!mismatch.allow_confirmed_upload);
-        assert!(!mismatch.allow_confirmed_delete);
-        assert!(!mismatch.allow_file_recovery);
-
-        let disabled = FileMutationPolicy::from_disposition(DatabaseDisposition::Disabled);
-        assert!(!disabled.allow_confirmed_upload);
-        assert!(!disabled.allow_confirmed_delete);
-        assert!(!disabled.allow_file_recovery);
-
-        let denied = FileMutationPolicy::deny_all();
-        assert!(!denied.allow_confirmed_upload);
-        assert!(!denied.allow_confirmed_delete);
-        assert!(denied.allow_file_recovery, "deny_all 仍允许安全恢复");
     }
 
     // ---------- 持久化 DTO → UI 视图 ----------

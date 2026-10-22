@@ -13,8 +13,8 @@ use crate::SyncEntityType;
 impl MySqlManager {
     /// Replace all Lumen records in one transaction after explicit user
     /// confirmation. Unrelated tables are left alone. Versions start at 1;
-    /// every source row receives a change-log entry for subsequent sync.
-    pub async fn replace_sync_snapshot(&self, records: &[crate::RemoteRecord]) -> Result<i64> {
+    /// subsequent synchronization compares each row independently.
+    pub async fn replace_sync_snapshot(&self, records: &[crate::RemoteRecord]) -> Result<()> {
         const BATCH_ROWS: usize = 100;
         const BATCH_BYTES: u64 = 1024 * 1024;
         // 为 SQL、协议头和参数类型信息留出余量。
@@ -22,7 +22,6 @@ impl MySqlManager {
 
         struct InsertRow {
             params: Vec<MySqlValue>,
-            key: String,
             bytes: u64,
         }
 
@@ -61,7 +60,7 @@ impl MySqlManager {
                 .iter_mut()
                 .find(|(table_entity, _)| *table_entity == entity)
                 .context("快照包含不支持的实体类型")?;
-            rows.push(InsertRow { params, key, bytes });
+            rows.push(InsertRow { params, bytes });
         }
         log::info!(
             "[MySQL snapshot] phase=connection event=start total={total} elapsed_ms={}",
@@ -96,7 +95,7 @@ impl MySqlManager {
             .start_transaction(TxOpts::default())
             .await
             .context("开启快照覆盖事务失败")?;
-        let result: Result<i64> = async {
+        let result: Result<()> = async {
             for entity in SyncEntityType::ALL.iter().rev() {
                 let table = entity.as_str();
                 log::info!("[MySQL snapshot] phase=clear event=start table={table}");
@@ -104,10 +103,6 @@ impl MySqlManager {
                     .await
                     .with_context(|| format!("清理快照目标表失败: table={table}"))?;
             }
-            log::info!("[MySQL snapshot] phase=clear event=start table=sync_changes");
-            tx.query_drop("DELETE FROM sync_changes")
-                .await
-                .context("清理快照变化日志失败")?;
             // 已写入当前事务的条数；只有最后 COMMIT 成功才算覆盖完成。
             let mut processed = 0;
             for (entity, rows) in &tables {
@@ -152,28 +147,6 @@ impl MySqlManager {
                     .with_context(|| {
                         format!("批量写入快照失败: table={table} rows={start}..{end}")
                     })?;
-                    log::info!(
-                        "[MySQL snapshot] phase=write_changes event=start table={table} rows={}",
-                        batch.len()
-                    );
-                    let values = std::iter::repeat_n("(?,?,1)", batch.len())
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    let params = batch
-                        .iter()
-                        .flat_map(|row| [
-                            MySqlValue::Bytes(table.as_bytes().to_vec()),
-                            MySqlValue::Bytes(row.key.as_bytes().to_vec()),
-                        ])
-                        .collect::<Vec<_>>();
-                    tx.exec_drop(
-                        format!("INSERT INTO sync_changes (entity_type,entity_id,version) VALUES {values}"),
-                        Params::Positional(params),
-                    )
-                    .await
-                    .with_context(|| {
-                        format!("批量写入快照变化日志失败: table={table} rows={start}..{end}")
-                    })?;
                     processed += batch.len();
                     log::info!(
                         "[MySQL snapshot] phase=batch event=complete table={table} processed={processed} total={total} batch_ms={} elapsed_ms={}",
@@ -183,42 +156,34 @@ impl MySqlManager {
                     start = end;
                 }
             }
-            log::info!("[MySQL snapshot] phase=sequence event=start");
-            Ok(tx
-                .query_first("SELECT COALESCE(MAX(sequence),0) FROM sync_changes")
-                .await
-                .context("读取快照变化日志游标失败")?
-                .unwrap_or(0))
+            Ok(())
         }
         .await;
-        let sequence = match result {
-            Ok(sequence) => sequence,
-            Err(error) => {
+        if let Err(error) = result {
+            log::warn!(
+                "[MySQL snapshot] phase=rollback event=start elapsed_ms={} error_category={}",
+                started.elapsed().as_millis(),
+                mysql_error_category(&error)
+            );
+            if let Err(rollback_error) = tx.rollback().await {
                 log::warn!(
-                    "[MySQL snapshot] phase=rollback event=start elapsed_ms={} error_category={}",
-                    started.elapsed().as_millis(),
-                    mysql_error_category(&error)
+                    "[MySQL snapshot] phase=rollback event=failed error_category={}",
+                    mysql_error_category(&rollback_error.into())
                 );
-                if let Err(rollback_error) = tx.rollback().await {
-                    log::warn!(
-                        "[MySQL snapshot] phase=rollback event=failed error_category={}",
-                        mysql_error_category(&rollback_error.into())
-                    );
-                } else {
-                    log::info!("[MySQL snapshot] phase=rollback event=complete");
-                }
-                return Err(error);
+            } else {
+                log::info!("[MySQL snapshot] phase=rollback event=complete");
             }
-        };
+            return Err(error);
+        }
         log::info!(
             "[MySQL snapshot] phase=commit event=start elapsed_ms={}",
             started.elapsed().as_millis()
         );
         tx.commit().await.context("提交快照覆盖事务失败")?;
         log::info!(
-            "[MySQL snapshot] phase=commit event=complete total={total} sequence={sequence} elapsed_ms={}",
+            "[MySQL snapshot] phase=commit event=complete total={total} elapsed_ms={}",
             started.elapsed().as_millis()
         );
-        Ok(sequence)
+        Ok(())
     }
 }

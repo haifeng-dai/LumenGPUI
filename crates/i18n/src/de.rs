@@ -2,6 +2,13 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::SyncRecheckRequired => "Dateisynchronisierung erneut prüfen",
+        I18nKey::SyncCancelled => "Warten abgebrochen",
+
+        I18nKey::SyncQueued => "Warten auf den vorherigen Synchronisierungsvorgang",
+        I18nKey::SyncCancelWaiting => "Warten abbrechen",
+        I18nKey::SyncChooseDirection => "Richtung wählen",
+
         I18nKey::WebDavSwitchTitle
         | I18nKey::WebDavSwitchDescription
         | I18nKey::WebDavSwitchUseLocal
@@ -192,6 +199,87 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncRunning => "Synchronisierung läuft…",
         I18nKey::SyncSetupRequired => "Synchronisierungsziel einrichten",
         I18nKey::SyncDetails => "Details",
+        I18nKey::SyncOperationFailed => {
+            "Synchronisierung fehlgeschlagen. Erneut versuchen oder Protokoll prüfen."
+        }
+        I18nKey::SyncTargetChanged => {
+            "Synchronisierungsziel oder Einstellungen geändert. Erneut speichern und bestätigen."
+        }
+        I18nKey::SyncLocalChanged => "Lokale Daten geändert. Erneut prüfen und bestätigen.",
+        I18nKey::SyncRemoteChanged => "Remote-Daten geändert oder Version unklar. Erneut prüfen.",
+        I18nKey::SyncUnsupported => {
+            "Das Backend unterstützt diesen sicheren Vorgang nicht. Es wurde nichts geschrieben."
+        }
+        I18nKey::SyncLocalUnavailable => {
+            "Lokale Datei oder Datensatz nicht verfügbar. Prüfen und erneut versuchen."
+        }
+        I18nKey::SyncRemoteRecordMissing => {
+            "Erwartete Datensätze fehlen auf dem Server. Lokale Daten bleiben erhalten. Ziel prüfen und gegebenenfalls die Richtung erneut bestätigen."
+        }
+        I18nKey::SyncRemoteMissing => {
+            "Remote-Datei fehlt. Vorhandene lokale Daten bleiben erhalten."
+        }
+        I18nKey::SyncConflictMissing => "Der Konflikt besteht nicht mehr. Status aktualisieren.",
+        I18nKey::SyncSetupInterrupted => {
+            "Zielwechsel unterbrochen oder durch neue Einstellungen ersetzt. Erneut bestätigen."
+        }
+        I18nKey::SyncSetupComplete => "Synchronisierungsziel gewechselt",
+        I18nKey::SyncTestDatabaseFirst => "Zuerst die aktuellen Datenbankeinstellungen testen",
+        I18nKey::SyncTestWebDavFirst => "Zuerst die aktuellen WebDAV-Einstellungen testen",
+        I18nKey::SyncAuthorizeDriveFirst => {
+            "Zuerst die aktuellen Google-Drive-Einstellungen autorisieren"
+        }
+        I18nKey::SyncKeepLocal => "Lokal behalten",
+        I18nKey::SyncTakeRemote => "Remote-Version verwenden",
+        I18nKey::SyncErrorBackend => {
+            "Synchronisierungsdienst deaktiviert oder Einstellungen nicht verfügbar."
+        }
+        I18nKey::SyncErrorList => {
+            "Remote-Dateiliste nicht lesbar. Verbindung prüfen und erneut versuchen."
+        }
+        I18nKey::SyncErrorTransfer => {
+            "Dateiübertragung unvollständig. Verbindung oder Berechtigungen prüfen."
+        }
+        I18nKey::SyncErrorSummary => {
+            "Synchronisierungsergebnis nicht gespeichert. Lokalen Speicher prüfen."
+        }
+        I18nKey::SyncConfirmClearLocalDb => {
+            "Achtung: Innerhalb von 30 Sekunden erneut klicken, um die lokale Datenbank zu leeren"
+        }
+        I18nKey::SyncConfirmClearLocalFiles => {
+            "Achtung: Innerhalb von 30 Sekunden erneut klicken, um lokale Dateien zu entfernen"
+        }
+        I18nKey::SyncConfirmClearRemoteDb => {
+            "Achtung: Innerhalb von 30 Sekunden erneut klicken, um die Remote-Datenbank zu leeren"
+        }
+        I18nKey::SyncConfirmClearRemoteFiles => {
+            "Achtung: Innerhalb von 30 Sekunden erneut klicken, um Remote-Dateien zu entfernen"
+        }
+        I18nKey::SyncLocalDbCleared => "Lokale Datenbank geleert",
+        I18nKey::SyncLocalFilesTrashed => "Lokale Dateien in den Papierkorb verschoben",
+        I18nKey::SyncMaintenanceStarted => "Vorgang gestartet; Protokoll prüfen: {}",
+        I18nKey::SyncLocalCheckComplete => {
+            "Lokale Dateiprüfung abgeschlossen: {} geprüft, {} fehlen"
+        }
+        I18nKey::SyncRemoteVersion => "Remote-Version",
+        I18nKey::SyncLocalHash => "Lokale Prüfsumme",
+        I18nKey::SyncFieldOther => "Anderes Feld",
+        I18nKey::SyncFieldName => "Name",
+        I18nKey::SyncFieldRead => "Gelesen",
+        I18nKey::SyncFieldAdded => "Zur Bibliothek hinzugefügt",
+        I18nKey::SyncFieldDeleted => "Gelöscht",
+        I18nKey::SyncFieldSize => "Dateigröße",
+        I18nKey::SyncFieldOrder => "Reihenfolge",
+        I18nKey::SyncFieldDate => "Datum",
+        I18nKey::SyncFieldInterval => "Aktualisierungsintervall",
+        I18nKey::SyncFieldReference => "Verknüpfter Datensatz",
+        I18nKey::SyncFieldGeometry => "Position und Bereich",
+        I18nKey::SyncFieldColor => "Farbe",
+        I18nKey::SyncFieldRating => "Bewertung",
+        I18nKey::SyncYes => "Ja",
+        I18nKey::SyncNo => "Nein",
+        I18nKey::SyncReadingStatus => "Lesestatus",
+        I18nKey::SyncToRead => "Zu lesen",
         I18nKey::Sync => "Synchronisation",
         I18nKey::About => "Über",
         I18nKey::Cancel => "Abbrechen",

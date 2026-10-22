@@ -90,7 +90,6 @@ pub struct MainWindow {
     /// 重复文献组对话框
     duplicate_dialog: Option<Entity<crate::ui::dialogs::DuplicateListDialog>>,
     /// 已弹过 Toast 的同步错误消息（去重，避免 UiChanged 反复广播时重复弹窗）
-    last_metadata_error: Option<String>,
     /// 已弹过 Toast 的附件同步错误消息（去重）
     last_attach_error: Option<String>,
     toast_overlay: Entity<ToastOverlay>,

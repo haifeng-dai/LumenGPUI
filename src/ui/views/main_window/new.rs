@@ -15,10 +15,7 @@ use crate::ui::{
 use gpui::{AppContext, Entity, KeyBinding, ReadGlobal, Window, px};
 use i18n::t;
 use services::notify::RefreshMsg;
-use services::{
-    app::MainApp,
-    sync::{FileSyncStatus, SyncStatus},
-};
+use services::{app::MainApp, sync::FileSyncStatus};
 use std::sync::Arc;
 
 use super::*;
@@ -149,21 +146,8 @@ impl super::MainWindow {
                                 this.literature_panel.update(cx, |_, cx| cx.notify());
                                 cx.notify();
                                 // 把后台同步错误桥接为 Toast 弹窗（带去重，避免 UiChanged 反复广播时重复弹）
-                                let (meta, attach) = {
-                                    let st = this.app.sync_state.lock().unwrap();
-                                    (st.sync_status.clone(), st.file_sync_status.clone())
-                                };
-                                match &meta {
-                                    SyncStatus::Error(msg)
-                                        if this.last_metadata_error.as_deref()
-                                            != Some(msg.as_str()) =>
-                                    {
-                                        show_notification(NotificationType::Error, msg.clone(), cx);
-                                        this.last_metadata_error = Some(msg.clone());
-                                    }
-                                    SyncStatus::Error(_) => {}
-                                    _ => this.last_metadata_error = None,
-                                }
+                                let attach =
+                                    this.app.sync_state.lock().unwrap().file_sync_status.clone();
                                 match &attach {
                                     FileSyncStatus::Error(kind)
                                         if this.last_attach_error.as_deref()
@@ -171,7 +155,10 @@ impl super::MainWindow {
                                     {
                                         show_notification(
                                             NotificationType::Error,
-                                            kind.category().to_string(),
+                                            crate::ui::dialogs::sync_status::file_error_text(
+                                                *kind,
+                                                this.app.current_language(),
+                                            ),
                                             cx,
                                         );
                                         this.last_attach_error = Some(kind.category().to_string());
@@ -242,7 +229,6 @@ impl super::MainWindow {
             fetch_dialog: None,
             subscription_dialog: None,
             duplicate_dialog: None,
-            last_metadata_error: None,
             last_attach_error: None,
             toast_overlay: cx.new(|cx| ToastOverlay::new(window, cx)),
         };

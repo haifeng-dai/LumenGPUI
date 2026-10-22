@@ -2,6 +2,13 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::SyncRecheckRequired => "Attachment sync needs to be checked again",
+        I18nKey::SyncCancelled => "Waiting cancelled",
+
+        I18nKey::SyncQueued => "Waiting for the preceding sync operation",
+        I18nKey::SyncCancelWaiting => "Cancel waiting",
+        I18nKey::SyncChooseDirection => "Choose direction",
+
         I18nKey::WebDavSwitchTitle => "Switch WebDAV storage",
         I18nKey::WebDavSwitchDescription => {
             "Use local: upload all available local attachments, overwriting matching remote objects. Other remote files are kept. Use remote: move all local managed attachment files to the system trash, then switch. Downloads follow the normal sync settings: on demand when opened, or automatically when on-demand downloading is off. Cancel keeps the current configuration."
@@ -190,6 +197,79 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncRunning => "Syncing…",
         I18nKey::SyncSetupRequired => "Sync target setup required",
         I18nKey::SyncDetails => "Details",
+        I18nKey::SyncOperationFailed => "Sync operation failed. Retry or check the logs.",
+        I18nKey::SyncTargetChanged => "Sync target or settings changed. Save and confirm again.",
+        I18nKey::SyncLocalChanged => "Local data changed. Recheck and confirm again.",
+        I18nKey::SyncRemoteChanged => {
+            "Remote data changed or its version is uncertain. Recheck before continuing."
+        }
+        I18nKey::SyncUnsupported => {
+            "This backend does not support this safe operation. No write was performed."
+        }
+        I18nKey::SyncLocalUnavailable => {
+            "The local file or record is unavailable. Check it and retry."
+        }
+        I18nKey::SyncRemoteRecordMissing => {
+            "Expected records are missing remotely. Local data was preserved. Check the target and reconfirm the setup direction if needed."
+        }
+        I18nKey::SyncRemoteMissing => {
+            "The remote file is missing. Existing local data was preserved."
+        }
+        I18nKey::SyncConflictMissing => "This conflict no longer exists. Refresh the status.",
+        I18nKey::SyncSetupInterrupted => {
+            "The target switch was interrupted or replaced by new settings. Confirm again."
+        }
+        I18nKey::SyncSetupComplete => "Sync target switch completed",
+        I18nKey::SyncTestDatabaseFirst => "Successfully test the current database settings first",
+        I18nKey::SyncTestWebDavFirst => "Successfully test the current WebDAV settings first",
+        I18nKey::SyncAuthorizeDriveFirst => "Authorize the current Google Drive settings first",
+        I18nKey::SyncKeepLocal => "Keep local",
+        I18nKey::SyncTakeRemote => "Use remote",
+        I18nKey::SyncErrorBackend => {
+            "The sync backend is disabled or its settings are unavailable."
+        }
+        I18nKey::SyncErrorList => "Could not list remote files. Check the connection and retry.",
+        I18nKey::SyncErrorTransfer => {
+            "File transfer did not complete. Check the connection or permissions and retry."
+        }
+        I18nKey::SyncErrorSummary => {
+            "Could not save the sync result. Check local storage and retry."
+        }
+        I18nKey::SyncConfirmClearLocalDb => {
+            "Danger: click again within 30 seconds to confirm clearing the local database"
+        }
+        I18nKey::SyncConfirmClearLocalFiles => {
+            "Danger: click again within 30 seconds to confirm clearing local files"
+        }
+        I18nKey::SyncConfirmClearRemoteDb => {
+            "Danger: click again within 30 seconds to confirm clearing the remote database"
+        }
+        I18nKey::SyncConfirmClearRemoteFiles => {
+            "Danger: click again within 30 seconds to confirm clearing remote files"
+        }
+        I18nKey::SyncLocalDbCleared => "Local database cleared",
+        I18nKey::SyncLocalFilesTrashed => "Local files moved to trash",
+        I18nKey::SyncMaintenanceStarted => "Operation started; check the logs: {}",
+        I18nKey::SyncLocalCheckComplete => "Local file check complete: {} checked, {} missing",
+        I18nKey::SyncRemoteVersion => "Remote version",
+        I18nKey::SyncLocalHash => "Local checksum",
+        I18nKey::SyncFieldOther => "Other field",
+        I18nKey::SyncFieldName => "Name",
+        I18nKey::SyncFieldRead => "Read",
+        I18nKey::SyncFieldAdded => "Added to library",
+        I18nKey::SyncFieldDeleted => "Deleted",
+        I18nKey::SyncFieldSize => "File size",
+        I18nKey::SyncFieldOrder => "Order",
+        I18nKey::SyncFieldDate => "Date",
+        I18nKey::SyncFieldInterval => "Refresh interval",
+        I18nKey::SyncFieldReference => "Related record",
+        I18nKey::SyncFieldGeometry => "Position and range",
+        I18nKey::SyncFieldColor => "Color",
+        I18nKey::SyncFieldRating => "Rating",
+        I18nKey::SyncYes => "Yes",
+        I18nKey::SyncNo => "No",
+        I18nKey::SyncReadingStatus => "Reading status",
+        I18nKey::SyncToRead => "To read",
         I18nKey::Sync => "Sync",
         I18nKey::About => "About",
         I18nKey::Cancel => "Cancel",

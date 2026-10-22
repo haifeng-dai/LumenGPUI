@@ -3,8 +3,8 @@ mod snapshot;
 mod sync;
 
 pub use sync::{
-    RelationAuthor, RelationFolder, RelationTag, RemoteAnnotationPayload, RemoteChange,
-    SyncEntityPayload, VersionedWriteResult,
+    RelationAuthor, RelationFolder, RelationTag, RemoteAnnotationPayload, SyncEntityPayload,
+    VersionedWriteResult,
 };
 
 use anyhow::{Result, anyhow};

@@ -1,4 +1,4 @@
-//! 同步编排：协调锁内先同步数据库，再执行附件轮次。
+//! 独立数据库/附件请求按提交顺序执行，共用本机协调锁。
 //!
 //! `engine` 管理自动同步、显式覆盖确认与开发维护入口；
 //! `crate::database_sync` 管理数据库首次覆盖和版本增量同步；
@@ -9,13 +9,15 @@
 
 pub mod attachments;
 mod engine;
+mod error;
 pub(crate) mod progress;
 
 pub use attachments::{
     PrepareAttachmentErrorKind, PreparedAttachment, classify_prepare_attachment_error,
 };
-pub use engine::{SyncRunOutcome, SyncService};
+pub use engine::SyncService;
+pub use error::SyncError;
 pub use progress::{
     DatabaseSyncStatus, FileSyncErrorKind, FileSyncStatus, FileSyncSummaryView, SyncCompositeFlags,
-    SyncStateInner, SyncStatus,
+    SyncStateInner,
 };

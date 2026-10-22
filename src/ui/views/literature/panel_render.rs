@@ -85,7 +85,15 @@ impl Render for LiteraturePanel {
                 file_status,
                 FileSyncStatus::NeedsAttention | FileSyncStatus::PartialFailure
             );
-        let waiting = matches!(sync_status, DatabaseSyncStatus::PendingLocalChanges)
+        let queued = self
+            .app
+            .sync_state
+            .lock()
+            .map(|state| state.database_queued || state.file_queued)
+            .unwrap_or(false)
+            || self.app.sync_service.configuration_pending();
+        let waiting = queued
+            || matches!(sync_status, DatabaseSyncStatus::PendingLocalChanges)
             || matches!(file_status, FileSyncStatus::Waiting);
         // 最近一次文件同步摘要（经 services 只读接口，UI 不直接访问 database）
         let file_sync_tooltip: Option<SharedString> = match self.app.file_sync_summary() {

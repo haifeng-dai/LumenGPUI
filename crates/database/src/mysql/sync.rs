@@ -1,6 +1,6 @@
 //! 原子数据库同步原语。
 //!
-//! 这些接口只负责版本比较、资料库元数据和变化清单，不参与同步编排。
+//! 这些接口只负责逐记录版本、快照和条件读写，不参与同步编排。
 
 use anyhow::{Result, anyhow};
 use models::{
@@ -27,27 +27,6 @@ pub(super) fn mysql_error_category(error: &anyhow::Error) -> &'static str {
         "unknown"
     }
 }
-
-#[cfg(test)]
-const MYSQL_SYNC_OPERATIONS: &[&str] = &[
-    "snapshot_set_isolation",
-    "snapshot_start_snapshot",
-    "snapshot_read_sequence",
-    "snapshot_read_entity_rows",
-    "snapshot_commit",
-    "snapshot_rollback",
-    "incremental_set_isolation",
-    "incremental_start_snapshot",
-    "incremental_read_changes",
-    "incremental_read_entity_rows",
-    "incremental_commit",
-    "incremental_rollback",
-    "upload_start_transaction",
-    "upload_version_check",
-    "upload_business_row_write",
-    "upload_change_log_write",
-    "upload_commit",
-];
 
 async fn trace_mysql_operation<T, F, Fut>(
     run_id: Option<&str>,
@@ -80,17 +59,8 @@ where
 use crate::SyncEntityType;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RemoteChange {
-    pub sequence: u64,
-    pub entity_type: String,
-    pub entity_id: String,
-    pub version: i32,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VersionedWriteResult {
     Applied {
-        sequence: u64,
         version: i32,
     },
     VersionConflict {
@@ -511,33 +481,142 @@ pub(super) fn entity_spec(
 }
 
 impl MySqlManager {
-    /// 读取远端完整快照。表与列集合来自受限 entity_spec，不暴露 SQL 给上层。
-    pub async fn read_sync_snapshot(&self, run_id: Option<&str>) -> Result<crate::RemoteReadBatch> {
+    /// Read all remote keys and versions from one consistent snapshot, including tombstones.
+    pub async fn read_sync_index(
+        &self,
+        run_id: Option<&str>,
+    ) -> Result<Vec<models::sync::SyncRecordVersion>> {
+        use models::sync::{SyncEntityKey, SyncRecordVersion};
         let pool = self.get_pool().await?;
         let mut conn = pool.get_conn().await?;
-        // The snapshot position and every entity table are read inside the same
-        // REPEATABLE READ consistent snapshot. This prevents advancing past rows
-        // that become visible between the position query and table reads.
-        trace_mysql_operation(run_id, "snapshot_set_isolation", || async {
-            conn.query_drop("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                .await
-                .map_err(Into::into)
-        })
-        .await?;
-        trace_mysql_operation(run_id, "snapshot_start_snapshot", || async {
-            conn.query_drop("START TRANSACTION WITH CONSISTENT SNAPSHOT")
-                .await
-                .map_err(Into::into)
-        })
-        .await?;
-        let result: Result<crate::RemoteReadBatch> = async {
-            let latest: u64 = trace_mysql_operation(run_id, "snapshot_read_sequence", || async {
-                conn.query_first("SELECT COALESCE(MAX(sequence), 0) FROM sync_changes")
-                    .await
-                    .map(|value| value.unwrap_or(0))
-                    .map_err(Into::into)
-            })
-            .await?;
+        begin_read_snapshot(&mut conn, run_id).await?;
+        let result = async {
+            let mut entries = Vec::new();
+            for entity_type in SyncEntityType::ALL {
+                let (table, keys, _) = entity_spec(entity_type);
+                let fields = keys
+                    .iter()
+                    .map(|key| format!("`{key}`"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let operation = format!("index_read_{table}");
+                let rows: Vec<mysql_async::Row> =
+                    trace_mysql_operation(run_id, &operation, || async {
+                        conn.query(format!("SELECT {fields},version FROM `{table}`"))
+                            .await
+                            .map_err(Into::into)
+                    })
+                    .await?;
+                for row in rows {
+                    let id = row
+                        .get_opt::<String, _>(0)
+                        .transpose()?
+                        .ok_or_else(|| anyhow!("missing remote key"))?;
+                    let key = if keys.len() == 1 {
+                        SyncEntityKey::Id(id)
+                    } else {
+                        SyncEntityKey::Relation {
+                            left: id,
+                            right: row
+                                .get_opt::<String, _>(1)
+                                .transpose()?
+                                .ok_or_else(|| anyhow!("missing remote relation key"))?,
+                        }
+                    };
+                    let version = row
+                        .get_opt::<i64, _>(keys.len())
+                        .transpose()?
+                        .filter(|v| *v > 0)
+                        .ok_or_else(|| anyhow!("invalid remote version"))?;
+                    entries.push(SyncRecordVersion {
+                        entity_type,
+                        key,
+                        version,
+                    });
+                }
+            }
+            Ok(entries)
+        }
+        .await;
+        finish_read_snapshot(&mut conn, result, run_id).await
+    }
+
+    /// Read only the requested business records, in bounded parameterized batches.
+    pub async fn read_sync_records(
+        &self,
+        entries: &[models::sync::SyncRecordVersion],
+        run_id: Option<&str>,
+    ) -> Result<Vec<crate::RemoteRecord>> {
+        use models::sync::SyncEntityKey;
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pool = self.get_pool().await?;
+        let mut conn = pool.get_conn().await?;
+        begin_read_snapshot(&mut conn, run_id).await?;
+        let result = async {
+            let mut records = Vec::new();
+            for entity in SyncEntityType::ALL {
+                let (table, keys, columns) = entity_spec(entity);
+                let selected: Vec<_> = entries
+                    .iter()
+                    .filter(|entry| entry.entity_type == entity)
+                    .collect();
+                let fields = columns
+                    .iter()
+                    .map(|column| format!("`{column}`"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let predicate = keys
+                    .iter()
+                    .map(|key| format!("`{key}`=?"))
+                    .collect::<Vec<_>>()
+                    .join(" AND ");
+                for batch in selected.chunks(100) {
+                    let mut params = Vec::new();
+                    for entry in batch {
+                        match &entry.key {
+                            SyncEntityKey::Id(id) if keys.len() == 1 => {
+                                params.push(MySqlValue::Bytes(id.as_bytes().to_vec()))
+                            }
+                            SyncEntityKey::Relation { left, right } if keys.len() == 2 => {
+                                params.push(MySqlValue::Bytes(left.as_bytes().to_vec()));
+                                params.push(MySqlValue::Bytes(right.as_bytes().to_vec()));
+                            }
+                            _ => return Err(anyhow!("invalid sync key for entity")),
+                        }
+                    }
+                    let predicates = std::iter::repeat_n(format!("({predicate})"), batch.len())
+                        .collect::<Vec<_>>()
+                        .join(" OR ");
+                    let operation = format!("records_read_{table}");
+                    let rows = trace_mysql_operation(run_id, &operation, || async {
+                        conn.exec::<mysql_async::Row, _, _>(
+                            format!("SELECT {fields} FROM `{table}` WHERE {predicates}"),
+                            Params::Positional(params),
+                        )
+                        .await
+                        .map_err(Into::into)
+                    })
+                    .await?;
+                    records.extend(decode_entity_rows(entity, rows)?);
+                }
+            }
+            Ok(records)
+        }
+        .await;
+        finish_read_snapshot(&mut conn, result, run_id).await
+    }
+
+    /// Explicitly confirmed complete cloud adoption uses the same row decoder.
+    pub async fn read_sync_snapshot(
+        &self,
+        run_id: Option<&str>,
+    ) -> Result<Vec<crate::RemoteRecord>> {
+        let pool = self.get_pool().await?;
+        let mut conn = pool.get_conn().await?;
+        begin_read_snapshot(&mut conn, run_id).await?;
+        let result = async {
             let mut records = Vec::new();
             for entity in SyncEntityType::ALL {
                 let operation = format!("snapshot_read_entity_rows_{}", entity.as_str());
@@ -548,90 +627,10 @@ impl MySqlManager {
                     .await?,
                 );
             }
-            Ok(crate::RemoteReadBatch {
-                records,
-                last_sequence: latest as i64,
-            })
+            Ok(records)
         }
         .await;
-        if result.is_err() {
-            // Preserve the original read error even if rollback itself fails.
-            let _ = trace_mysql_operation(run_id, "snapshot_rollback", || async {
-                conn.query_drop("ROLLBACK").await.map_err(Into::into)
-            })
-            .await;
-        } else {
-            trace_mysql_operation(run_id, "snapshot_commit", || async {
-                conn.query_drop("COMMIT").await.map_err(Into::into)
-            })
-            .await?;
-        }
-        result
-    }
-
-    /// 按变化清单 sequence 读取远端记录，不使用时间戳。
-    pub async fn read_sync_changes_after(
-        &self,
-        sequence: u64,
-        limit: u32,
-        run_id: Option<&str>,
-    ) -> Result<crate::RemoteReadBatch> {
-        let operation_started = Instant::now();
-        let pool = self.get_pool().await?;
-        let mut conn = pool.get_conn().await?;
-        trace_mysql_operation(run_id, "incremental_set_isolation", || async {
-            conn.query_drop("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                .await
-                .map_err(Into::into)
-        })
-        .await?;
-        trace_mysql_operation(run_id, "incremental_start_snapshot", || async {
-            conn.query_drop("START TRANSACTION WITH CONSISTENT SNAPSHOT")
-                .await
-                .map_err(Into::into)
-        })
-        .await?;
-        let result: Result<crate::RemoteReadBatch> = async {
-            let changes: Vec<RemoteChange> = trace_mysql_operation(run_id, "incremental_read_changes", || async {
-                conn.exec_map("SELECT sequence, entity_type, entity_id, version FROM sync_changes WHERE sequence > :sequence ORDER BY sequence LIMIT :limit", mysql_async::params! { "sequence" => sequence, "limit" => limit }, |(sequence, entity_type, entity_id, version)| RemoteChange { sequence, entity_type, entity_id, version }).await.map_err(Into::into)
-            }).await?;
-            let change_count = changes.len();
-            let folded = fold_changes(changes, sequence);
-            if let Some(run_id) = run_id {
-                log::info!(
-                    "[Sync][run={run_id}][stage=mysql] event=progress elapsed_ms={} operation=incremental_read_changes changes={} folded={} to_sequence={}",
-                    operation_started.elapsed().as_millis(),
-                    change_count,
-                    folded.0.len(),
-                    folded.1
-                );
-            }
-            let last_sequence = folded.1;
-            let mut records = Vec::new();
-            for change in folded.0 {
-                let entity = SyncEntityType::ALL.into_iter().find(|e| e.as_str() == change.entity_type).ok_or_else(|| anyhow!("unknown remote entity type"))?;
-                let operation = format!("incremental_read_entity_rows_{}", entity.as_str());
-                let rows = trace_mysql_operation(run_id, &operation, || async {
-                    read_entity_rows(&mut conn, entity, Some(&change.entity_id)).await
-                }).await?;
-                let row = rows.into_iter().next().ok_or_else(|| anyhow!("remote entity disappeared"))?;
-                if row.version != i64::from(change.version) { return Err(anyhow!("remote entity version changed during download")); }
-                records.push(row);
-            }
-            Ok(crate::RemoteReadBatch { records, last_sequence: last_sequence as i64 })
-        }.await;
-        if result.is_err() {
-            let _ = trace_mysql_operation(run_id, "incremental_rollback", || async {
-                conn.query_drop("ROLLBACK").await.map_err(Into::into)
-            })
-            .await;
-        } else {
-            trace_mysql_operation(run_id, "incremental_commit", || async {
-                conn.query_drop("COMMIT").await.map_err(Into::into)
-            })
-            .await?;
-        }
-        result
+        finish_read_snapshot(&mut conn, result, run_id).await
     }
 
     /// 安全写入一个完整实体：版本检查、业务列写入和变化清单写入共享一个事务。
@@ -737,44 +736,48 @@ impl MySqlManager {
             })
             .await?;
         }
-        trace_mysql_operation(run_id, "upload_change_log_write", || async {
-            tx.exec_drop(
-                "INSERT INTO sync_changes (entity_type, entity_id, version)
-             VALUES (:entity_type, :entity_id, :version)",
-                mysql_async::params! {
-                    "entity_type" => entity.as_str(),
-                    "entity_id" => entity_id,
-                    "version" => new_version,
-                },
-            )
-            .await
-            .map_err(Into::into)
-        })
-        .await?;
-        let sequence = tx.last_insert_id().unwrap_or_default();
         trace_mysql_operation(run_id, "upload_commit", || async {
             tx.commit().await.map_err(Into::into)
         })
         .await?;
         Ok(VersionedWriteResult::Applied {
-            sequence,
             version: new_version,
         })
     }
 }
 
-fn fold_changes(changes: Vec<RemoteChange>, input: u64) -> (Vec<RemoteChange>, u64) {
-    let last_sequence = changes.last().map(|c| c.sequence).unwrap_or(input);
-    let mut folded = std::collections::HashMap::<(String, String), RemoteChange>::new();
-    for change in changes {
-        folded.insert(
-            (change.entity_type.clone(), change.entity_id.clone()),
-            change,
-        );
+async fn begin_read_snapshot(conn: &mut mysql_async::Conn, run_id: Option<&str>) -> Result<()> {
+    trace_mysql_operation(run_id, "read_snapshot_isolation", || async {
+        conn.query_drop("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .await
+            .map_err(Into::into)
+    })
+    .await?;
+    trace_mysql_operation(run_id, "read_snapshot_begin", || async {
+        conn.query_drop("START TRANSACTION WITH CONSISTENT SNAPSHOT")
+            .await
+            .map_err(Into::into)
+    })
+    .await
+}
+
+async fn finish_read_snapshot<T>(
+    conn: &mut mysql_async::Conn,
+    result: Result<T>,
+    run_id: Option<&str>,
+) -> Result<T> {
+    if result.is_err() {
+        let _ = trace_mysql_operation(run_id, "read_snapshot_rollback", || async {
+            conn.query_drop("ROLLBACK").await.map_err(Into::into)
+        })
+        .await;
+    } else {
+        trace_mysql_operation(run_id, "read_snapshot_commit", || async {
+            conn.query_drop("COMMIT").await.map_err(Into::into)
+        })
+        .await?;
     }
-    let mut values = folded.into_values().collect::<Vec<_>>();
-    values.sort_by_key(|c| c.sequence);
-    (values, last_sequence)
+    result
 }
 
 async fn read_entity_rows(
@@ -820,6 +823,14 @@ async fn read_entity_rows(
             params,
         )
         .await?;
+    decode_entity_rows(entity, rows)
+}
+
+fn decode_entity_rows(
+    entity: SyncEntityType,
+    rows: Vec<mysql_async::Row>,
+) -> Result<Vec<crate::RemoteRecord>> {
+    let (_, _, columns) = entity_spec(entity);
     let mut records = Vec::new();
     for (batch_index, row) in rows.into_iter().enumerate() {
         let mut payload = serde_json::Map::new();
@@ -844,7 +855,8 @@ async fn read_entity_rows(
             version: canonical_payload
                 .get("version")
                 .and_then(JsonValue::as_i64)
-                .unwrap_or_default(),
+                .filter(|version| *version > 0)
+                .ok_or_else(|| anyhow!("invalid remote record version"))?,
             payload: canonical_payload,
         });
     }
@@ -979,17 +991,14 @@ fn typed_params(value: &JsonValue, columns: &[&str], version: i32) -> Params {
 #[cfg(test)]
 mod tests {
     use super::{
-        MYSQL_SYNC_OPERATIONS, MySqlValue, RemoteAnnotationPayload, RemoteChange, SyncEntityType,
-        entity_spec, fold_changes, mysql_error_category, mysql_value, next_remote_version,
-        normalized_fields, validate_fields,
+        MySqlValue, RemoteAnnotationPayload, SyncEntityType, entity_spec, mysql_error_category,
+        mysql_value, next_remote_version, normalized_fields, validate_fields,
     };
     use models::{Annotation, AnnotationColor, AnnotationKind};
     use serde_json::Value as JsonValue;
 
     #[test]
-    fn mysql_operation_context_is_closed_and_errors_are_classified_without_text() {
-        assert!(MYSQL_SYNC_OPERATIONS.contains(&"incremental_read_changes"));
-        assert!(MYSQL_SYNC_OPERATIONS.contains(&"incremental_read_entity_rows"));
+    fn mysql_errors_are_classified_without_exposing_text() {
         assert_eq!(
             mysql_error_category(&anyhow::anyhow!("Query is not read-only for secret-entity")),
             "read_only"
@@ -1121,46 +1130,6 @@ mod tests {
             serde_json::json!({"literature_type":"article", "publication":null}),
         );
         assert_eq!(without_publication["publication_id"], JsonValue::Null);
-    }
-
-    #[test]
-    fn change_folding_keeps_latest_per_entity_and_original_position() {
-        let changes = vec![
-            RemoteChange {
-                sequence: 4,
-                entity_type: "tags".into(),
-                entity_id: "id=x".into(),
-                version: 1,
-            },
-            RemoteChange {
-                sequence: 7,
-                entity_type: "tags".into(),
-                entity_id: "id=x".into(),
-                version: 2,
-            },
-            RemoteChange {
-                sequence: 9,
-                entity_type: "folders".into(),
-                entity_id: "id=f".into(),
-                version: 1,
-            },
-        ];
-        let (folded, position) = fold_changes(changes, 3);
-        assert_eq!(position, 9);
-        assert_eq!(folded.len(), 2);
-        assert_eq!(
-            folded
-                .iter()
-                .find(|c| c.entity_type == "tags")
-                .unwrap()
-                .version,
-            2
-        );
-    }
-
-    #[test]
-    fn empty_change_folding_preserves_input_position() {
-        assert_eq!(fold_changes(Vec::new(), 11).1, 11);
     }
 
     #[test]

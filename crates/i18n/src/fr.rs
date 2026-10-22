@@ -2,6 +2,15 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::SyncRecheckRequired => {
+            "La synchronisation des pièces jointes doit être revérifiée"
+        }
+        I18nKey::SyncCancelled => "Attente annulée",
+
+        I18nKey::SyncQueued => "En attente de la synchronisation précédente",
+        I18nKey::SyncCancelWaiting => "Annuler l’attente",
+        I18nKey::SyncChooseDirection => "Choisir le sens",
+
         I18nKey::WebDavSwitchTitle
         | I18nKey::WebDavSwitchDescription
         | I18nKey::WebDavSwitchUseLocal
@@ -192,6 +201,89 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncRunning => "Synchronisation…",
         I18nKey::SyncSetupRequired => "Configurer la destination de synchronisation",
         I18nKey::SyncDetails => "Détails",
+        I18nKey::SyncOperationFailed => {
+            "Échec de la synchronisation. Réessayez ou consultez les journaux."
+        }
+        I18nKey::SyncTargetChanged => {
+            "La destination ou les paramètres ont changé. Enregistrez et confirmez à nouveau."
+        }
+        I18nKey::SyncLocalChanged => {
+            "Les données locales ont changé. Vérifiez et confirmez à nouveau."
+        }
+        I18nKey::SyncRemoteChanged => {
+            "Les données distantes ont changé ou leur version est incertaine. Vérifiez à nouveau."
+        }
+        I18nKey::SyncUnsupported => {
+            "Ce service ne prend pas en charge cette opération sécurisée. Aucune écriture effectuée."
+        }
+        I18nKey::SyncLocalUnavailable => {
+            "Le fichier ou l’enregistrement local est indisponible. Vérifiez et réessayez."
+        }
+        I18nKey::SyncRemoteRecordMissing => {
+            "Des enregistrements attendus sont absents du serveur. Les données locales sont conservées. Vérifiez la destination et confirmez à nouveau le sens si nécessaire."
+        }
+        I18nKey::SyncRemoteMissing => {
+            "Le fichier distant est absent. Les données locales ont été conservées."
+        }
+        I18nKey::SyncConflictMissing => "Ce conflit n’existe plus. Actualisez l’état.",
+        I18nKey::SyncSetupInterrupted => {
+            "Le changement de destination a été interrompu ou remplacé. Confirmez à nouveau."
+        }
+        I18nKey::SyncSetupComplete => "Destination de synchronisation changée",
+        I18nKey::SyncTestDatabaseFirst => "Testez d’abord les paramètres de base de données",
+        I18nKey::SyncTestWebDavFirst => "Testez d’abord les paramètres WebDAV actuels",
+        I18nKey::SyncAuthorizeDriveFirst => "Autorisez d’abord les paramètres Google Drive actuels",
+        I18nKey::SyncKeepLocal => "Conserver la version locale",
+        I18nKey::SyncTakeRemote => "Utiliser la version distante",
+        I18nKey::SyncErrorBackend => {
+            "Le service de synchronisation est désactivé ou mal configuré."
+        }
+        I18nKey::SyncErrorList => {
+            "Impossible de lire les fichiers distants. Vérifiez la connexion et réessayez."
+        }
+        I18nKey::SyncErrorTransfer => {
+            "Le transfert n’a pas abouti. Vérifiez la connexion ou les autorisations."
+        }
+        I18nKey::SyncErrorSummary => {
+            "Impossible d’enregistrer le résultat. Vérifiez le stockage local."
+        }
+        I18nKey::SyncConfirmClearLocalDb => {
+            "Attention : cliquez à nouveau sous 30 secondes pour vider la base locale"
+        }
+        I18nKey::SyncConfirmClearLocalFiles => {
+            "Attention : cliquez à nouveau sous 30 secondes pour supprimer les fichiers locaux"
+        }
+        I18nKey::SyncConfirmClearRemoteDb => {
+            "Attention : cliquez à nouveau sous 30 secondes pour vider la base distante"
+        }
+        I18nKey::SyncConfirmClearRemoteFiles => {
+            "Attention : cliquez à nouveau sous 30 secondes pour supprimer les fichiers distants"
+        }
+        I18nKey::SyncLocalDbCleared => "Base locale vidée",
+        I18nKey::SyncLocalFilesTrashed => "Fichiers locaux déplacés dans la corbeille",
+        I18nKey::SyncMaintenanceStarted => "Opération démarrée ; consultez les journaux : {}",
+        I18nKey::SyncLocalCheckComplete => {
+            "Vérification terminée : {} fichiers vérifiés, {} manquants"
+        }
+        I18nKey::SyncRemoteVersion => "Version distante",
+        I18nKey::SyncLocalHash => "Somme de contrôle locale",
+        I18nKey::SyncFieldOther => "Autre champ",
+        I18nKey::SyncFieldName => "Nom",
+        I18nKey::SyncFieldRead => "Lu",
+        I18nKey::SyncFieldAdded => "Ajouté à la bibliothèque",
+        I18nKey::SyncFieldDeleted => "Supprimé",
+        I18nKey::SyncFieldSize => "Taille du fichier",
+        I18nKey::SyncFieldOrder => "Ordre",
+        I18nKey::SyncFieldDate => "Date",
+        I18nKey::SyncFieldInterval => "Intervalle d’actualisation",
+        I18nKey::SyncFieldReference => "Enregistrement lié",
+        I18nKey::SyncFieldGeometry => "Position et plage",
+        I18nKey::SyncFieldColor => "Couleur",
+        I18nKey::SyncFieldRating => "Évaluation",
+        I18nKey::SyncYes => "Oui",
+        I18nKey::SyncNo => "Non",
+        I18nKey::SyncReadingStatus => "État de lecture",
+        I18nKey::SyncToRead => "À lire",
         I18nKey::Sync => "Synchronisation",
         I18nKey::About => "À propos",
         I18nKey::Cancel => "Annuler",

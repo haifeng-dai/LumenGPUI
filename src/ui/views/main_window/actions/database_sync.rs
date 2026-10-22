@@ -1,9 +1,10 @@
 use crate::ui::dialogs::sync_setup::{SyncSetupTarget, sync_setup_content, sync_setup_dialog};
+use crate::ui::dialogs::sync_status::sync_error_message;
 use crate::ui::notification::{NotificationType, show_notification};
 use gpui::prelude::*;
 use gpui::{FontWeight, SharedString, Window, div, px};
 use gpui_component::{
-    ActiveTheme, WindowExt,
+    ActiveTheme, Disableable, WindowExt,
     button::{Button, ButtonVariants},
     h_flex, v_flex,
 };
@@ -12,45 +13,13 @@ use models::sync::SyncConflict;
 use services::{
     app::MainApp,
     database_sync::{DatabaseSetupDirection, DatabaseSyncTarget},
-    sync::{DatabaseSyncStatus, FileSyncErrorKind, FileSyncStatus},
+    sync::{DatabaseSyncStatus, FileSyncStatus},
 };
 use std::sync::Arc;
 
 impl super::super::MainWindow {
     pub(crate) fn open_sync_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::ui::dialogs::sync_status::{SyncStatusDialog, needs_attention};
-        let enabled = self
-            .app
-            .config
-            .lock()
-            .map(|config| {
-                config.database.use_remote || config.webdav.enabled || config.google_drive.enabled
-            })
-            .unwrap_or(false);
-        if !enabled {
-            self.open_settings_modal(cx, Some(crate::ui::views::settings::SettingsTab::Sync));
-            return;
-        }
-        let (db, file) = match self.app.sync_state.lock() {
-            Ok(state) => (
-                state.database_sync_status.clone(),
-                state.file_sync_status.clone(),
-            ),
-            Err(_) => return,
-        };
-        let flags = self.app.sync_composite_flags();
-        if !flags.running
-            && !needs_attention(&db, &file)
-            && flags.file_conflict_count == 0
-            && flags.database_conflict_count == 0
-            && flags.unrecoverable_count == 0
-        {
-            let app = self.app.clone();
-            crate::RUNTIME.spawn(async move {
-                app.sync_service.force_sync().await;
-            });
-            return;
-        }
+        use crate::ui::dialogs::sync_status::SyncStatusDialog;
         let app = self.app.clone();
         let owner = cx.entity();
         let lang = app.current_language();
@@ -75,16 +44,66 @@ impl super::super::MainWindow {
             self.open_file_sync_conflicts(window, cx);
         } else if matches!(
             status,
-            FileSyncStatus::InitializationRequired
-                | FileSyncStatus::UnidentifiedRemote
-                | FileSyncStatus::WaitingForDatabaseSetup
-                | FileSyncStatus::Error(FileSyncErrorKind::PreflightFailed)
+            FileSyncStatus::InitializationRequired | FileSyncStatus::UnidentifiedRemote
         ) {
-            self.open_settings_modal(cx, Some(crate::ui::views::settings::SettingsTab::Sync));
+            self.open_attachment_setup(window, cx);
         } else {
-            // Details are already shown in the overview; no file-only retry shortcut.
-            self.open_sync_action(window, cx);
+            self.app.sync_service.request_attachment_sync();
         }
+    }
+
+    fn open_attachment_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let app = self.app.clone();
+        let generation = app.sync_service.configuration_generation();
+        let label = {
+            let config = app.config.lock().unwrap();
+            format!("{} / {}", config.webdav.endpoint, config.webdav.remote_path)
+        };
+        window.open_dialog(cx, move |dialog, _, _| {
+            let app = app.clone();
+            let label = label.clone();
+            sync_setup_dialog(dialog).content(move |content, _, cx| {
+                let app = app.clone();
+                content.child(sync_setup_content(
+                    SyncSetupTarget::WebDav(label.clone()),
+                    None,
+                    app.current_language(),
+                    move |use_local, window, cx| {
+                        let app = app.clone();
+                        let direction = if use_local {
+                            models::file_sync::WebDavSetupDirection::UseLocal
+                        } else {
+                            models::file_sync::WebDavSetupDirection::UseRemote
+                        };
+                        let completion = app
+                            .sync_service
+                            .confirm_attachment_setup(generation, direction);
+                        cx.spawn(async move |cx| {
+                            let result = completion
+                                .await
+                                .unwrap_or(Err(services::sync::SyncError::SetupInterrupted));
+                            cx.update(|cx| {
+                                if let Err(error) = result
+                                    && error != services::sync::SyncError::Cancelled
+                                {
+                                    show_notification(
+                                        NotificationType::Error,
+                                        crate::ui::dialogs::sync_status::sync_error_text(
+                                            error,
+                                            app.current_language(),
+                                        ),
+                                        cx,
+                                    );
+                                }
+                            });
+                        })
+                        .detach();
+                        window.close_dialog(cx);
+                    },
+                    cx,
+                ))
+            })
+        });
     }
 
     pub(crate) fn open_database_sync_action(
@@ -102,8 +121,7 @@ impl super::super::MainWindow {
                 self.open_database_sync_summary(window, cx)
             }
             DatabaseSyncStatus::Idle | DatabaseSyncStatus::Error(_) => {
-                let app = self.app.clone();
-                crate::RUNTIME.spawn(async move { app.sync_service.force_sync().await });
+                self.app.sync_service.request_database_sync();
             }
             DatabaseSyncStatus::Syncing => {}
         }
@@ -113,7 +131,11 @@ impl super::super::MainWindow {
         let target = match self.app.database_sync_target() {
             Ok(target) => target,
             Err(error) => {
-                show_notification(NotificationType::Error, error.to_string(), cx);
+                show_notification(
+                    NotificationType::Error,
+                    sync_error_message(&error, self.app.current_language()),
+                    cx,
+                );
                 return;
             }
         };
@@ -162,21 +184,25 @@ impl super::super::MainWindow {
     ) {
         let app = self.app.clone();
         let lang = app.current_language();
-        show_notification(
-            NotificationType::Info,
-            t(I18nKey::DatabaseSyncInProgress, lang),
-            cx,
-        );
+        show_notification(NotificationType::Info, t(I18nKey::SyncQueued, lang), cx);
         // 关闭内部弹窗后，覆盖及结果通知继续运行。
+        let completion = app.confirm_database_setup(target, direction);
         cx.spawn(async move |_, cx| {
-            let result = app.confirm_database_setup(target, direction).await;
+            let result = completion
+                .await
+                .unwrap_or(Err(services::sync::SyncError::SetupInterrupted));
             cx.update(|cx| match result {
                 Ok(()) => show_notification(
                     NotificationType::Success,
                     t(I18nKey::DatabaseSyncSetupComplete, lang),
                     cx,
                 ),
-                Err(error) => show_notification(NotificationType::Error, error.to_string(), cx),
+                Err(services::sync::SyncError::Cancelled) => {}
+                Err(error) => show_notification(
+                    NotificationType::Error,
+                    crate::ui::dialogs::sync_status::sync_error_text(error, lang),
+                    cx,
+                ),
             });
         })
         .detach();
@@ -187,7 +213,11 @@ impl super::super::MainWindow {
         let conflicts = match self.app.list_database_sync_conflicts() {
             Ok(conflicts) => conflicts,
             Err(error) => {
-                show_notification(NotificationType::Error, error.to_string(), cx);
+                show_notification(
+                    NotificationType::Error,
+                    sync_error_message(&error, self.app.current_language()),
+                    cx,
+                );
                 return;
             }
         };
@@ -256,6 +286,13 @@ impl super::super::MainWindow {
                             );
                         }
                     }
+                    if summary.remote_missing {
+                        stats = stats.child(
+                            div()
+                                .text_color(cx.theme().danger)
+                                .child(t(I18nKey::SyncRemoteRecordMissing, lang)),
+                        );
+                    }
                     let app = app.clone();
                     content
                         .child(
@@ -274,10 +311,7 @@ impl super::super::MainWindow {
                                             .label(t(I18nKey::Retry, lang))
                                             .primary()
                                             .on_click(move |_, window, cx| {
-                                                let app = app.clone();
-                                                crate::RUNTIME.spawn(async move {
-                                                    app.sync_service.force_sync().await
-                                                });
+                                                app.sync_service.request_database_sync();
                                                 window.close_dialog(cx);
                                             }),
                                     ),
@@ -293,7 +327,11 @@ impl super::super::MainWindow {
         let conflicts = match self.app.list_attachment_file_conflicts() {
             Ok(conflicts) => conflicts,
             Err(error) => {
-                show_notification(NotificationType::Error, error.to_string(), cx);
+                show_notification(
+                    NotificationType::Error,
+                    sync_error_message(&error, self.app.current_language()),
+                    cx,
+                );
                 return;
             }
         };
@@ -349,7 +387,7 @@ impl Render for FileSyncConflictDialog {
                 let reason = match c.reason.as_str() {
                     "file_conflict" => t(I18nKey::SyncConflicts, lang).to_string(),
                     "unknown_divergence" => t(I18nKey::SyncUnknownDivergence, lang).to_string(),
-                    other => other.to_string(),
+                    _ => t(I18nKey::FileSyncNeedsAttention, lang).to_string(),
                 };
                 let att_id = c.attachment_id.clone();
                 let att_id2 = c.attachment_id.clone();
@@ -385,8 +423,10 @@ impl Render for FileSyncConflictDialog {
                     )
                     .child(div().text_xs().text_color(theme.muted_foreground).child(
                         SharedString::from(format!(
-                            "remote={} local_hash={short_hash}",
-                            c.remote_version
+                            "{}: {} · {}: {short_hash}",
+                            t(I18nKey::SyncRemoteVersion, lang),
+                            c.remote_version,
+                            t(I18nKey::SyncLocalHash, lang)
                         )),
                     ))
                     .child(
@@ -395,7 +435,7 @@ impl Render for FileSyncConflictDialog {
                             .mt_2()
                             .child(
                                 Button::new(SharedString::from(format!("dismiss-{att_id2}")))
-                                    .label("采用本地")
+                                    .label(t(I18nKey::SyncKeepLocal, lang))
                                     .ghost()
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         let app = keep_app.clone();
@@ -415,7 +455,7 @@ impl Render for FileSyncConflictDialog {
                                                     this.update(cx, |_, cx| {
                                                         show_notification(
                                                             NotificationType::Error,
-                                                            format!("采用本地失败: {error}"),
+                                                            sync_error_message(&error, lang),
                                                             cx,
                                                         );
                                                     });
@@ -437,7 +477,7 @@ impl Render for FileSyncConflictDialog {
                             )
                             .child(
                                 Button::new(SharedString::from(format!("remote-{att_id2}")))
-                                    .label("采用远端")
+                                    .label(t(I18nKey::SyncTakeRemote, lang))
                                     .ghost()
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         let app = remote_app.clone();
@@ -457,7 +497,7 @@ impl Render for FileSyncConflictDialog {
                                                     this.update(cx, |_, cx| {
                                                         show_notification(
                                                             NotificationType::Error,
-                                                            format!("采用远端失败: {error}"),
+                                                            sync_error_message(&error, lang),
                                                             cx,
                                                         );
                                                     });
@@ -499,7 +539,7 @@ impl Render for FileSyncConflictDialog {
                                                     this.update(cx, |_, cx| {
                                                         show_notification(
                                                             NotificationType::Error,
-                                                            format!("重新检查失败: {error}"),
+                                                            sync_error_message(&error, lang),
                                                             cx,
                                                         );
                                                     });
@@ -535,11 +575,57 @@ impl Render for FileSyncConflictDialog {
 struct DatabaseSyncConflictDialog {
     app: Arc<MainApp>,
     conflicts: Vec<SyncConflict>,
+    pending: std::collections::HashSet<String>,
 }
 
 impl DatabaseSyncConflictDialog {
     fn new(app: Arc<MainApp>, conflicts: Vec<SyncConflict>) -> Self {
-        Self { app, conflicts }
+        Self {
+            app,
+            conflicts,
+            pending: std::collections::HashSet::new(),
+        }
+    }
+    fn resolve_conflict(
+        &mut self,
+        entity_type: String,
+        entity_id: String,
+        use_remote: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let key = format!("{entity_type}-{entity_id}");
+        if !self.pending.insert(key.clone()) {
+            return;
+        }
+        let completion = if use_remote {
+            self.app
+                .choose_remote_database_conflict(&entity_type, &entity_id)
+        } else {
+            self.app
+                .keep_local_database_conflict(&entity_type, &entity_id)
+        };
+        let lang = self.app.current_language();
+        cx.notify();
+        cx.spawn(async move |dialog, cx| {
+            let result = completion
+                .await
+                .unwrap_or(Err(services::sync::SyncError::SetupInterrupted));
+            let _ = dialog.update(cx, |dialog, cx| {
+                dialog.pending.remove(&key);
+                match result {
+                    Ok(()) => dialog.conflicts.retain(|entry| {
+                        entry.entity_type != entity_type || entry.entity_id != entity_id
+                    }),
+                    Err(error) => show_notification(
+                        NotificationType::Error,
+                        crate::ui::dialogs::sync_status::sync_error_text(error, lang),
+                        cx,
+                    ),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -547,7 +633,6 @@ impl Render for DatabaseSyncConflictDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let lang = self.app.current_language();
-        let app = self.app.clone();
         let this = cx.entity().downgrade();
         v_flex()
             .id("database-sync-conflict-list")
@@ -560,8 +645,6 @@ impl Render for DatabaseSyncConflictDialog {
                 let entity_id = conflict.entity_id.clone();
                 let local_entity_type = entity_type.clone();
                 let local_entity_id = entity_id.clone();
-                let remote_app = app.clone();
-                let local_app = app.clone();
                 let remote_this = this.clone();
                 let local_this = this.clone();
                 let key = format!("{}-{}", conflict.entity_type, conflict.entity_id);
@@ -613,14 +696,33 @@ impl Render for DatabaseSyncConflictDialog {
                             "volume" => t(I18nKey::Volume, lang),
                             "issue" => t(I18nKey::Issue, lang),
                             "pages" => t(I18nKey::Pages, lang),
-                            _ => field.as_str(),
+                            "name" => t(I18nKey::SyncFieldName, lang),
+                            "is_read" => t(I18nKey::SyncFieldRead, lang),
+                            "is_added_to_library" => t(I18nKey::SyncFieldAdded, lang),
+                            "is_deleted" => t(I18nKey::SyncFieldDeleted, lang),
+                            "file_size" => t(I18nKey::SyncFieldSize, lang),
+                            "file_name" => t(I18nKey::Attachment, lang),
+                            "is_main" => t(I18nKey::MainFile, lang),
+                            "sort_order" => t(I18nKey::SyncFieldOrder, lang),
+                            "published_at" | "last_updated_at" => t(I18nKey::SyncFieldDate, lang),
+                            "update_interval" => t(I18nKey::SyncFieldInterval, lang),
+                            "folder_type" | "feed_type" | "kind" => t(I18nKey::Type, lang),
+                            "content" | "note" => t(I18nKey::Notes, lang),
+                            "color" => t(I18nKey::SyncFieldColor, lang),
+                            "rating" => t(I18nKey::SyncFieldRating, lang),
+                            "reading_status" => t(I18nKey::SyncReadingStatus, lang),
+                            "range" | "rect_x" | "rect_y" | "rect_w" | "rect_h" | "page" => {
+                                t(I18nKey::SyncFieldGeometry, lang)
+                            }
+                            key if key.ends_with("_id") => t(I18nKey::SyncFieldReference, lang),
+                            _ => t(I18nKey::SyncFieldOther, lang),
                         };
                         field_diff.push_str(&format!(
                             "{label}\n{}: {}\n{}: {}\n",
                             t(I18nKey::LocalData, lang),
-                            conflict_display_value(local),
+                            conflict_field_value(&field, local, lang),
                             t(I18nKey::RemoteData, lang),
-                            conflict_display_value(remote)
+                            conflict_field_value(&field, remote, lang)
                         ));
                     }
                 }
@@ -670,29 +772,16 @@ impl Render for DatabaseSyncConflictDialog {
                                 Button::new(SharedString::from(format!("remote-{key}")))
                                     .label(t(I18nKey::UseRemoteDatabase, lang))
                                     .primary()
+                                    .disabled(self.pending.contains(&key))
                                     .on_click(move |_, _, cx| {
-                                        if let Err(error) = remote_app
-                                            .choose_remote_database_conflict(
-                                                &local_entity_type,
-                                                &local_entity_id,
-                                            )
-                                        {
-                                            log::error!("choose remote conflict failed: {error:#}");
-                                            show_notification(
-                                                NotificationType::Error,
-                                                format!("使用远端失败: {error}"),
-                                                cx,
-                                            );
-                                            // UI-001: 失败不得关闭窗口
-                                            return;
-                                        }
-                                        if let Some(this) = remote_this.upgrade() {
-                                            this.update(cx, |dialog, cx| {
-                                                dialog.conflicts.retain(|entry| {
-                                                    entry.entity_type != local_entity_type
-                                                        || entry.entity_id != local_entity_id
-                                                });
-                                                cx.notify();
+                                        if let Some(dialog) = remote_this.upgrade() {
+                                            dialog.update(cx, |dialog, cx| {
+                                                dialog.resolve_conflict(
+                                                    local_entity_type.clone(),
+                                                    local_entity_id.clone(),
+                                                    true,
+                                                    cx,
+                                                )
                                             });
                                         }
                                     }),
@@ -701,25 +790,16 @@ impl Render for DatabaseSyncConflictDialog {
                                 Button::new(SharedString::from(format!("local-{key}")))
                                     .label(t(I18nKey::LocalData, lang))
                                     .ghost()
+                                    .disabled(self.pending.contains(&key))
                                     .on_click(move |_, _, cx| {
-                                        if let Err(error) = local_app
-                                            .keep_local_database_conflict(&entity_type, &entity_id)
-                                        {
-                                            log::error!("keep local conflict failed: {error:#}");
-                                            show_notification(
-                                                NotificationType::Error,
-                                                format!("保留本地失败: {error}"),
-                                                cx,
-                                            );
-                                            return;
-                                        }
-                                        if let Some(this) = local_this.upgrade() {
-                                            this.update(cx, |dialog, cx| {
-                                                dialog.conflicts.retain(|entry| {
-                                                    entry.entity_type != entity_type
-                                                        || entry.entity_id != entity_id
-                                                });
-                                                cx.notify();
+                                        if let Some(dialog) = local_this.upgrade() {
+                                            dialog.update(cx, |dialog, cx| {
+                                                dialog.resolve_conflict(
+                                                    entity_type.clone(),
+                                                    entity_id.clone(),
+                                                    false,
+                                                    cx,
+                                                )
                                             });
                                         }
                                     }),
@@ -785,10 +865,19 @@ fn conflict_display_fields(value: serde_json::Value) -> serde_json::Map<String, 
     fields
 }
 
-fn conflict_display_value(value: &serde_json::Value) -> String {
+fn conflict_display_value(value: &serde_json::Value, lang: i18n::Language) -> String {
     use serde_json::Value;
     match value {
         Value::Null => "—".into(),
+        Value::Bool(value) => t(
+            if *value {
+                I18nKey::SyncYes
+            } else {
+                I18nKey::SyncNo
+            },
+            lang,
+        )
+        .into(),
         Value::String(text) => text.clone(),
         Value::Array(items) => items
             .iter()
@@ -800,16 +889,58 @@ fn conflict_display_value(value: &serde_json::Value) -> String {
                         .collect::<Vec<_>>()
                         .join(" ")
                 } else {
-                    conflict_display_value(item)
+                    conflict_display_value(item, lang)
                 }
             })
             .collect::<Vec<_>>()
             .join("; "),
         Value::Object(fields) => fields
             .iter()
-            .map(|(key, value)| format!("{key}: {}", conflict_display_value(value)))
+            .map(|(_, value)| conflict_display_value(value, lang))
             .collect::<Vec<_>>()
             .join(", "),
         _ => value.to_string(),
     }
+}
+
+fn conflict_field_value(field: &str, value: &serde_json::Value, lang: i18n::Language) -> String {
+    use i18n::LiteratureTypeExt;
+    if field == "type"
+        && let Ok(kind) = serde_json::from_value::<models::LiteratureType>(value.clone())
+    {
+        return t(kind.i18n_key(), lang).into();
+    }
+    if field == "kind"
+        && let Some(kind) = value.as_str()
+    {
+        let key = match kind {
+            "Highlight" => Some(I18nKey::Highlight),
+            "Underline" => Some(I18nKey::Underline),
+            "Rectangle" => Some(I18nKey::RectangleAnnotation),
+            _ => None,
+        };
+        if let Some(key) = key {
+            return t(key, lang).into();
+        }
+    }
+    if field == "reading_status"
+        && let Some(status) = value.as_str()
+    {
+        let key = match status {
+            "Unread" => Some(I18nKey::Unread),
+            "ToRead" => Some(I18nKey::SyncToRead),
+            "Reading" => Some(I18nKey::StatusReading),
+            "Read" => Some(I18nKey::StatusRead),
+            _ => None,
+        };
+        if let Some(key) = key {
+            return t(key, lang).into();
+        }
+    }
+    if field == "color"
+        && let Ok(color) = serde_json::from_value::<models::AnnotationColor>(value.clone())
+    {
+        return color.to_hex().into();
+    }
+    conflict_display_value(value, lang)
 }

@@ -9,15 +9,12 @@
 //! `notify_data` 仅发 `DataChanged`（与 `MainApp::data_changed_notify` 语义一致，
 //! 不再顺带 `request_sync`，避免同步成功后无限重触发）。
 
-use crate::database_sync::{
-    DatabaseSetupDirection, DatabaseSyncRunResult, DatabaseSyncService, DatabaseSyncTarget,
-    DownloadResult,
-};
+use crate::database_sync::{DatabaseSetupDirection, DatabaseSyncService, DatabaseSyncTarget};
 use crate::runtime::RUNTIME;
+use crate::sync::SyncError;
 use crate::sync::attachments::{FileLibraryPreflight, FileRoundSummary, FileSyncService};
 use crate::sync::progress::{
-    DatabaseDisposition, DatabaseSyncStatus, FileMutationPolicy, FileSyncErrorKind, FileSyncStatus,
-    FileSyncSummaryView, SyncStateInner,
+    DatabaseSyncStatus, FileSyncErrorKind, FileSyncStatus, FileSyncSummaryView, SyncStateInner,
 };
 use anyhow::Result;
 use database::Database;
@@ -38,6 +35,7 @@ struct SyncRunLog {
     run_id: String,
     started_at: Instant,
     /// 测试观察点：记录每条事件的原始文本；生产路径不读取，仅用于确定性验证。
+    #[cfg(test)]
     recorded: Option<Arc<std::sync::Mutex<Vec<String>>>>,
 }
 
@@ -46,6 +44,7 @@ impl SyncRunLog {
         Self {
             run_id: Uuid::new_v4().simple().to_string()[..8].to_string(),
             started_at: Instant::now(),
+            #[cfg(test)]
             recorded: None,
         }
     }
@@ -74,6 +73,7 @@ impl SyncRunLog {
             )
         };
         info!("{line}");
+        #[cfg(test)]
         if let Some(recorded) = &self.recorded
             && let Ok(mut entries) = recorded.lock()
         {
@@ -106,7 +106,7 @@ fn apply_persistent_file_conflict_overlay(
         return status;
     }
     match status {
-        FileSyncStatus::WaitingForDatabaseSetup
+        FileSyncStatus::NeedsRecheck
         | FileSyncStatus::InitializationRequired
         | FileSyncStatus::UnidentifiedRemote
         | FileSyncStatus::Disabled
@@ -124,7 +124,7 @@ fn overall_outcome(status: &FileSyncStatus) -> &'static str {
         FileSyncStatus::Waiting => "waiting",
         FileSyncStatus::Error(_) => "failed",
         FileSyncStatus::Disabled => "disabled",
-        FileSyncStatus::WaitingForDatabaseSetup => "waiting_database_setup",
+        FileSyncStatus::NeedsRecheck => "needs_recheck",
         FileSyncStatus::InitializationRequired => "initialization_required",
         FileSyncStatus::UnidentifiedRemote => "unidentified_remote",
         // Idle/Syncing 不应作为一轮的终态出现，单列以便发现问题
@@ -132,73 +132,50 @@ fn overall_outcome(status: &FileSyncStatus) -> &'static str {
     }
 }
 
-fn database_sync_result_fields(result: &DatabaseSyncRunResult) -> String {
-    let (downloaded, download_conflicts, regressions) = match result.download.as_ref() {
-        Some(DownloadResult::Applied {
-            records,
-            conflicts,
-            version_regressions,
-        }) => (*records, *conflicts, *version_regressions),
-        _ => (0, 0, 0),
-    };
-    let (uploaded, upload_conflicts) = result
-        .upload
-        .as_ref()
-        .map(|value| (value.uploaded, value.conflicts))
-        .unwrap_or_default();
-    let superseded = result
-        .upload
-        .as_ref()
-        .map(|value| value.superseded)
-        .unwrap_or(0);
-    let outcome = if result.setup_required {
-        "setup_required"
-    } else if result.failures == 0 && superseded == 0 && regressions == 0 {
-        "complete"
-    } else {
-        "partial_failure"
-    };
-    format!(
-        "outcome={outcome} downloaded={downloaded} uploaded={uploaded} superseded={superseded} conflicts={} failures={} version_regressions={regressions}",
-        download_conflicts + upload_conflicts,
-        result.failures
-    )
-}
-
-/// 统一协调模式：Full 固定“数据库先、文件后”；FileOnly 仅跑文件轮次。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SyncMode {
-    Full,
-    FileOnly,
-}
-
-/// 协调入口的运行结果：调用方必须消费，Busy 时不得当作已启动。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[must_use]
-pub enum SyncRunOutcome {
-    /// 本轮同步已启动
-    Started,
-    /// 已有同步流程在运行，本轮请求未启动（未覆盖任何状态，也未启动第二轮）
-    SkippedBusy,
-}
-
 #[derive(Debug)]
 struct SyncConfigCandidate {
-    generation: u64,
     config: AppConfig,
     backend_name: String,
     backend_config_json: String,
     on_demand: bool,
     database_setup: Option<(DatabaseSyncTarget, DatabaseSetupDirection)>,
     webdav_setup: Option<WebDavSetupDirection>,
-    setup_completion: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+}
+
+enum SyncRequest {
+    Database,
+    Attachments,
+    DatabaseSetup(DatabaseSyncTarget, DatabaseSetupDirection),
+    WebDavSetup(WebDavSetupDirection),
+    Configure(SyncConfigCandidate),
+    DatabaseConflict {
+        entity_type: String,
+        entity_id: String,
+        use_remote: bool,
+    },
+}
+
+struct QueuedRequest {
+    operation: SyncRequest,
+    generation: u64,
+    completion: tokio::sync::oneshot::Sender<Result<(), SyncError>>,
 }
 
 #[derive(Default)]
-struct PendingConfigState {
-    next_generation: u64,
-    latest: Option<SyncConfigCandidate>,
+struct SyncQueue {
+    requests: std::collections::VecDeque<QueuedRequest>,
     worker_running: bool,
+    generation: u64,
+    active_generation: u64,
+    configuration_pending: bool,
+    database_configuration_pending: bool,
+    file_configuration_pending: bool,
+    database_pending: bool,
+    files_pending: bool,
+    database_again: bool,
+    files_again: bool,
+    database_paused: bool,
+    files_paused: bool,
 }
 
 #[cfg(test)]
@@ -211,13 +188,12 @@ pub struct SyncService {
     pub file_manager: LocalFileManager,
     file_sync: Arc<FileSyncService>,
     database_sync: Arc<DatabaseSyncService>,
-    auto_sync_paused: Arc<Mutex<bool>>,
     sync_trigger: mpsc::Sender<()>,
-    /// 统一协调锁（RAII）：Full 与 FileOnly 共用同一把锁，guard 在整个协调过程中持有，
+    /// 统一协调锁（RAII）：完整同步、配置切换和冲突处理共用同一把锁，guard 在整个协调过程中持有，
     /// 提前返回 / 任务取消 / panic 时自动释放，禁止手工复位 bool。
     coordinator_lock: Arc<Mutex<()>>,
-    /// 同步配置只在持有 coordinator_lock 时应用；连续提交仅保留最新候选。
-    pending_config: Arc<std::sync::Mutex<PendingConfigState>>,
+    /// 数据库、附件与配置请求共用 FIFO 队列；不替换已确认的操作。
+    queue: Arc<std::sync::Mutex<SyncQueue>>,
     /// 共享同步状态（数据库/file 状态真源），由协调器与内部服务共同写入。
     sync_state: Arc<std::sync::Mutex<SyncStateInner>>,
     notify_ui: Arc<dyn Fn() + Send + Sync>,
@@ -280,10 +256,9 @@ impl SyncService {
             file_manager: file_manager.clone(),
             file_sync: Arc::new(file_sync),
             database_sync: Arc::new(database_sync),
-            auto_sync_paused: Arc::new(Mutex::new(false)),
             sync_trigger: tx,
             coordinator_lock: Arc::new(Mutex::new(())),
-            pending_config: Arc::new(std::sync::Mutex::new(PendingConfigState::default())),
+            queue: Arc::new(std::sync::Mutex::new(SyncQueue::default())),
             sync_state: sync_state.clone(),
             notify_ui: notify_ui.clone(),
             notify_data,
@@ -296,7 +271,7 @@ impl SyncService {
     }
 
     /// 排队应用同步相关配置。当前同步轮次继续使用旧配置；worker 取得统一
-    /// 协调锁后才替换 backend/MySQL，并在同一协调链执行一轮 Full。
+    /// 协调锁后才替换 backend/MySQL，仅执行用户确认的对应接入操作。
     pub fn queue_config_update(
         &self,
         config: &AppConfig,
@@ -305,123 +280,373 @@ impl SyncService {
         on_demand: bool,
         database_setup: Option<(DatabaseSyncTarget, DatabaseSetupDirection)>,
         webdav_setup: Option<WebDavSetupDirection>,
-    ) -> Option<tokio::sync::oneshot::Receiver<Result<(), String>>> {
-        let (setup_completion, receiver) = if database_setup.is_some() || webdav_setup.is_some() {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            (Some(tx), Some(rx))
-        } else {
-            (None, None)
+    ) -> Option<tokio::sync::oneshot::Receiver<Result<(), SyncError>>> {
+        let candidate = SyncConfigCandidate {
+            config: config.clone(),
+            backend_name: backend_name.to_string(),
+            backend_config_json: backend_config_json.to_string(),
+            on_demand,
+            database_setup,
+            webdav_setup,
         };
-        let should_start = {
-            let mut pending = self.pending_config.lock().unwrap();
-            pending.next_generation = pending.next_generation.saturating_add(1);
-            let generation = pending.next_generation;
-            pending.latest = Some(SyncConfigCandidate {
+        Some(self.enqueue(SyncRequest::Configure(candidate)))
+    }
+
+    fn enqueue(
+        &self,
+        operation: SyncRequest,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), SyncError>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let start = {
+            let mut queue = self.queue.lock().unwrap();
+            if matches!(operation, SyncRequest::Configure(_)) {
+                if queue.configuration_pending {
+                    let _ = tx.send(Err(SyncError::Busy));
+                    return rx;
+                }
+                if let SyncRequest::Configure(candidate) = &operation {
+                    queue.database_configuration_pending = candidate.database_setup.is_some();
+                    queue.file_configuration_pending = candidate.webdav_setup.is_some();
+                }
+                queue.configuration_pending = true;
+                queue.generation = queue.generation.saturating_add(1);
+            }
+            let pending = match operation {
+                SyncRequest::Database | SyncRequest::DatabaseSetup(..) => {
+                    Some(&mut queue.database_pending)
+                }
+                SyncRequest::Attachments | SyncRequest::WebDavSetup(..) => {
+                    Some(&mut queue.files_pending)
+                }
+                SyncRequest::Configure(_) | SyncRequest::DatabaseConflict { .. } => None,
+            };
+            if let Some(pending) = pending {
+                if *pending {
+                    let _ = tx.send(Err(SyncError::Busy));
+                    return rx;
+                }
+                *pending = true;
+            }
+            if let Ok(mut state) = self.sync_state.lock() {
+                match &operation {
+                    SyncRequest::Database | SyncRequest::DatabaseSetup(..) => {
+                        state.database_queued = true
+                    }
+                    SyncRequest::Attachments | SyncRequest::WebDavSetup(..) => {
+                        state.file_queued = true
+                    }
+                    SyncRequest::Configure(_) | SyncRequest::DatabaseConflict { .. } => {}
+                }
+            }
+            let generation = queue.generation;
+            queue.requests.push_back(QueuedRequest {
+                operation,
                 generation,
-                config: config.clone(),
-                backend_name: backend_name.to_string(),
-                backend_config_json: backend_config_json.to_string(),
-                on_demand,
-                database_setup,
-                webdav_setup,
-                setup_completion,
+                completion: tx,
             });
-            if pending.worker_running {
+            if queue.worker_running {
                 false
             } else {
-                pending.worker_running = true;
+                queue.worker_running = true;
                 true
             }
         };
-
-        if should_start {
-            let manager = self.clone();
-            RUNTIME.spawn(async move { manager.run_config_update_worker().await });
+        (self.notify_ui)();
+        if start {
+            let service = self.clone();
+            RUNTIME.spawn(async move {
+                service.run_request_worker().await;
+            });
         }
-        receiver
+        rx
     }
 
-    async fn run_config_update_worker(self) {
+    pub fn configuration_pending(&self) -> bool {
+        self.queue.lock().unwrap().configuration_pending
+    }
+
+    pub fn configuration_pending_for(&self, files: bool) -> bool {
+        let queue = self.queue.lock().unwrap();
+        if files {
+            queue.file_configuration_pending
+        } else {
+            queue.database_configuration_pending
+        }
+    }
+
+    pub fn configuration_generation(&self) -> u64 {
+        self.queue.lock().unwrap().generation
+    }
+
+    pub fn cancel_waiting(&self, files: bool) {
+        let mut queue = self.queue.lock().unwrap();
+        let mut retained = std::collections::VecDeque::new();
+        while let Some(request) = queue.requests.pop_front() {
+            let cancel = matches!(
+                (&request.operation, files),
+                (
+                    SyncRequest::Database | SyncRequest::DatabaseSetup(..),
+                    false
+                ) | (
+                    SyncRequest::Attachments | SyncRequest::WebDavSetup(..),
+                    true
+                )
+            );
+            if cancel {
+                let _ = request.completion.send(Err(SyncError::Cancelled));
+            } else {
+                retained.push_back(request);
+            }
+        }
+        queue.requests = retained;
+        let queued = queue.requests.iter().any(|request| {
+            matches!(
+                (&request.operation, files),
+                (
+                    SyncRequest::Database | SyncRequest::DatabaseSetup(..),
+                    false
+                ) | (
+                    SyncRequest::Attachments | SyncRequest::WebDavSetup(..),
+                    true
+                )
+            )
+        });
+        if let Ok(mut state) = self.sync_state.lock() {
+            if files {
+                if state.file_queued {
+                    queue.files_pending = queued;
+                    state.file_queued = queued;
+                }
+            } else if state.database_queued {
+                queue.database_pending = queued;
+                state.database_queued = queued;
+            }
+        }
+        drop(queue);
+        (self.notify_ui)();
+    }
+
+    fn enqueue_automatic(&self, files: bool) {
+        {
+            let mut queue = self.queue.lock().unwrap();
+            let pending = if files {
+                queue.files_pending
+            } else {
+                queue.database_pending
+            };
+            if pending {
+                let state = self.sync_state.lock().unwrap();
+                let queued = if files {
+                    state.file_queued
+                } else {
+                    state.database_queued
+                };
+                if !queued {
+                    if files {
+                        queue.files_again = true;
+                    } else {
+                        queue.database_again = true;
+                    }
+                }
+                return;
+            }
+        }
+        drop(self.enqueue(if files {
+            SyncRequest::Attachments
+        } else {
+            SyncRequest::Database
+        }));
+    }
+
+    pub fn request_database_sync(&self) {
+        self.queue.lock().unwrap().database_paused = false;
+        drop(self.enqueue(SyncRequest::Database));
+    }
+    pub fn request_attachment_sync(&self) {
+        self.queue.lock().unwrap().files_paused = false;
+        drop(self.enqueue(SyncRequest::Attachments));
+    }
+
+    async fn run_request_worker(self) {
         loop {
+            {
+                let mut queue = self.queue.lock().unwrap();
+                if queue.requests.is_empty() {
+                    queue.worker_running = false;
+                    return;
+                }
+            }
             let guard = self.coordinator_lock.lock().await;
-            let candidate = {
-                let mut pending = self.pending_config.lock().unwrap();
-                match pending.latest.take() {
-                    Some(candidate) => candidate,
+            let request = {
+                let mut queue = self.queue.lock().unwrap();
+                match queue.requests.pop_front() {
+                    Some(request) => request,
                     None => {
-                        pending.worker_running = false;
                         drop(guard);
-                        return;
+                        continue;
                     }
                 }
             };
-
-            info!(
-                "存储管理: 应用同步配置候选 generation={}",
-                candidate.generation
+            let database = matches!(
+                request.operation,
+                SyncRequest::Database | SyncRequest::DatabaseSetup(..)
             );
-            let backend =
-                file::create_backend(&candidate.backend_name, &candidate.backend_config_json);
-            self.file_sync.swap_backend(backend).await;
-            self.file_sync.set_on_demand(candidate.on_demand);
-            self.database_sync.update_config(&candidate.config);
-            if candidate.database_setup.is_some() || candidate.webdav_setup.is_some() {
-                *self.auto_sync_paused.lock().await = true;
-                let result: Result<()> = async {
-                    if let Some((target, direction)) = candidate.database_setup
-                        && let Err(error) =
-                            self.database_sync.confirm_setup(&target, direction).await
-                    {
-                        if let Ok(mut state) = self.sync_state.lock() {
-                            state.database_sync_status = DatabaseSyncStatus::NeedsSetup;
-                        }
-                        return Err(error);
+            let files = matches!(
+                request.operation,
+                SyncRequest::Attachments | SyncRequest::WebDavSetup(..)
+            );
+            if let Ok(mut state) = self.sync_state.lock() {
+                if database {
+                    state.database_queued = false;
+                }
+                if files {
+                    state.file_queued = false;
+                }
+            }
+            let configuring = matches!(request.operation, SyncRequest::Configure(_));
+            let stale =
+                !configuring && request.generation != self.queue.lock().unwrap().active_generation;
+            let result = if stale {
+                Err(anyhow::anyhow!(SyncError::TargetChanged))
+            } else {
+                match request.operation {
+                    SyncRequest::Database => self.run_database_round(&guard).await,
+                    SyncRequest::Attachments => {
+                        self.run_attachment_round(&guard).await;
+                        Ok(())
                     }
-                    if let Some(direction) = candidate.webdav_setup {
+                    SyncRequest::DatabaseSetup(target, direction) => {
+                        let result = self.database_sync.confirm_setup(&target, direction).await;
+                        self.queue.lock().unwrap().database_paused = result.is_err();
+                        result
+                    }
+                    SyncRequest::WebDavSetup(direction) => {
                         if let Ok(mut state) = self.sync_state.lock() {
                             state.file_sync_status = FileSyncStatus::Syncing;
                         }
                         (self.notify_ui)();
-                        let result = self.file_sync.confirm_webdav_setup(direction).await;
-                        if let Ok(mut state) = self.sync_state.lock() {
-                            state.file_sync_status = if result.is_err() {
-                                FileSyncStatus::Error(FileSyncErrorKind::TransferFailed)
-                            } else {
-                                FileSyncStatus::Idle
-                            };
-                            state.refresh_composite(
-                                self.db.list_sync_conflicts()?.len(),
-                                0,
-                                0,
-                                0,
-                                usize::from(result.is_err()),
-                            );
+                        let result = async {
+                            self.db.set_webdav_setup_pending(true)?;
+                            self.file_sync.confirm_webdav_setup(direction).await
                         }
-                        (self.notify_data)();
-                        (self.notify_ui)();
-                        result?;
+                        .await;
+                        self.queue.lock().unwrap().files_paused = result.is_err();
+                        if result.is_ok() {
+                            self.run_attachment_round(&guard).await;
+                        } else {
+                            if let Ok(mut state) = self.sync_state.lock() {
+                                state.file_sync_status = FileSyncStatus::InitializationRequired;
+                            }
+                        }
+                        result
                     }
-                    Ok(())
+                    SyncRequest::DatabaseConflict {
+                        entity_type,
+                        entity_id,
+                        use_remote,
+                    } => {
+                        if use_remote {
+                            self.database_sync.choose_remote(&entity_type, &entity_id)
+                        } else {
+                            self.database_sync
+                                .keep_local_or_merged(&entity_type, &entity_id)
+                        }
+                    }
+                    SyncRequest::Configure(candidate) => {
+                        self.queue.lock().unwrap().active_generation = request.generation;
+                        self.file_sync
+                            .swap_backend(file::create_backend(
+                                &candidate.backend_name,
+                                &candidate.backend_config_json,
+                            ))
+                            .await;
+                        self.file_sync.set_on_demand(candidate.on_demand);
+                        self.database_sync.update_config(&candidate.config);
+                        let mut error = None;
+                        if let Some((target, direction)) = candidate.database_setup {
+                            if let Err(failure) =
+                                self.database_sync.confirm_setup(&target, direction).await
+                            {
+                                error = Some(failure);
+                            }
+                        }
+                        if let Some(direction) = candidate.webdav_setup {
+                            if let Ok(mut state) = self.sync_state.lock() {
+                                state.file_sync_status = FileSyncStatus::Syncing;
+                            }
+                            (self.notify_ui)();
+                            if let Err(failure) =
+                                self.file_sync.confirm_webdav_setup(direction).await
+                            {
+                                if let Ok(mut state) = self.sync_state.lock() {
+                                    state.file_sync_status = FileSyncStatus::InitializationRequired;
+                                }
+                                if error.is_none() {
+                                    error = Some(failure);
+                                }
+                            } else {
+                                self.queue.lock().unwrap().files_paused = false;
+                                if let Ok(mut state) = self.sync_state.lock() {
+                                    state.file_sync_status = FileSyncStatus::Idle;
+                                }
+                                self.run_attachment_round(&guard).await;
+                            }
+                        }
+                        error.map_or(Ok(()), Err)
+                    }
                 }
-                .await;
-                let failed = result.is_err();
-                if let Err(error) = &result {
-                    error!("同步目标切换失败，保持暂停并等待重新确认: {error}");
-                }
-                if let Some(completion) = candidate.setup_completion {
-                    let _ = completion.send(result.map_err(|error| error.to_string()));
-                }
-                if failed {
-                    (self.notify_ui)();
-                    drop(guard);
-                    continue;
-                }
-            }
+            };
+            drop(guard);
             {
-                let mut paused = self.auto_sync_paused.lock().await;
-                *paused = false;
+                let mut queue = self.queue.lock().unwrap();
+                if configuring {
+                    queue.configuration_pending = false;
+                    queue.database_configuration_pending = false;
+                    queue.file_configuration_pending = false;
+                }
+                if database {
+                    queue.database_pending = false;
+                }
+                if files {
+                    queue.files_pending = false;
+                }
             }
-            self.run_sync(SyncMode::Full, guard).await;
+            let (database_again, files_again) = {
+                let mut queue = self.queue.lock().unwrap();
+                (
+                    database && std::mem::take(&mut queue.database_again),
+                    files && std::mem::take(&mut queue.files_again),
+                )
+            };
+            if database_again {
+                self.enqueue_automatic(false);
+            }
+            if files_again {
+                self.enqueue_automatic(true);
+            }
+            if let Err(error) = &result {
+                error!("Sync operation failed: {error:#}");
+            }
+            let _ = request
+                .completion
+                .send(result.map_err(|error| SyncError::from_error(&error)));
+            if let Ok(mut state) = self.sync_state.lock() {
+                let flags = state.composite.clone();
+                state.refresh_composite(
+                    self.db
+                        .list_sync_conflicts()
+                        .map(|values| values.len())
+                        .unwrap_or(flags.database_conflict_count),
+                    self.db
+                        .count_attachment_file_conflicts()
+                        .unwrap_or(flags.file_conflict_count),
+                    flags.waiting_count,
+                    flags.unrecoverable_count,
+                    flags.partial_failure_count,
+                );
+            }
+            (self.notify_data)();
+            (self.notify_ui)();
         }
     }
 
@@ -435,7 +660,7 @@ impl SyncService {
 
     /// OPS-001: 同步协调锁是否被占用（危险维护操作前置检查）。
     pub fn is_sync_running(&self) -> bool {
-        self.coordinator_lock.try_lock().is_err()
+        self.queue.lock().unwrap().worker_running || self.coordinator_lock.try_lock().is_err()
     }
 
     pub fn start_auto_sync_loop(self: Arc<Self>, mut receiver: mpsc::Receiver<()>) {
@@ -444,132 +669,61 @@ impl SyncService {
             info!("自动同步控制循环已启动");
             sleep(Duration::from_secs(5)).await;
             // 自动同步：锁冲突只需日志可观测，不弹 UI 通知，避免反复打扰
-            let _ = manager.perform_full_sync().await;
+            manager.request_automatic_sync();
             let mut heartbeat = interval(Duration::from_secs(60));
             // 吃了 interval 首次立即返回的 tick，避免与上面的初始同步同时触发双发
             heartbeat.tick().await;
             loop {
                 tokio::select! {
                     Some(()) = receiver.recv() => {
-                        if *manager.auto_sync_paused.lock().await { debug!("自动同步已暂停，忽略变更信号"); continue; }
+
                         info!("检测到本地变更，准备同步 (15秒防抖)...");
                         sleep(Duration::from_secs(15)).await;
                         while receiver.try_recv().is_ok() {}
-                        let _ = manager.perform_full_sync().await;
+                        manager.request_automatic_sync();
                     }
                     _ = heartbeat.tick() => {
-                        if *manager.auto_sync_paused.lock().await {
-                            debug!("自动同步已暂停，跳过心跳同步");
-                            continue;
-                        }
                         info!("执行周期性同步心跳...");
-                        let _ = manager.perform_full_sync().await;
+                        manager.request_automatic_sync();
                     }
                 }
             }
         });
     }
 
-    pub async fn force_sync(&self) {
-        info!("存储管理: 正在强制执行全量同步...");
+    fn request_automatic_sync(&self) {
+        if !self.queue.lock().unwrap().database_paused
+            && self.database_sync.remote_database_enabled()
+            && !self.database_sync.needs_setup().unwrap_or(true)
         {
-            let mut paused = self.auto_sync_paused.lock().await;
-            *paused = false;
+            self.enqueue_automatic(false);
         }
-        let outcome = self.perform_full_sync().await;
-        if outcome == SyncRunOutcome::SkippedBusy {
-            debug!("存储管理: 强制同步请求因同步进行中被跳过");
+        if !self.queue.lock().unwrap().files_paused
+            && !self.file_sync.setup_pending().unwrap_or(true)
+        {
+            self.enqueue_automatic(true);
         }
     }
 
-    /// 启动 Full 同步并等待其完成；返回运行结果供调用方消费。
-    ///
-    /// RAII 锁：未拿到锁说明已有同步流程在运行，跳过本次请求（绝不静默启动第二轮），
-    /// guard 在整个协调过程中持有，提前返回/任务取消/panic 时自动释放。
-    pub async fn perform_full_sync(&self) -> SyncRunOutcome {
-        let guard = match self.coordinator_lock.try_lock() {
-            Ok(guard) => guard,
-            Err(_) => return Self::log_skipped_busy(SyncMode::Full),
-        };
-        self.run_sync(SyncMode::Full, guard).await;
-        SyncRunOutcome::Started
+    async fn run_database_round(&self, _guard: &MutexGuard<'_, ()>) -> Result<()> {
+        if !self.database_sync.remote_database_enabled() {
+            return Ok(());
+        }
+        let log = SyncRunLog::new();
+        self.database_sync.run_with_context(&log.run_id).await?;
+        Ok(())
     }
 
-    /// 启动 FileOnly 同步并等待其完成；语义同 `perform_full_sync`。
-    pub async fn perform_file_only_sync(&self) -> SyncRunOutcome {
-        let guard = match self.coordinator_lock.try_lock() {
-            Ok(guard) => guard,
-            Err(_) => return Self::log_skipped_busy(SyncMode::FileOnly),
-        };
-        self.run_sync(SyncMode::FileOnly, guard).await;
-        SyncRunOutcome::Started
-    }
-
-    /// 锁冲突：本轮请求未启动。通过日志（coordinator/outcome=skipped_busy）与返回值
-    /// 双通道可观测；绝不覆盖正在运行的 Syncing 状态，也绝不启动第二轮。
-    fn log_skipped_busy(mode: SyncMode) -> SyncRunOutcome {
-        SyncRunLog::new().event("coordinator", "skipped_busy", &format!("mode={mode:?}"));
-        SyncRunOutcome::SkippedBusy
-    }
-
-    /// 统一协调入口：持有 coordinator_lock 期间完成数据库阶段、文件阶段、结果持久化、
-    /// 状态写入与通知；Result/Summary 一律不得丢弃。
-    async fn run_sync(&self, mode: SyncMode, _coordinator_guard: MutexGuard<'_, ()>) {
+    async fn run_attachment_round(&self, _guard: &MutexGuard<'_, ()>) {
         let run_log = SyncRunLog::new();
-        let run_id = run_log.run_id.clone();
-        run_log.event("coordinator", "start", &format!("mode={mode:?}"));
-
-        // 1. 数据库阶段（仅 Full）：保留类型化结果，不得压缩为 failures==0
-        let disposition = if mode == SyncMode::Full {
-            if !self.database_sync.remote_database_enabled() {
-                run_log.event("database", "skipped", "reason=remote_database_disabled");
-                DatabaseDisposition::Disabled
-            } else {
-                run_log.event("database", "start", "");
-                match self.database_sync.run_with_context(&run_id).await {
-                    Ok(result) => {
-                        run_log.event(
-                            "database",
-                            "complete",
-                            &database_sync_result_fields(&result),
-                        );
-                        Self::disposition_from_db_result(&result)
-                    }
-                    Err(error) => {
-                        run_log.event(
-                            "database",
-                            "failed",
-                            &format!(
-                                "operation=database_sync outcome=failed_before_transfer error_category={}",
-                                sync_error_category(&error)
-                            ),
-                        );
-                        DatabaseDisposition::Error
-                    }
-                }
-            }
-        } else {
-            // FileOnly 通过已确认目标的门禁，不传输数据库记录。
-            DatabaseDisposition::Disabled
-        };
-
-        // 2. Full 与 FileOnly 均受数据库目标确认状态约束。
-        let policy = if mode == SyncMode::Full {
-            FileMutationPolicy::from_disposition(disposition)
-        } else {
-            self.file_only_mutation_policy().await
-        };
-        if mode == SyncMode::Full && matches!(disposition, DatabaseDisposition::SetupRequired) {
-            *self.auto_sync_paused.lock().await = true;
-        }
-
-        // 3. 文件阶段：先置 Syncing，round 内部重新读取数据库确认后的快照。
+        // 取得协调锁后重新读取本地附件记录。
         // preflight/list/plan/transfer 在文件引擎内部无法准确拆分，统一使用 file 阶段。
         run_log.event("file", "start", "");
         if let Ok(mut st) = self.sync_state.lock() {
             st.file_sync_status = FileSyncStatus::Syncing;
         }
-        let status = match self.file_sync.sync_file_library_round(policy).await {
+        (self.notify_ui)();
+        let status = match self.file_sync.sync_file_library_round().await {
             Ok(summary) => {
                 run_log.event(
                     "file",
@@ -615,25 +769,6 @@ impl SyncService {
             overall_outcome(&status),
             &format!("file_state={}", status.state_name()),
         );
-    }
-
-    /// FileOnly shares the same confirmed-target gate as database transfer.
-    async fn file_only_mutation_policy(&self) -> FileMutationPolicy {
-        Self::file_only_policy_for_setup(
-            self.database_sync.remote_database_enabled()
-                && self
-                    .database_sync
-                    .needs_setup()
-                    .is_ok_and(|required| !required),
-        )
-    }
-
-    fn file_only_policy_for_setup(ready: bool) -> FileMutationPolicy {
-        if ready {
-            FileMutationPolicy::allow_all()
-        } else {
-            FileMutationPolicy::block_mutations_and_recovery()
-        }
     }
 
     /// 由文件轮次结果收敛终态：持久化成功保留轮次终态；持久化失败降级为
@@ -705,51 +840,26 @@ impl SyncService {
     /// STATE-002: 启动时从持久化文件冲突恢复 NeedsAttention。
     pub fn restore_file_status_from_persistent_conflicts(&self) -> Result<FileSyncStatus> {
         let persistent = self.db.count_attachment_file_conflicts().unwrap_or(0);
-        let base = match self.file_sync_summary() {
-            Ok(Some(view)) => view.state,
-            _ => FileSyncStatus::Idle,
+        let base = if self.file_sync.setup_pending()? {
+            FileSyncStatus::InitializationRequired
+        } else {
+            match self.file_sync_summary() {
+                Ok(Some(view)) if view.state == FileSyncStatus::Syncing => {
+                    FileSyncStatus::NeedsRecheck
+                }
+                Ok(Some(view)) => view.state,
+                Ok(None) => FileSyncStatus::Idle,
+                Err(error) => {
+                    error!("File sync summary restoration failed: {error:#}");
+                    FileSyncStatus::Error(FileSyncErrorKind::SummaryPersistFailed)
+                }
+            }
         };
         let status = apply_persistent_file_conflict_overlay(base, persistent);
         if let Ok(mut st) = self.sync_state.lock() {
             st.file_sync_status = status.clone();
         }
         Ok(status)
-    }
-
-    /// COORD-001: 数据库同步结果 → 类型化 disposition。
-    /// 优先级：等待选择 > 失败 > 版本回退 > 冲突（禁删） > 新修改 > 完成。
-    fn disposition_from_db_result(result: &DatabaseSyncRunResult) -> DatabaseDisposition {
-        if result.setup_required || matches!(result.download, Some(DownloadResult::SetupRequired)) {
-            return DatabaseDisposition::SetupRequired;
-        }
-        if result.failures > 0 {
-            return DatabaseDisposition::PartialFailure;
-        }
-
-        if result.download.as_ref().is_some_and(
-            |d| matches!(d, DownloadResult::Applied { version_regressions, .. } if *version_regressions > 0),
-        ) {
-            return DatabaseDisposition::RemoteVersionRegression;
-        }
-
-        let download_conflicts = result.download.as_ref().is_some_and(
-            |d| matches!(d, DownloadResult::Applied { conflicts, .. } if *conflicts > 0),
-        );
-        let upload_conflicts = result.upload.as_ref().is_some_and(|u| u.conflicts > 0);
-        if download_conflicts || upload_conflicts {
-            // 未解决冲突时禁止远端删除（COORD-001 保守矩阵）
-            return DatabaseDisposition::PartialFailure;
-        }
-
-        if result
-            .upload
-            .as_ref()
-            .is_some_and(|value| value.superseded > 0)
-        {
-            return DatabaseDisposition::PendingLocalChanges;
-        }
-
-        DatabaseDisposition::CompleteReady
     }
 
     /// 由文件轮次结果推导类型化文件状态，返回 (状态, 脱敏原因)。
@@ -863,23 +973,25 @@ impl SyncService {
         self.database_sync.target()
     }
 
-    pub async fn confirm_database_setup(
+    pub fn confirm_database_setup(
         &self,
         target: DatabaseSyncTarget,
         direction: DatabaseSetupDirection,
-    ) -> Result<()> {
-        if !self.database_sync.remote_database_enabled() {
-            anyhow::bail!("remote database synchronization is disabled");
+    ) -> tokio::sync::oneshot::Receiver<Result<(), SyncError>> {
+        self.enqueue(SyncRequest::DatabaseSetup(target, direction))
+    }
+
+    pub fn confirm_attachment_setup(
+        &self,
+        generation: u64,
+        direction: WebDavSetupDirection,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), SyncError>> {
+        if self.configuration_generation() != generation {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let _ = tx.send(Err(SyncError::TargetChanged));
+            return rx;
         }
-        let guard = self
-            .coordinator_lock
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        *self.auto_sync_paused.lock().await = true;
-        self.database_sync.confirm_setup(&target, direction).await?;
-        *self.auto_sync_paused.lock().await = false;
-        self.run_sync(SyncMode::Full, guard).await;
-        Ok(())
+        self.enqueue(SyncRequest::WebDavSetup(direction))
     }
 
     pub fn list_database_sync_conflicts(&self) -> Result<Vec<SyncConflict>> {
@@ -893,24 +1005,14 @@ impl SyncService {
         self.db.list_all_file_conflicts().map_err(Into::into)
     }
 
-    fn require_database_ready(&self) -> Result<()> {
-        if !self.database_sync.remote_database_enabled() || self.database_sync.needs_setup()? {
-            anyhow::bail!("请先选择数据库同步方向");
-        }
-        Ok(())
-    }
-
     pub async fn resolve_file_conflict_keep_local(
         &self,
         attachment_id: &str,
         file_library_id: &str,
         reason: &str,
     ) -> Result<()> {
-        let _guard = self
-            .coordinator_lock
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        self.require_database_ready()?;
+        let _guard = self.coordinator_lock.lock().await;
+
         self.file_sync
             .resolve_conflict_keep_local(attachment_id, file_library_id, reason)
             .await?;
@@ -925,11 +1027,8 @@ impl SyncService {
         file_library_id: &str,
         reason: &str,
     ) -> Result<()> {
-        let _guard = self
-            .coordinator_lock
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        self.require_database_ready()?;
+        let _guard = self.coordinator_lock.lock().await;
+
         self.file_sync
             .resolve_conflict_take_remote(attachment_id, file_library_id, reason)
             .await?;
@@ -944,11 +1043,8 @@ impl SyncService {
         file_library_id: &str,
         reason: &str,
     ) -> Result<bool> {
-        let _guard = self
-            .coordinator_lock
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        self.require_database_ready()?;
+        let _guard = self.coordinator_lock.lock().await;
+
         let resolved = self
             .file_sync
             .recheck_conflict(attachment_id, file_library_id, reason)
@@ -968,21 +1064,24 @@ impl SyncService {
         &self,
         entity_type: &str,
         entity_id: &str,
-    ) -> Result<()> {
-        let _guard = self
-            .coordinator_lock
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        self.database_sync.choose_remote(entity_type, entity_id)
+    ) -> tokio::sync::oneshot::Receiver<Result<(), SyncError>> {
+        self.enqueue(SyncRequest::DatabaseConflict {
+            entity_type: entity_type.into(),
+            entity_id: entity_id.into(),
+            use_remote: true,
+        })
     }
 
-    pub fn keep_local_database_conflict(&self, entity_type: &str, entity_id: &str) -> Result<()> {
-        let _guard = self
-            .coordinator_lock
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        self.database_sync
-            .keep_local_or_merged(entity_type, entity_id)
+    pub fn keep_local_database_conflict(
+        &self,
+        entity_type: &str,
+        entity_id: &str,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), SyncError>> {
+        self.enqueue(SyncRequest::DatabaseConflict {
+            entity_type: entity_type.into(),
+            entity_id: entity_id.into(),
+            use_remote: false,
+        })
     }
 
     pub fn database_sync_summary(&self) -> Result<Option<DatabaseSyncSummary>> {
@@ -991,16 +1090,19 @@ impl SyncService {
 
     /// 开发维护入口：调用方完成用户确认后，在协调锁内原子清空本地数据。
     pub fn clear_local_database(&self) -> Result<()> {
+        if self.is_sync_running() {
+            anyhow::bail!(SyncError::Busy);
+        }
         let _guard = self
             .coordinator_lock
             .try_lock()
-            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        let mut paused = self
-            .auto_sync_paused
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("synchronization state is busy"))?;
+            .map_err(|_| anyhow::anyhow!(SyncError::Busy))?;
         self.db.clear_local_data()?;
-        *paused = true;
+        {
+            let mut queue = self.queue.lock().unwrap();
+            queue.database_paused = true;
+            queue.files_paused = true;
+        }
         if let Ok(mut state) = self.sync_state.lock() {
             *state = SyncStateInner::new();
             state.database_sync_status = if self.database_sync.remote_database_enabled() {
@@ -1008,7 +1110,7 @@ impl SyncService {
             } else {
                 DatabaseSyncStatus::Idle
             };
-            state.file_sync_status = FileSyncStatus::WaitingForDatabaseSetup;
+            state.file_sync_status = FileSyncStatus::NeedsRecheck;
             state.refresh_composite(0, 0, 0, 0, 0);
         }
         (self.notify_data)();
@@ -1017,11 +1119,11 @@ impl SyncService {
     }
 
     pub async fn clear_remote_database(&self) -> Result<()> {
-        let _guard = self
-            .coordinator_lock
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        *self.auto_sync_paused.lock().await = true;
+        if self.is_sync_running() {
+            anyhow::bail!(SyncError::Busy);
+        }
+        let _guard = self.coordinator_lock.lock().await;
+        self.queue.lock().unwrap().database_paused = true;
         self.db.begin_database_setup()?;
         self.database_sync.clear_remote_data().await?;
         self.db.reset_database_sync_state_after_remote_clear()?;
@@ -1033,15 +1135,14 @@ impl SyncService {
     }
 
     pub fn clear_local_files(&self) -> Result<()> {
+        if self.is_sync_running() {
+            anyhow::bail!(SyncError::Busy);
+        }
         let _guard = self
             .coordinator_lock
             .try_lock()
-            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        let mut paused = self
-            .auto_sync_paused
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("synchronization state is busy"))?;
-        *paused = true;
+            .map_err(|_| anyhow::anyhow!(SyncError::Busy))?;
+        self.queue.lock().unwrap().files_paused = true;
         self.file_manager.trash_all()?;
         (self.notify_data)();
         (self.notify_ui)();
@@ -1049,11 +1150,11 @@ impl SyncService {
     }
 
     pub async fn clear_remote_files(&self) -> Result<()> {
-        let _guard = self
-            .coordinator_lock
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        *self.auto_sync_paused.lock().await = true;
+        if self.is_sync_running() {
+            anyhow::bail!(SyncError::Busy);
+        }
+        let _guard = self.coordinator_lock.lock().await;
+        self.queue.lock().unwrap().files_paused = true;
         self.file_sync.clear_remote_files().await?;
         if let Ok(mut state) = self.sync_state.lock() {
             state.file_sync_status = FileSyncStatus::Idle;
@@ -1080,11 +1181,8 @@ impl SyncService {
                 .prepare_attachment_for_open(attachment_id)
                 .await;
         }
-        let _guard = self
-            .coordinator_lock
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("synchronization is already running"))?;
-        self.require_database_ready()?;
+        let _guard = self.coordinator_lock.lock().await;
+
         self.file_sync
             .prepare_attachment_for_open(attachment_id)
             .await
@@ -1103,16 +1201,11 @@ impl SyncService {
 #[cfg(test)]
 mod tests {
     use super::{
-        PendingConfigState, SyncRunLog, SyncRunOutcome, SyncService,
-        apply_persistent_file_conflict_overlay, database_sync_result_fields, overall_outcome,
+        SyncQueue, SyncRunLog, SyncService, apply_persistent_file_conflict_overlay, overall_outcome,
     };
-    use crate::database_sync::{
-        DatabaseSyncRunResult, DatabaseSyncService, DownloadResult, UploadResult,
-    };
+    use crate::database_sync::DatabaseSyncService;
     use crate::sync::attachments::{FileLibraryPreflight, FileRoundSummary, FileSyncService};
-    use crate::sync::progress::{
-        DatabaseDisposition, FileMutationPolicy, FileSyncErrorKind, FileSyncStatus, SyncStateInner,
-    };
+    use crate::sync::progress::{FileSyncErrorKind, FileSyncStatus, SyncStateInner};
     use database::Database;
     use file::LocalFileManager;
     use models::file_sync::FileSyncSummary;
@@ -1148,53 +1241,6 @@ mod tests {
             pending_download,
             unrecoverable_missing,
         }
-    }
-
-    #[test]
-    fn disposition_from_db_result_maps_failures_to_typed_disposition() {
-        assert_eq!(
-            SyncService::disposition_from_db_result(&DatabaseSyncRunResult::default()),
-            DatabaseDisposition::CompleteReady
-        );
-        assert_eq!(
-            SyncService::disposition_from_db_result(&DatabaseSyncRunResult {
-                setup_required: true,
-                failures: 1,
-                ..Default::default()
-            }),
-            DatabaseDisposition::SetupRequired
-        );
-        assert_eq!(
-            SyncService::disposition_from_db_result(&DatabaseSyncRunResult {
-                failures: 1,
-                ..Default::default()
-            }),
-            DatabaseDisposition::PartialFailure
-        );
-        assert_eq!(
-            SyncService::disposition_from_db_result(&DatabaseSyncRunResult {
-                download: Some(DownloadResult::Applied {
-                    records: 0,
-                    conflicts: 2,
-                    version_regressions: 0
-                }),
-                ..Default::default()
-            }),
-            DatabaseDisposition::PartialFailure
-        );
-        assert_eq!(
-            SyncService::disposition_from_db_result(&DatabaseSyncRunResult {
-                download: Some(DownloadResult::Applied {
-                    records: 0,
-                    conflicts: 0,
-                    version_regressions: 1
-                }),
-                ..Default::default()
-            }),
-            DatabaseDisposition::RemoteVersionRegression
-        );
-        assert!(!DatabaseDisposition::SetupRequired.allows_confirmed_file_upload());
-        assert!(!DatabaseDisposition::SetupRequired.allows_file_recovery());
     }
 
     #[test]
@@ -1237,7 +1283,7 @@ mod tests {
             SyncService::file_status_from_round(&ready_round(2, 1, 0, 0, 0, 0, 3, 0, 0, 0)).0,
             FileSyncStatus::NeedsAttention
         );
-        // 仅等待数据库确认 → Waiting
+        // 存在待处理附件 → Waiting
         assert_eq!(
             SyncService::file_status_from_round(&ready_round(0, 0, 0, 0, 0, 2, 0, 0, 0, 0)).0,
             FileSyncStatus::Waiting
@@ -1267,8 +1313,8 @@ mod tests {
             FileSyncStatus::Complete
         );
         assert_eq!(
-            apply_persistent_file_conflict_overlay(FileSyncStatus::WaitingForDatabaseSetup, 5),
-            FileSyncStatus::WaitingForDatabaseSetup
+            apply_persistent_file_conflict_overlay(FileSyncStatus::NeedsRecheck, 5),
+            FileSyncStatus::NeedsRecheck
         );
 
         // preflight 非 Ready → 直接映射身份/禁用状态，不覆盖为 Complete
@@ -1339,10 +1385,9 @@ mod tests {
             file_manager,
             file_sync: Arc::new(file_sync),
             database_sync: Arc::new(database_sync),
-            auto_sync_paused: Arc::new(tokio::sync::Mutex::new(false)),
             sync_trigger,
             coordinator_lock: Arc::new(tokio::sync::Mutex::new(())),
-            pending_config: Arc::new(std::sync::Mutex::new(PendingConfigState::default())),
+            queue: Arc::new(std::sync::Mutex::new(SyncQueue::default())),
             sync_state: sync_state.clone(),
             notify_ui,
             notify_data,
@@ -1366,48 +1411,6 @@ mod tests {
         assert_eq!(log.run_id.len(), 8);
         assert!(log.run_id.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_eq!(log.run_id, log.run_id.clone());
-    }
-
-    #[test]
-    fn database_result_log_marks_partial_failure_and_counts_outcomes() {
-        let fields = database_sync_result_fields(&DatabaseSyncRunResult {
-            download: Some(DownloadResult::Applied {
-                records: 3,
-                conflicts: 1,
-                version_regressions: 0,
-            }),
-            upload: Some(UploadResult {
-                uploaded: 2,
-                conflicts: 1,
-                failures: 1,
-                ..Default::default()
-            }),
-            failures: 1,
-            ..Default::default()
-        });
-        assert!(fields.contains("outcome=partial_failure"));
-        assert!(fields.contains("downloaded=3"));
-        assert!(fields.contains("uploaded=2"));
-        assert!(fields.contains("conflicts=2"));
-        assert!(fields.contains("failures=1"));
-    }
-
-    #[test]
-    fn pending_upload_is_logged_and_not_complete_or_deletable() {
-        let result = DatabaseSyncRunResult {
-            upload: Some(UploadResult {
-                superseded: 2,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        let fields = database_sync_result_fields(&result);
-        assert!(fields.contains("outcome=partial_failure") && fields.contains("superseded=2"));
-        assert_eq!(
-            SyncService::disposition_from_db_result(&result),
-            DatabaseDisposition::PendingLocalChanges
-        );
-        assert!(!DatabaseDisposition::PendingLocalChanges.allows_remote_delete());
     }
 
     // ---------- 测试构造辅助 ----------
@@ -1467,10 +1470,9 @@ mod tests {
                 Arc::new(|| {}),
                 Arc::new(|| {}),
             )),
-            auto_sync_paused: Arc::new(tokio::sync::Mutex::new(false)),
             sync_trigger: tx,
             coordinator_lock: Arc::new(tokio::sync::Mutex::new(())),
-            pending_config: Arc::new(std::sync::Mutex::new(PendingConfigState::default())),
+            queue: Arc::new(std::sync::Mutex::new(SyncQueue::default())),
             sync_state: Arc::new(std::sync::Mutex::new(SyncStateInner::new())),
             notify_ui: notify.clone(),
             notify_data: notify,
@@ -1536,68 +1538,6 @@ mod tests {
     }
 
     // ---------- B：锁冲突可观测 ----------
-
-    #[tokio::test]
-    async fn full_sync_returns_skipped_busy_while_file_only_holds_lock() {
-        let db = Arc::new(Database::new(":memory:").unwrap());
-        let dir = unique_temp_dir("busy-1");
-        let (_counter, notify) = TestNotifyCounter::new();
-        let service = test_sync_service(db.clone(), &dir, notify);
-        let _guard = service.coordinator_lock.try_lock().unwrap();
-
-        assert_eq!(
-            service.perform_full_sync().await,
-            SyncRunOutcome::SkippedBusy,
-            "FileOnly 持锁时 Full 不得启动第二轮"
-        );
-    }
-
-    #[test]
-    fn file_only_requires_a_confirmed_database_target() {
-        assert_eq!(
-            SyncService::file_only_policy_for_setup(true),
-            FileMutationPolicy::allow_all()
-        );
-        assert_eq!(
-            SyncService::file_only_policy_for_setup(false),
-            FileMutationPolicy::block_mutations_and_recovery()
-        );
-    }
-
-    #[tokio::test]
-    async fn file_only_returns_skipped_busy_while_full_holds_lock() {
-        let db = Arc::new(Database::new(":memory:").unwrap());
-        let dir = unique_temp_dir("busy-2");
-        let (_counter, notify) = TestNotifyCounter::new();
-        let service = test_sync_service(db.clone(), &dir, notify);
-        let _guard = service.coordinator_lock.try_lock().unwrap();
-
-        assert_eq!(
-            service.perform_file_only_sync().await,
-            SyncRunOutcome::SkippedBusy,
-            "Full 持锁时 FileOnly 不得启动第二轮"
-        );
-    }
-
-    #[tokio::test]
-    async fn skipped_busy_preserves_running_syncing_state() {
-        let db = Arc::new(Database::new(":memory:").unwrap());
-        let dir = unique_temp_dir("busy-3");
-        let (_counter, notify) = TestNotifyCounter::new();
-        let service = test_sync_service(db.clone(), &dir, notify);
-        {
-            let mut state = service.sync_state.lock().unwrap();
-            state.file_sync_status = FileSyncStatus::Syncing;
-        }
-        let _guard = service.coordinator_lock.try_lock().unwrap();
-
-        let outcome = service.perform_file_only_sync().await;
-
-        assert_eq!(outcome, SyncRunOutcome::SkippedBusy);
-        // Busy 跳过不得把正在运行的 Syncing 覆盖为 Idle/Error
-        let state = service.sync_state.lock().unwrap();
-        assert_eq!(state.file_sync_status, FileSyncStatus::Syncing);
-    }
 
     // ---------- C：只读摘要接口 ----------
 
@@ -1714,8 +1654,8 @@ mod tests {
         // 阻断/禁用状态必须单列，不得记为 complete
         assert_eq!(overall_outcome(&FileSyncStatus::Disabled), "disabled");
         assert_eq!(
-            overall_outcome(&FileSyncStatus::WaitingForDatabaseSetup),
-            "waiting_database_setup"
+            overall_outcome(&FileSyncStatus::NeedsRecheck),
+            "needs_recheck"
         );
         assert_eq!(
             overall_outcome(&FileSyncStatus::InitializationRequired),
@@ -1726,8 +1666,8 @@ mod tests {
             "unidentified_remote"
         );
         assert_eq!(
-            overall_outcome(&FileSyncStatus::WaitingForDatabaseSetup),
-            "waiting_database_setup"
+            overall_outcome(&FileSyncStatus::NeedsRecheck),
+            "needs_recheck"
         );
         // 终态不应出现的 Idle/Syncing 也不得记为 complete
         assert_eq!(
