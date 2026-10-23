@@ -45,9 +45,7 @@ pub(crate) fn status_text(
         FileSyncStatus::Idle | FileSyncStatus::Complete => I18nKey::SyncReady,
         FileSyncStatus::Syncing => I18nKey::SyncRunning,
         FileSyncStatus::NeedsRecheck => I18nKey::SyncRecheckRequired,
-        FileSyncStatus::InitializationRequired | FileSyncStatus::UnidentifiedRemote => {
-            I18nKey::SyncSetupRequired
-        }
+        FileSyncStatus::InitializationRequired => I18nKey::SyncSetupRequired,
         FileSyncStatus::Waiting => I18nKey::FileSyncWaitingStatus,
         FileSyncStatus::Error(_)
         | FileSyncStatus::NeedsAttention
@@ -123,7 +121,7 @@ impl Render for SyncStatusDialog {
             let setup = if files {
                 matches!(
                     state.file_sync_status,
-                    FileSyncStatus::InitializationRequired | FileSyncStatus::UnidentifiedRemote
+                    FileSyncStatus::InitializationRequired
                 )
             } else {
                 matches!(state.database_sync_status, DatabaseSyncStatus::NeedsSetup)
@@ -243,6 +241,39 @@ impl Render for SyncStatusDialog {
     }
 }
 
+/// Format actionable local file diagnostics without credentials.
+pub(crate) fn format_attachment_file_problem(
+    problem: &models::file_sync::AttachmentFileProblem,
+    run: &str,
+    target: &str,
+    lang: i18n::Language,
+) -> String {
+    use models::file_sync::AttachmentFileProblemKind;
+    let reason = match problem.kind {
+        AttachmentFileProblemKind::Missing => I18nKey::SyncFileMissing,
+        AttachmentFileProblemKind::InvalidMetadata => I18nKey::SyncFileInvalidMetadata,
+        AttachmentFileProblemKind::LocalUnavailable => I18nKey::SyncFileUnavailable,
+    };
+    format!(
+        "{}\n{}: {} [{}]\n{}: {} [{}]\n{}: {}\n{}: {}\n{}: {}\n{}: {}",
+        t(reason, lang),
+        t(I18nKey::SyncLiteratureLabel, lang),
+        problem.literature_title,
+        problem.literature_id,
+        t(I18nKey::SyncAttachmentLabel, lang),
+        problem.file_name,
+        problem.attachment_id,
+        t(I18nKey::SyncLocalPathLabel, lang),
+        problem.local_path,
+        t(I18nKey::SyncRemoteTargetLabel, lang),
+        target,
+        t(I18nKey::SyncObjectPathLabel, lang),
+        problem.object_key,
+        t(I18nKey::SyncRunLabel, lang),
+        run
+    )
+}
+
 /// 文件同步摘要的紧凑单行展示：最近时间 + 主要计数（恒显）
 /// + 扩展计数（仅非零时出现）。纯函数，便于测试。
 pub(crate) fn format_file_sync_summary(view: &FileSyncSummaryView, lang: i18n::Language) -> String {
@@ -298,6 +329,7 @@ mod tests {
         updated_at: i64,
     ) -> FileSyncSummaryView {
         FileSyncSummaryView {
+            problems: Vec::new(),
             uploaded,
             downloaded,
             deleted,
@@ -310,7 +342,6 @@ mod tests {
             failures,
             state: FileSyncStatus::Complete,
             run_id: "run-1".to_string(),
-            file_library_id: None,
             updated_at,
         }
     }
@@ -347,6 +378,8 @@ pub(crate) fn sync_error_text(error: services::sync::SyncError, lang: Language) 
     use services::sync::SyncError;
     let key = match error {
         SyncError::Cancelled => I18nKey::SyncCancelled,
+        SyncError::DocumentOpen => I18nKey::SyncDocumentOpen,
+        SyncError::RecoveryRequired => I18nKey::SyncRecoveryRequired,
         SyncError::Busy => I18nKey::SyncSkippedBusy,
         SyncError::SetupRequired => I18nKey::SyncSetupRequired,
         SyncError::TargetChanged => I18nKey::SyncTargetChanged,

@@ -21,6 +21,76 @@ use std::sync::Arc;
 use super::*;
 
 impl super::MainWindow {
+    fn notify_attachment_sync_errors(&mut self, cx: &mut Context<Self>) {
+        // 把后台同步错误桥接为 Toast 弹窗（带去重，避免 UiChanged 反复广播时重复弹）
+        let attach = self.app.sync_state.lock().unwrap().file_sync_status.clone();
+        if matches!(attach, FileSyncStatus::Syncing) {
+            self.last_attach_error = None;
+            return;
+        }
+        let summary = self.app.file_sync_summary();
+        let has_details = matches!(&summary, Ok(Some(summary)) if summary.state == attach && !summary.problems.is_empty());
+        match &attach {
+            FileSyncStatus::Error(kind)
+                if !has_details && self.last_attach_error.as_deref() != Some(kind.category()) =>
+            {
+                show_notification(
+                    NotificationType::Error,
+                    crate::ui::dialogs::sync_status::file_error_text(
+                        *kind,
+                        self.app.current_language(),
+                    ),
+                    cx,
+                );
+                self.last_attach_error = Some(kind.category().to_string());
+            }
+            FileSyncStatus::Error(_) => {}
+            _ => self.last_attach_error = None,
+        }
+        match summary {
+            Ok(Some(summary)) if summary.state == attach => {
+                let target = {
+                    let config = self.app.config.lock().unwrap();
+                    if config.webdav.enabled {
+                        let path = if config.webdav.remote_path.is_empty() {
+                            "Lumen"
+                        } else {
+                            &config.webdav.remote_path
+                        };
+                        format!(
+                            "{} / {} [{}]",
+                            config.webdav.endpoint, path, config.webdav.username
+                        )
+                    } else {
+                        "Google Drive".to_owned()
+                    }
+                };
+                let current: std::collections::HashSet<_> = summary.problems.into_iter().collect();
+                let mut fresh: Vec<_> =
+                    current.difference(&self.last_attachment_problems).collect();
+                fresh.sort_by_key(|problem| &problem.attachment_id);
+                let details: Vec<_> = fresh
+                    .into_iter()
+                    .map(|problem| {
+                        crate::ui::dialogs::sync_status::format_attachment_file_problem(
+                            problem,
+                            &summary.run_id,
+                            &target,
+                            self.app.current_language(),
+                        )
+                    })
+                    .collect();
+                if !details.is_empty() {
+                    show_notification(NotificationType::Error, details.join("\n\n"), cx);
+                }
+                self.last_attachment_problems = current;
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => self.last_attachment_problems.clear(),
+            Err(error) => log::error!("File sync diagnostic result unavailable: {error:#}"),
+        }
+    }
+
     pub fn new(
         app: Arc<MainApp>,
         data_store: gpui::Entity<DataStore>,
@@ -145,27 +215,7 @@ impl super::MainWindow {
                             let _ = this_weak.update(&mut cx, |this, cx| {
                                 this.literature_panel.update(cx, |_, cx| cx.notify());
                                 cx.notify();
-                                // 把后台同步错误桥接为 Toast 弹窗（带去重，避免 UiChanged 反复广播时重复弹）
-                                let attach =
-                                    this.app.sync_state.lock().unwrap().file_sync_status.clone();
-                                match &attach {
-                                    FileSyncStatus::Error(kind)
-                                        if this.last_attach_error.as_deref()
-                                            != Some(kind.category()) =>
-                                    {
-                                        show_notification(
-                                            NotificationType::Error,
-                                            crate::ui::dialogs::sync_status::file_error_text(
-                                                *kind,
-                                                this.app.current_language(),
-                                            ),
-                                            cx,
-                                        );
-                                        this.last_attach_error = Some(kind.category().to_string());
-                                    }
-                                    FileSyncStatus::Error(_) => {}
-                                    _ => this.last_attach_error = None,
-                                }
+                                this.notify_attachment_sync_errors(cx);
                             });
                         }
                         Ok(RefreshMsg::AttachmentOpenNotice(notice)) => {
@@ -230,6 +280,7 @@ impl super::MainWindow {
             subscription_dialog: None,
             duplicate_dialog: None,
             last_attach_error: None,
+            last_attachment_problems: std::collections::HashSet::new(),
             toast_overlay: cx.new(|cx| ToastOverlay::new(window, cx)),
         };
 

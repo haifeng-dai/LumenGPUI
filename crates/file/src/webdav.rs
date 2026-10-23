@@ -47,11 +47,11 @@ impl WebDavBackend {
         object_key: String,
         local_path: PathBuf,
         condition: Option<(&'static str, String)>,
-    ) -> Pin<Box<dyn Future<Output = Result<(reqwest::StatusCode, Option<String>)>> + Send>> {
+    ) -> impl Future<Output = Result<(reqwest::StatusCode, Option<String>)>> + Send + use<> {
         let config = self.config.read().unwrap().clone();
         let client = self.client.clone();
         let remote_path = self.get_effective_remote_path();
-        Box::pin(async move {
+        async move {
             if !config.enabled || config.endpoint.is_empty() {
                 return Err(anyhow!("WebDAV 未启用或配置为空"));
             }
@@ -100,7 +100,7 @@ impl WebDavBackend {
                 }
             };
             Ok((status, Some(version)))
-        })
+        }
     }
 }
 
@@ -155,239 +155,28 @@ impl AttachmentBackend for WebDavBackend {
         })
     }
 
-    fn inspect_library(
-        &self,
-    ) -> Pin<Box<dyn Future<Output = Result<crate::backend::LibraryInspection>> + Send>> {
-        let (enabled, endpoint, username, password) = {
-            let c = self.config.read().unwrap();
-            (
-                c.enabled,
-                c.endpoint.clone(),
-                c.username.clone(),
-                c.password.clone(),
-            )
-        };
+    fn prepare_target(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+        let config = self.config.read().unwrap().clone();
         let client = self.client.clone();
         let remote_path = self.get_effective_remote_path();
-
         Box::pin(async move {
-            if !enabled || endpoint.is_empty() {
-                return Err(anyhow!("WebDAV 未启用或配置为空"));
+            if !config.enabled || config.endpoint.is_empty() {
+                anyhow::bail!("WebDAV disabled");
             }
-
-            let base_url = format!(
+            let base = format!(
                 "{}/{}",
-                endpoint.trim_end_matches('/'),
-                remote_path.trim_start_matches('/').trim_end_matches('/')
+                config.endpoint.trim_end_matches('/'),
+                remote_path.trim_matches('/')
             );
-
-            let resp = client
-                .request(Method::from_bytes(b"PROPFIND").unwrap(), &base_url)
-                .basic_auth(&username, Some(&password))
-                .header("Depth", "1")
-                .send()
-                .await
-                .map_err(|e| anyhow!("WebDAV 根目录探测请求失败: {e}"))?;
-
-            let status = resp.status().as_u16();
-            if status == 404 {
-                return Ok(crate::backend::LibraryInspection::MissingEmpty);
+            for url in [
+                base.clone(),
+                format!("{base}/objects"),
+                format!("{base}/objects/v1"),
+            ] {
+                create_or_verify_collection(&client, &url, &config.username, &config.password)
+                    .await?;
             }
-            if status != 207 && !resp.status().is_success() {
-                return Err(anyhow!("WebDAV 根目录探测失败，状态码: {status}"));
-            }
-
-            let xml_body = resp
-                .text()
-                .await
-                .map_err(|e| anyhow!("读取 WebDAV 探测响应失败: {e}"))?;
-
-            let items = parse_webdav_propfind_items(&xml_body, &base_url)?;
-
-            match inspect_webdav_root_items(&items) {
-                WebDavInspectDecision::SingleIdentity(id_item) => {
-                    let id_url = format!(
-                        "{}/{}",
-                        endpoint.trim_end_matches('/'),
-                        id_item.href.trim_start_matches('/')
-                    );
-                    let get_resp = client
-                        .get(&id_url)
-                        .basic_auth(&username, Some(&password))
-                        .send()
-                        .await
-                        .map_err(|e| anyhow!("下载 identity 文件失败: {e}"))?;
-
-                    if !get_resp.status().is_success() {
-                        return Err(anyhow!(
-                            "下载 identity 文件失败，状态码: {}",
-                            get_resp.status()
-                        ));
-                    }
-
-                    let json_text = get_resp
-                        .text()
-                        .await
-                        .map_err(|e| anyhow!("读取 identity 文件内容失败: {e}"))?;
-
-                    let identity = crate::backend::parse_file_library_identity_json(&json_text)?;
-                    Ok(crate::backend::LibraryInspection::Present(identity))
-                }
-                WebDavInspectDecision::MultipleIdentities => {
-                    Err(anyhow!("WebDAV 根目录下发现多个 identity 文件冲突"))
-                }
-                WebDavInspectDecision::IdentityIsDirectory => {
-                    Err(anyhow!("WebDAV 根目录下的 identity 项是一个目录冲突"))
-                }
-                WebDavInspectDecision::MissingNonEmpty => {
-                    Ok(crate::backend::LibraryInspection::MissingNonEmpty)
-                }
-                WebDavInspectDecision::MissingEmpty => {
-                    Ok(crate::backend::LibraryInspection::MissingEmpty)
-                }
-                WebDavInspectDecision::NeedCheckObjectsDir => {
-                    let objects_url = format!("{base_url}/objects");
-                    let obj_resp = client
-                        .request(Method::from_bytes(b"PROPFIND").unwrap(), &objects_url)
-                        .basic_auth(&username, Some(&password))
-                        .header("Depth", "1")
-                        .send()
-                        .await
-                        .map_err(|e| anyhow!("WebDAV objects 目录探测请求失败: {e}"))?;
-
-                    if obj_resp.status().as_u16() == 404 {
-                        Ok(crate::backend::LibraryInspection::MissingEmpty)
-                    } else if obj_resp.status().as_u16() == 207 || obj_resp.status().is_success() {
-                        let obj_xml = obj_resp
-                            .text()
-                            .await
-                            .map_err(|e| anyhow!("读取 WebDAV objects 探测响应失败: {e}"))?;
-                        let obj_items = parse_webdav_propfind_items(&obj_xml, &objects_url)?;
-                        if obj_items.is_empty() {
-                            Ok(crate::backend::LibraryInspection::MissingEmpty)
-                        } else {
-                            Ok(crate::backend::LibraryInspection::MissingNonEmpty)
-                        }
-                    } else {
-                        Err(anyhow!(
-                            "WebDAV objects 探测失败，状态码: {}",
-                            obj_resp.status()
-                        ))
-                    }
-                }
-            }
-        })
-    }
-
-    fn initialize_library(
-        &self,
-        identity: crate::backend::FileLibraryIdentity,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
-        let (enabled, endpoint, username, password) = {
-            let c = self.config.read().unwrap();
-            (
-                c.enabled,
-                c.endpoint.clone(),
-                c.username.clone(),
-                c.password.clone(),
-            )
-        };
-        let client = self.client.clone();
-        let remote_path = self.get_effective_remote_path();
-
-        Box::pin(async move {
-            if !enabled || endpoint.is_empty() {
-                return Err(anyhow!("WebDAV 未启用或配置为空"));
-            }
-
-            let base_url = format!(
-                "{}/{}",
-                endpoint.trim_end_matches('/'),
-                remote_path.trim_start_matches('/').trim_end_matches('/')
-            );
-
-            // 1. 严格创建并验证根目录
-            create_or_verify_collection(&client, &base_url, &username, &password)
-                .await
-                .map_err(|e| anyhow!("WebDAV 根目录校验失败: {e}"))?;
-
-            // 2. 严格创建并验证 objects 父目录
-            let objects_url = format!("{base_url}/objects");
-            create_or_verify_collection(&client, &objects_url, &username, &password)
-                .await
-                .map_err(|e| anyhow!("WebDAV objects 父目录校验失败: {e}"))?;
-
-            // 3. 严格创建并验证 objects/v1 目录
-            let objects_v1_url = format!("{base_url}/objects/v1");
-            create_or_verify_collection(&client, &objects_v1_url, &username, &password)
-                .await
-                .map_err(|e| anyhow!("WebDAV objects/v1 目录校验失败: {e}"))?;
-
-            // 4. 条件创建 identity 文件（If-None-Match: *）
-            let identity_url = format!("{base_url}/{IDENTITY_FILE_NAME}");
-            let json_body = serde_json::to_vec_pretty(&identity)
-                .map_err(|e| anyhow!("序列化 identity 失败: {e}"))?;
-
-            let resp = client
-                .request(Method::PUT, &identity_url)
-                .basic_auth(&username, Some(&password))
-                .header("If-None-Match", "*")
-                .header("Content-Type", "application/json")
-                .body(json_body)
-                .send()
-                .await
-                .map_err(|e| anyhow!("WebDAV 初始化 identity PUT 请求网络错误: {e}"))?;
-
-            let status = resp.status().as_u16();
-            if status == 412 {
-                // 如果已存在，校验内容是否完全一致（脱敏比较）
-                let get_resp = client
-                    .get(&identity_url)
-                    .basic_auth(&username, Some(&password))
-                    .send()
-                    .await
-                    .map_err(|e| anyhow!("读取已存在 identity 文件网络错误: {e}"))?;
-                if get_resp.status().is_success() {
-                    let existing_text = get_resp
-                        .text()
-                        .await
-                        .map_err(|e| anyhow!("读取已存在 identity 文件失败: {e}"))?;
-                    let existing_id =
-                        crate::backend::parse_file_library_identity_json(&existing_text)
-                            .map_err(|_| anyhow!("WebDAV 远端已存在损坏的 identity 文件"))?;
-                    if existing_id != identity {
-                        return Err(anyhow!(
-                            "WebDAV 远端已存在不同资料库的 identity 文件，拒绝覆盖 (identity_conflict)"
-                        ));
-                    }
-                } else {
-                    return Err(anyhow!(
-                        "WebDAV 远端已存在 identity 文件但读取失败 (identity_unreadable)"
-                    ));
-                }
-            } else if !resp.status().is_success() {
-                return Err(anyhow!("WebDAV 初始化 identity PUT 失败，状态码: {status}"));
-            }
-
-            // 5. 重新 inspect 确保进入 Present 状态
-            let backend = WebDavBackend {
-                client,
-                config: RwLock::new(WebDavConfig {
-                    enabled,
-                    endpoint,
-                    username,
-                    password,
-                    remote_path,
-                }),
-            };
-
-            let inspection = backend.inspect_library().await?;
-            match inspection {
-                crate::backend::LibraryInspection::Present(p) if p == identity => Ok(()),
-                _ => Err(anyhow!(
-                    "WebDAV 初始化后重新探测未能确认有效 identity (identity_mismatch)"
-                )),
-            }
+            Ok(())
         })
     }
 
@@ -654,10 +443,22 @@ impl AttachmentBackend for WebDavBackend {
     }
 
     fn configuration_fingerprint(&self) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
+        let config = self.config.read().unwrap().clone();
+        Box::pin(async move { config.target_fingerprint() })
+    }
+
+    fn legacy_configuration_fingerprint(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>>> + Send>> {
         let (endpoint, username) = {
             let c = self.config.read().unwrap();
             (c.endpoint.clone(), c.username.clone())
         };
+        if reqwest::Url::parse(&endpoint)
+            .is_ok_and(|url| url.path().chars().any(|c| c.is_ascii_uppercase()))
+        {
+            return Box::pin(async { Ok(None) });
+        }
         let remote_path = self.get_effective_remote_path();
         // 规范化 endpoint：统一 trim 尾部斜杠后转小写
         let normalized_endpoint = endpoint.trim_end_matches('/').to_lowercase();
@@ -674,7 +475,7 @@ impl AttachmentBackend for WebDavBackend {
             .iter()
             .map(|b| format!("{:02x}", b))
             .collect::<String>();
-        Box::pin(async move { Ok(fp) })
+        Box::pin(async move { Ok(Some(fp)) })
     }
 }
 
@@ -840,8 +641,6 @@ pub(crate) async fn create_or_verify_collection(
     Ok(())
 }
 
-const IDENTITY_FILE_NAME: &str = ".lumen-file-library-v1.json";
-
 /// BACKEND-001: propstat 状态是否为 2xx（仅成功属性可采信）
 fn propstat_status_is_success(status: &str) -> bool {
     status
@@ -857,54 +656,6 @@ pub(crate) struct WebDavItem {
     pub leaf_name: String,
     pub is_collection: bool,
     pub etag: Option<String>,
-}
-
-/// WebDAV 根目录探测决策
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum WebDavInspectDecision {
-    SingleIdentity(WebDavItem),
-    MultipleIdentities,
-    IdentityIsDirectory,
-    MissingNonEmpty,
-    MissingEmpty,
-    NeedCheckObjectsDir,
-}
-
-/// 纯函数：根据根目录 WebDAV 子项决策探测状态
-pub(crate) fn inspect_webdav_root_items(items: &[WebDavItem]) -> WebDavInspectDecision {
-    let identity_items: Vec<&WebDavItem> = items
-        .iter()
-        .filter(|it| it.leaf_name == IDENTITY_FILE_NAME)
-        .collect();
-
-    if identity_items.len() > 1 {
-        return WebDavInspectDecision::MultipleIdentities;
-    }
-
-    if let Some(id_item) = identity_items.first() {
-        if id_item.is_collection {
-            return WebDavInspectDecision::IdentityIsDirectory;
-        }
-        return WebDavInspectDecision::SingleIdentity((*id_item).clone());
-    }
-
-    let has_non_identity_files = items.iter().any(|it| !it.is_collection);
-    let has_unknown_dirs = items
-        .iter()
-        .any(|it| it.is_collection && it.leaf_name != "objects" && it.leaf_name != "objects/");
-
-    if has_non_identity_files || has_unknown_dirs {
-        return WebDavInspectDecision::MissingNonEmpty;
-    }
-
-    let has_objects_dir = items
-        .iter()
-        .any(|it| it.is_collection && (it.leaf_name == "objects" || it.leaf_name == "objects/"));
-    if has_objects_dir {
-        return WebDavInspectDecision::NeedCheckObjectsDir;
-    }
-
-    WebDavInspectDecision::MissingEmpty
 }
 
 /// 提取 URL 或相对路径中的归一化路径分段
@@ -1127,7 +878,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_propfind_multistatus_with_identity_and_files() {
+    fn parse_propfind_multistatus_with_collection_and_files() {
         let xml = r#"<?xml version="1.0" encoding="utf-8" ?>
 <d:multistatus xmlns:d="DAV:">
   <d:response>
@@ -1138,7 +889,7 @@ mod tests {
     </d:propstat>
   </d:response>
   <d:response>
-    <d:href>/Lumen/.lumen-file-library-v1.json</d:href>
+    <d:href>/Lumen/extra.json</d:href>
     <d:propstat>
       <d:prop>
         <d:getetag>"etag-id-123"</d:getetag>
@@ -1158,7 +909,7 @@ mod tests {
 
         let items = parse_webdav_propfind_items(xml, "/Lumen").unwrap();
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0].leaf_name, ".lumen-file-library-v1.json");
+        assert_eq!(items[0].leaf_name, "extra.json");
         assert!(!items[0].is_collection);
         assert_eq!(items[0].etag.as_deref(), Some("etag-id-123"));
 
@@ -1367,46 +1118,6 @@ mod tests {
     }
 
     #[test]
-    fn inspect_webdav_root_items_rejects_duplicate_identity_and_directory_conflict() {
-        let id_item1 = WebDavItem {
-            href: "/Lumen/.lumen-file-library-v1.json".to_string(),
-            leaf_name: IDENTITY_FILE_NAME.to_string(),
-            is_collection: false,
-            etag: Some("etag-1".to_string()),
-        };
-
-        // 单合法 identity 文件
-        assert_eq!(
-            inspect_webdav_root_items(&[id_item1.clone()]),
-            WebDavInspectDecision::SingleIdentity(id_item1.clone())
-        );
-
-        // 重复 identity 文件冲突
-        let id_item2 = WebDavItem {
-            href: "/Lumen/.lumen-file-library-v1.json".to_string(),
-            leaf_name: IDENTITY_FILE_NAME.to_string(),
-            is_collection: false,
-            etag: Some("etag-2".to_string()),
-        };
-        assert_eq!(
-            inspect_webdav_root_items(&[id_item1.clone(), id_item2]),
-            WebDavInspectDecision::MultipleIdentities
-        );
-
-        // Identity 项为目录（类型冲突）
-        let id_dir = WebDavItem {
-            href: "/Lumen/.lumen-file-library-v1.json/".to_string(),
-            leaf_name: IDENTITY_FILE_NAME.to_string(),
-            is_collection: true,
-            etag: None,
-        };
-        assert_eq!(
-            inspect_webdav_root_items(&[id_dir]),
-            WebDavInspectDecision::IdentityIsDirectory
-        );
-    }
-
-    #[test]
     fn parse_webdav_depth0_is_collection_matrix() {
         let valid_collection_xml = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:multistatus xmlns:d="DAV:">
@@ -1423,13 +1134,12 @@ mod tests {
   </d:response>
 </d:multistatus>"#;
 
-        assert_eq!(
+        assert!(
             parse_webdav_depth0_is_collection(
                 valid_collection_xml,
                 "https://dav.example.com/remote.php/dav/files/user/Lumen/objects"
             )
-            .unwrap(),
-            true
+            .unwrap()
         );
 
         let file_not_collection_xml = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -1445,13 +1155,12 @@ mod tests {
   </d:response>
 </d:multistatus>"#;
 
-        assert_eq!(
-            parse_webdav_depth0_is_collection(
+        assert!(
+            !parse_webdav_depth0_is_collection(
                 file_not_collection_xml,
                 "https://dav.example.com/remote.php/dav/files/user/Lumen/objects"
             )
-            .unwrap(),
-            false
+            .unwrap()
         );
 
         let mismatched_href_xml = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -1516,13 +1225,12 @@ mod tests {
   </d:response>
 </d:multistatus>"#;
 
-        assert_eq!(
-            parse_webdav_depth0_is_collection(
+        assert!(
+            !parse_webdav_depth0_is_collection(
                 collection_outside_resourcetype_xml,
                 "https://dav.example.com/remote.php/dav/files/user/Lumen/objects"
             )
-            .unwrap(),
-            false
+            .unwrap()
         );
 
         // 2. 同一 response 包含多个 href 必须拒绝报错

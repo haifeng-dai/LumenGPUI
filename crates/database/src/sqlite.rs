@@ -17,14 +17,14 @@ mod literature_notes;
 mod publication;
 mod tag;
 
-mod file_library;
+mod file_sync;
 mod meta;
 mod schema;
 mod sync_state;
 
-pub use file_library::{
+pub use file_sync::{
     AttachmentFileBaseline, AttachmentFileConflict, AttachmentPendingDownload,
-    AttachmentSyncSnapshot, FileLibraryBinding, FileSyncSummary,
+    AttachmentSyncSnapshot, FileSyncSummary, LegacyFileBinding,
 };
 pub use sync_state::{
     DatabaseSyncSummary, LocalSyncState, SyncConflict, SyncEntityKey, SyncEntityType,

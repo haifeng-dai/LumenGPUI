@@ -2,6 +2,33 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::SyncDocumentOpen => {
+            "PDF ist geöffnet. Aktualisierung zurückgestellt; Dokument schließen und erneut versuchen."
+        }
+        I18nKey::SyncLegacyRecovery => {
+            "Der Server dieses alten Wiederherstellungseintrags ist unbekannt. Die Dateien bleiben zur Prüfung erhalten; das Überschreiben des aktuellen Servers ist deaktiviert."
+        }
+        I18nKey::SyncFileMissing => "Anhangdatei fehlt lokal und auf dem Server",
+        I18nKey::SyncFileInvalidMetadata => {
+            "Ungültige Anhangmetadaten oder fehlender Literaturdatensatz"
+        }
+        I18nKey::SyncFileUnavailable => {
+            "Lokaler Anhangpfad nicht zugänglich; Berechtigungen und Dateityp prüfen"
+        }
+        I18nKey::SyncLiteratureLabel => "Literatur",
+        I18nKey::SyncAttachmentLabel => "Anhang",
+        I18nKey::SyncLocalPathLabel => "Lokaler Pfad",
+        I18nKey::SyncRemoteTargetLabel => "Remote-Ziel",
+        I18nKey::SyncObjectPathLabel => "Objektpfad",
+        I18nKey::SyncRunLabel => "Synchronisationslauf",
+        I18nKey::SyncRecoveryRequired => {
+            "Dateiaktualisierung unvollständig. Original und Download bleiben erhalten; Wiederherstellungsordner prüfen."
+        }
+        I18nKey::SyncRetainedFiles => "Aufbewahrte Dateien anzeigen",
+        I18nKey::SyncPdfUpdateWarning => {
+            "Das Cloud-PDF kann ein anderes Layout haben; Anmerkungen werden nicht automatisch übertragen. Geöffnete Dokumente werden geschlossen und nach erfolgreicher Aktualisierung erneut geöffnet."
+        }
+
         I18nKey::SyncRecheckRequired => "Dateisynchronisierung erneut prüfen",
         I18nKey::SyncCancelled => "Warten abgebrochen",
 
@@ -333,7 +360,7 @@ pub fn translate(key: I18nKey) -> &'static str {
             "Dateisync erfordert Aufmerksamkeit: Konflikte, Abweichungen oder unwiederherstellbare Objekte"
         }
         I18nKey::FileSyncWaitingStatus => {
-            "Dateisync wartet: Datenbankbestätigung oder On-Demand-Download unvollständig"
+            "Anhänge warten auf ein geöffnetes Dokument, ausstehende Einträge oder Downloads bei Bedarf"
         }
         I18nKey::SyncSkippedBusy => "Synchronisierung läuft bereits, Anfrage nicht gestartet",
         I18nKey::SyncUploaded => "Hochgeladen",

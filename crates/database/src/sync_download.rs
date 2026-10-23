@@ -6,7 +6,7 @@ use serde_json::Value as JsonValue;
 use std::sync::LazyLock;
 
 use crate::{Database, SyncEntityKey, SyncEntityType};
-use models::sync::{DownloadAction, LocalRecordState};
+use models::sync::{ATTACHMENT_LOCAL_FIELDS, DownloadAction, LocalRecordState};
 
 pub use models::sync::{DownloadApplyOutcome, RemoteRecord};
 
@@ -107,17 +107,30 @@ impl Database {
                     std::io::Error::other("本地数据已变化，请重新确认覆盖"),
                 )));
             }
+            let local_fields = {
+                let mut statement = tx.prepare("SELECT id, file_path, etag, hash FROM attachments")?;
+                statement.query_map([], |row| Ok((
+                    row.get::<_, String>(0)?,
+                    [row.get::<_, Value>(1)?, row.get::<_, Value>(2)?, row.get::<_, Value>(3)?],
+                )))?.collect::<rusqlite::Result<Vec<_>>>()?
+            };
             for entity in SyncEntityType::ALL.iter().rev() {
                 tx.execute(&format!("DELETE FROM `{}`", entity.as_str()), [])?;
             }
             apply_remote_records(tx, records)?;
+            {
+                let mut restore = tx.prepare_cached("UPDATE attachments SET file_path=?1, etag=?2, hash=?3 WHERE id=?4")?;
+                for (id, values) in local_fields {
+                    restore.execute(params![values[0], values[1], values[2], id])?;
+                }
+            }
             Self::insert_default_data(tx)?;
             for table in [
-                "attachment_file_baselines",
-                "attachment_file_conflicts",
-                "attachment_pending_downloads",
+                "file_sync_baselines",
+                "file_sync_conflicts",
+                "file_sync_downloads",
             ] {
-                tx.execute(&format!("DELETE FROM {table}"), [])?;
+                tx.execute(&format!("DELETE FROM {table} WHERE attachment_id NOT IN (SELECT id FROM attachments)"), [])?;
             }
             tx.execute(
                 "DELETE FROM sync_meta WHERE key = 'file_sync_last_summary'",
@@ -815,7 +828,8 @@ fn upsert_sql(entity: SyncEntityType, dirty_guard: bool) -> rusqlite::Result<&'s
                     .join(",");
                 let updates = names
                     .iter()
-                    .filter(|name| !keys.contains(name))
+                    .filter(|name| !keys.contains(name)
+                        && !(entity == SyncEntityType::Attachment && ATTACHMENT_LOCAL_FIELDS.contains(name)))
                     .map(|name| format!("`{name}` = excluded.`{name}`"))
                     .collect::<Vec<_>>()
                     .join(",");
@@ -842,7 +856,13 @@ fn upsert_remote_record(
     batch_index: usize,
     dirty_guard: bool,
 ) -> rusqlite::Result<usize> {
-    let canon_obj = canonical_remote_payload(record, batch_index)?;
+    let mut canon_obj = canonical_remote_payload(record, batch_index)?;
+    if record.entity_type == SyncEntityType::Attachment {
+        // New rows have no local bytes. Updates deliberately omit these columns.
+        canon_obj.insert("file_path".into(), JsonValue::String(String::new()));
+        canon_obj.insert("etag".into(), JsonValue::Null);
+        canon_obj.insert("hash".into(), JsonValue::Null);
+    }
     validate_remote_columns(record, batch_index, &canon_obj)?;
     let (_, _, columns) = columns(record.entity_type);
     let values = columns

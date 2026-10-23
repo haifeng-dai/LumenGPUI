@@ -341,53 +341,41 @@ impl Database {
 
             // 文件同步协议状态表
             conn.execute(
-                "CREATE TABLE IF NOT EXISTS file_library_bindings (
-                    file_library_id TEXT PRIMARY KEY,
-                    database_library_id TEXT NOT NULL DEFAULT '',
-                    backend_kind TEXT NOT NULL,
-                    backend_fingerprint TEXT NOT NULL,
-                    protocol_version INTEGER NOT NULL,
-                    confirmed_at INTEGER NOT NULL
-                )",
-                [],
-            )?;
-
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS attachment_file_baselines (
+                "CREATE TABLE IF NOT EXISTS file_sync_baselines (
                     attachment_id TEXT NOT NULL,
-                    file_library_id TEXT NOT NULL,
+                    target_fingerprint TEXT NOT NULL,
                     object_key TEXT NOT NULL,
                     remote_version TEXT NOT NULL,
                     local_sha256 TEXT NOT NULL,
                     local_presence BOOLEAN NOT NULL,
                     last_success_at INTEGER NOT NULL,
-                    PRIMARY KEY (attachment_id, file_library_id)
+                    PRIMARY KEY (attachment_id, target_fingerprint)
                 )",
                 [],
             )?;
 
             conn.execute(
-                "CREATE TABLE IF NOT EXISTS attachment_file_conflicts (
+                "CREATE TABLE IF NOT EXISTS file_sync_conflicts (
                     attachment_id TEXT NOT NULL,
-                    file_library_id TEXT NOT NULL,
+                    target_fingerprint TEXT NOT NULL,
                     object_key TEXT NOT NULL,
                     remote_version TEXT NOT NULL,
                     local_sha256 TEXT NOT NULL,
                     reason TEXT NOT NULL,
                     created_at INTEGER NOT NULL,
-                    PRIMARY KEY (attachment_id, file_library_id, reason)
+                    PRIMARY KEY (attachment_id, target_fingerprint, reason)
                 )",
                 [],
             )?;
 
             conn.execute(
-                "CREATE TABLE IF NOT EXISTS attachment_pending_downloads (
+                "CREATE TABLE IF NOT EXISTS file_sync_downloads (
                     attachment_id TEXT NOT NULL,
-                    file_library_id TEXT NOT NULL,
+                    target_fingerprint TEXT NOT NULL,
                     object_key TEXT NOT NULL,
                     remote_version TEXT NOT NULL,
                     created_at INTEGER NOT NULL,
-                    PRIMARY KEY (attachment_id, file_library_id)
+                    PRIMARY KEY (attachment_id, target_fingerprint)
                 )",
                 [],
             )?;

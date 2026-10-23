@@ -2,6 +2,31 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::SyncDocumentOpen => {
+            "PDF を閲覧中のため更新を保留しました。閉じてから再試行してください。"
+        }
+        I18nKey::SyncLegacyRecovery => {
+            "旧復旧記録のサーバーを特定できません。確認用にファイルを保持しており、現在のサーバーへの上書きは無効です。"
+        }
+        I18nKey::SyncFileMissing => "添付ファイルがローカルとサーバーの両方にありません",
+        I18nKey::SyncFileInvalidMetadata => "添付メタデータが無効か、親文献がありません",
+        I18nKey::SyncFileUnavailable => {
+            "添付のローカルパスにアクセスできません。権限とファイル形式を確認してください"
+        }
+        I18nKey::SyncLiteratureLabel => "文献",
+        I18nKey::SyncAttachmentLabel => "添付",
+        I18nKey::SyncLocalPathLabel => "ローカルパス",
+        I18nKey::SyncRemoteTargetLabel => "同期先",
+        I18nKey::SyncObjectPathLabel => "オブジェクトパス",
+        I18nKey::SyncRunLabel => "同期実行",
+        I18nKey::SyncRecoveryRequired => {
+            "ファイル更新が未完了です。元ファイルとダウンロードは保持されています。復旧フォルダーを確認してください。"
+        }
+        I18nKey::SyncRetainedFiles => "保持したファイルを表示",
+        I18nKey::SyncPdfUpdateWarning => {
+            "クラウド PDF はレイアウトが異なる場合があります。注釈は自動移行されません。開いている文書は閉じられ、更新成功後に再度開きます。"
+        }
+
         I18nKey::SyncRecheckRequired => "添付ファイルの同期状態を再確認してください",
         I18nKey::SyncCancelled => "待機をキャンセルしました",
 
@@ -327,7 +352,7 @@ pub fn translate(key: I18nKey) -> &'static str {
             "ファイル同期に要対応：競合・分岐・復元不能なオブジェクトがあります"
         }
         I18nKey::FileSyncWaitingStatus => {
-            "ファイル同期待機中：データベース確認またはオンデマンドダウンロードが未完了"
+            "添付ファイルは閲覧中の文書、保留レコード、またはオンデマンド取得を待機中です"
         }
         I18nKey::SyncSkippedBusy => "同期が実行中のため、今回の要求は開始されませんでした",
         I18nKey::SyncUploaded => "アップロード",

@@ -13,6 +13,14 @@ use sha2::{Digest, Sha256};
 use std::{future::Future, sync::Arc, time::Instant};
 use tokio::time::{Duration, interval};
 
+fn clear_upload_local_fields(record: &mut RemoteRecord) {
+    if record.entity_type == SyncEntityType::Attachment {
+        record.payload["file_path"] = serde_json::Value::String(String::new());
+        record.payload["etag"] = serde_json::Value::Null;
+        record.payload["hash"] = serde_json::Value::Null;
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct SyncLogContext {
     run_id: String,
@@ -404,7 +412,10 @@ impl DatabaseSyncService {
             match direction {
                 DatabaseSetupDirection::UseLocal => {
                     context.event(phase, "start", "");
-                    let records = self.db.read_sync_snapshot()?;
+                    let mut records = self.db.read_sync_snapshot()?;
+                    for record in &mut records {
+                        clear_upload_local_fields(record);
+                    }
                     context.event(phase, "complete", &format!("rows={}", records.len()));
                     phase = "ensure_remote_database";
                     context.event(phase, "start", "");
@@ -423,11 +434,8 @@ impl DatabaseSyncService {
                 DatabaseSetupDirection::UseRemote => {
                     phase = "read_remote_snapshot";
                     context.event(phase, "start", "");
-                    let mut batch = mysql.read_sync_snapshot(Some(&context.run_id)).await?;
+                    let batch = mysql.read_sync_snapshot(Some(&context.run_id)).await?;
                     context.event(phase, "complete", &format!("rows={}", batch.len()));
-                    phase = "prepare_local_snapshot";
-                    context.event(phase, "start", "");
-                    self.prepare_remote_replacement(&mut batch)?;
                     phase = "replace_local_snapshot";
                     context.event(phase, "start", "");
                     self.db
@@ -475,29 +483,15 @@ impl DatabaseSyncService {
                 database::canonical_key(&record.key),
             ))
         });
-        Ok(records)
-    }
-
-    /// 云端绝对路径不能用于本设备；只保留本地已知的同 ID 附件路径。
-    fn prepare_remote_replacement(&self, records: &mut [RemoteRecord]) -> Result<()> {
-        let paths: std::collections::HashMap<_, _> = self
-            .db
-            .get_all_attachments_include_deleted()?
-            .into_iter()
-            .map(|a| (a.id, a.file_path))
-            .collect();
-        for record in records {
-            if record.entity_type == SyncEntityType::Attachment {
-                let path = record.payload["id"]
-                    .as_str()
-                    .and_then(|id| paths.get(id))
-                    .cloned()
-                    .unwrap_or_default();
-                record.payload["file_path"] = serde_json::Value::String(path);
-                record.payload["etag"] = serde_json::Value::Null;
+        for record in &mut records {
+            if let database::mysql::SyncEntityPayload::Attachment(attachment) = &mut record.payload
+            {
+                attachment.file_path.clear();
+                attachment.etag = None;
+                attachment.hash = None;
             }
         }
-        Ok(())
+        Ok(records)
     }
 
     async fn upload_to_remote(&self, context: &SyncLogContext) -> Result<UploadResult> {
@@ -1115,7 +1109,7 @@ mod tests {
         remote.payload["is_deleted"] = serde_json::json!(true);
         let service = test_service(db.clone());
         assert_eq!(
-            service.apply_download(&vec![remote]).unwrap(),
+            service.apply_download(&[remote]).unwrap(),
             DownloadResult::Applied {
                 records: 1,
                 conflicts: 0,
@@ -1143,7 +1137,7 @@ mod tests {
         remote.payload["is_deleted"] = serde_json::json!(true);
         let service = test_service(db.clone());
         assert_eq!(
-            service.apply_download(&vec![remote]).unwrap(),
+            service.apply_download(&[remote]).unwrap(),
             DownloadResult::Applied {
                 records: 0,
                 conflicts: 1,
@@ -1682,8 +1676,7 @@ mod tests {
         let mut foreign = known.clone();
         foreign.payload["id"] = serde_json::Value::String("foreign-id".into());
         let revision = db.begin_database_setup().unwrap();
-        let mut batch = vec![known, foreign];
-        service.prepare_remote_replacement(&mut batch).unwrap();
+        let batch = vec![known, foreign];
         db.replace_from_remote(&batch, "target", revision).unwrap();
         assert_eq!(
             db.get_attachment("same-id").unwrap().unwrap().file_path,

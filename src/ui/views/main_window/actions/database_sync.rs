@@ -40,13 +40,10 @@ impl super::super::MainWindow {
             Ok(state) => state.file_sync_status.clone(),
             Err(_) => return,
         };
-        if self.app.sync_composite_flags().file_conflict_count > 0 {
-            self.open_file_sync_conflicts(window, cx);
-        } else if matches!(
-            status,
-            FileSyncStatus::InitializationRequired | FileSyncStatus::UnidentifiedRemote
-        ) {
+        if matches!(status, FileSyncStatus::InitializationRequired) {
             self.open_attachment_setup(window, cx);
+        } else if self.app.sync_composite_flags().file_conflict_count > 0 {
+            self.open_file_sync_conflicts(window, cx);
         } else {
             self.app.sync_service.request_attachment_sync();
         }
@@ -337,7 +334,8 @@ impl super::super::MainWindow {
         };
         let app = self.app.clone();
         let lang = app.current_language();
-        let view = cx.new(|_| FileSyncConflictDialog::new(app, conflicts));
+        let owner = cx.entity().downgrade();
+        let view = cx.new(|_| FileSyncConflictDialog::new(app, conflicts, owner));
         window.open_dialog(cx, move |dialog, _, _| {
             let view = view.clone();
             dialog
@@ -352,12 +350,23 @@ impl super::super::MainWindow {
 
 struct FileSyncConflictDialog {
     app: Arc<MainApp>,
+    owner: gpui::WeakEntity<super::super::MainWindow>,
+    pending: std::collections::HashSet<String>,
     conflicts: Vec<models::file_sync::AttachmentFileConflict>,
 }
 
 impl FileSyncConflictDialog {
-    fn new(app: Arc<MainApp>, conflicts: Vec<models::file_sync::AttachmentFileConflict>) -> Self {
-        Self { app, conflicts }
+    fn new(
+        app: Arc<MainApp>,
+        conflicts: Vec<models::file_sync::AttachmentFileConflict>,
+        owner: gpui::WeakEntity<super::super::MainWindow>,
+    ) -> Self {
+        Self {
+            app,
+            conflicts,
+            owner,
+            pending: std::collections::HashSet::new(),
+        }
     }
 }
 
@@ -384,14 +393,19 @@ impl Render for FileSyncConflictDialog {
                 } else {
                     c.local_sha256.clone()
                 };
-                let reason = match c.reason.as_str() {
-                    "file_conflict" => t(I18nKey::SyncConflicts, lang).to_string(),
-                    "unknown_divergence" => t(I18nKey::SyncUnknownDivergence, lang).to_string(),
-                    _ => t(I18nKey::FileSyncNeedsAttention, lang).to_string(),
+                let reason = if c.target_fingerprint.starts_with("legacy:") {
+                    t(I18nKey::SyncLegacyRecovery, lang).to_string()
+                } else {
+                    match c.reason.as_str() {
+                        "file_conflict" => t(I18nKey::SyncConflicts, lang).to_string(),
+                        "unknown_divergence" => t(I18nKey::SyncUnknownDivergence, lang).to_string(),
+                        "recovery_required" => t(I18nKey::SyncRecoveryRequired, lang).to_string(),
+                        _ => t(I18nKey::FileSyncNeedsAttention, lang).to_string(),
+                    }
                 };
                 let att_id = c.attachment_id.clone();
                 let att_id2 = c.attachment_id.clone();
-                let lib_id = c.file_library_id.clone();
+                let target_id = c.target_fingerprint.clone();
                 let reason_id = c.reason.clone();
                 let app = app.clone();
                 let this = this.clone();
@@ -402,12 +416,17 @@ impl Render for FileSyncConflictDialog {
                 let keep_att_id = att_id.clone();
                 let remote_att_id = att_id2.clone();
                 let recheck_att_id = att_id2.clone();
-                let keep_lib_id = lib_id.clone();
-                let remote_lib_id = lib_id.clone();
-                let recheck_lib_id = lib_id.clone();
+                let keep_target_id = target_id.clone();
+                let remote_target_id = target_id.clone();
+                let recheck_target_id = target_id.clone();
                 let keep_reason_id = reason_id.clone();
                 let remote_reason_id = reason_id.clone();
                 let recheck_reason_id = reason_id.clone();
+                let owner = self.owner.clone();
+                let pending = self.pending.contains(&c.attachment_id)
+                    || c.target_fingerprint.starts_with("legacy:");
+                let recovery_app = app.clone();
+                let recovery_id = c.attachment_id.clone();
                 let remote_this = this2.clone();
                 let recheck_this = this2.clone();
                 div()
@@ -430,23 +449,52 @@ impl Render for FileSyncConflictDialog {
                         )),
                     ))
                     .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t(I18nKey::SyncPdfUpdateWarning, lang)),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("recovery-{}", c.attachment_id)))
+                            .label(t(I18nKey::SyncRetainedFiles, lang))
+                            .ghost()
+                            .on_click(move |_, _, cx| {
+                                match recovery_app
+                                    .sync_service
+                                    .attachment_recovery_directories(&recovery_id)
+                                {
+                                    Ok(paths) => {
+                                        for path in paths {
+                                            cx.reveal_path(&path.join("recovery.json"));
+                                        }
+                                    }
+                                    Err(error) => show_notification(
+                                        NotificationType::Error,
+                                        sync_error_message(&error, lang),
+                                        cx,
+                                    ),
+                                }
+                            }),
+                    )
+                    .child(
                         h_flex()
                             .gap_2()
                             .mt_2()
                             .child(
                                 Button::new(SharedString::from(format!("dismiss-{att_id2}")))
+                                    .disabled(pending)
                                     .label(t(I18nKey::SyncKeepLocal, lang))
                                     .ghost()
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         let app = keep_app.clone();
                                         let att_id = keep_att_id.clone();
-                                        let lib_id = keep_lib_id.clone();
+                                        let target_id = keep_target_id.clone();
                                         let reason_id = keep_reason_id.clone();
                                         let this = this.clone();
                                         cx.spawn(async move |_, cx| {
                                             if let Err(error) = app
                                                 .resolve_attachment_file_conflict_keep_local(
-                                                    &att_id, &lib_id, &reason_id,
+                                                    &att_id, &target_id, &reason_id,
                                                 )
                                                 .await
                                             {
@@ -477,60 +525,101 @@ impl Render for FileSyncConflictDialog {
                             )
                             .child(
                                 Button::new(SharedString::from(format!("remote-{att_id2}")))
+                                    .disabled(pending)
                                     .label(t(I18nKey::SyncTakeRemote, lang))
                                     .ghost()
-                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                    .on_click(cx.listener(move |dialog, _, _, cx| {
+                                        if !dialog.pending.insert(remote_att_id.clone()) {
+                                            return;
+                                        }
                                         let app = remote_app.clone();
                                         let att_id = remote_att_id.clone();
-                                        let lib_id = remote_lib_id.clone();
+                                        let target_id = remote_target_id.clone();
                                         let reason_id = remote_reason_id.clone();
                                         let this = remote_this.clone();
+                                        let owner = owner.clone();
+                                        let reopen = owner.upgrade().and_then(|main| {
+                                            main.update(cx, |main, cx| {
+                                                main.close_attachment_reader_for_update(&att_id, cx)
+                                            })
+                                        });
+                                        cx.notify();
                                         cx.spawn(async move |_, cx| {
-                                            if let Err(error) = app
-                                                .resolve_attachment_file_conflict_take_remote(
-                                                    &att_id, &lib_id, &reason_id,
+                                            let result = async {
+                                                if let Some((_, path)) = &reopen {
+                                                    services::pdf::wait_for_document_close(path)
+                                                        .await?;
+                                                }
+                                                app.resolve_attachment_file_conflict_take_remote(
+                                                    &att_id, &target_id, &reason_id,
                                                 )
                                                 .await
-                                            {
-                                                log::error!("采用远端文件失败: {error}");
-                                                if let Some(this) = this.upgrade() {
-                                                    this.update(cx, |_, cx| {
-                                                        show_notification(
-                                                            NotificationType::Error,
-                                                            sync_error_message(&error, lang),
-                                                            cx,
-                                                        );
+                                            }
+                                            .await;
+                                            let succeeded = result.is_ok();
+                                            cx.update(|cx| {
+                                                if let Err(error) = &result {
+                                                    show_notification(
+                                                        NotificationType::Error,
+                                                        sync_error_message(error, lang),
+                                                        cx,
+                                                    );
+                                                }
+                                                if let Some(dialog) = this.upgrade() {
+                                                    dialog.update(cx, |dialog, cx| {
+                                                        dialog.pending.remove(&att_id);
+                                                        if succeeded {
+                                                            match dialog
+                                                                .app
+                                                                .list_attachment_file_conflicts()
+                                                            {
+                                                                Ok(conflicts) => {
+                                                                    dialog.conflicts = conflicts
+                                                                }
+                                                                Err(error) => show_notification(
+                                                                    NotificationType::Error,
+                                                                    sync_error_message(
+                                                                        &error, lang,
+                                                                    ),
+                                                                    cx,
+                                                                ),
+                                                            }
+                                                        }
+                                                        cx.notify();
                                                     });
                                                 }
-                                                return;
-                                            }
-                                            if let Some(this) = this.upgrade() {
-                                                this.update(cx, |dialog, cx| {
-                                                    dialog.conflicts = dialog
-                                                        .app
-                                                        .list_attachment_file_conflicts()
-                                                        .unwrap_or_default();
-                                                    cx.notify();
-                                                });
-                                            }
+                                                if succeeded
+                                                    && let Some((literature, path)) = reopen
+                                                    && let Some(main) = owner.upgrade()
+                                                {
+                                                    main.update(cx, |main, cx| {
+                                                        main.open_pdf_viewer_with_path(
+                                                            literature,
+                                                            Some(path),
+                                                            cx,
+                                                        )
+                                                    });
+                                                }
+                                            });
                                         })
                                         .detach();
                                     })),
                             )
                             .child(
                                 Button::new(SharedString::from(format!("recheck-{att_id2}")))
+                                    .disabled(pending)
                                     .label(t(I18nKey::CheckLocalFiles, lang))
                                     .ghost()
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         let app = recheck_app.clone();
                                         let att_id = recheck_att_id.clone();
-                                        let lib_id = recheck_lib_id.clone();
+                                        let target_id = recheck_target_id.clone();
                                         let reason_id = recheck_reason_id.clone();
                                         let this = recheck_this.clone();
                                         cx.spawn(async move |_, cx| {
                                             if let Err(error) = app
                                                 .recheck_attachment_file_conflict(
-                                                    &att_id, &lib_id, &reason_id,
+                                                    &att_id, &target_id, &reason_id,
                                                 )
                                                 .await
                                             {
@@ -828,7 +917,10 @@ fn conflict_display_fields(value: serde_json::Value) -> serde_json::Map<String, 
             publication.get("id").cloned().unwrap_or(Value::Null),
         );
     }
-    for field in ["attachments", "tags", "folder_ids"] {
+    for field in ["attachments", "tags", "folder_ids"]
+        .into_iter()
+        .chain(models::sync::ATTACHMENT_LOCAL_FIELDS)
+    {
         fields.remove(field);
     }
     for field in [

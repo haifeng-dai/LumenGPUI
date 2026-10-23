@@ -150,6 +150,24 @@ impl PdfWindowController {
         }
     }
 
+    pub fn close_attachment_for_update(
+        &mut self,
+        attachment_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(Arc<Literature>, PathBuf)> {
+        let suffix = format!("::{attachment_id}");
+        let id = self
+            .pdf_tab_paths
+            .keys()
+            .find(|id| id.ends_with(&suffix))?
+            .clone();
+        let (literature, path) = self.pdf_tab_paths.get(&id)?.clone();
+        let path = path?;
+        self.close_pdf_tab(&id, window, cx);
+        Some((literature, path))
+    }
+
     pub fn close_pdf_tab(&mut self, doc_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Some(view)) = self.open_pdf_tabs.get(doc_id) {
             let images_to_drop = view.update(cx, |this, _cx| this.drain_images_to_drop());

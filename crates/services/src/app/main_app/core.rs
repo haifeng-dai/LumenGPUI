@@ -167,10 +167,23 @@ impl MainApp {
             return Ok(false);
         }
         let current = self.config.lock().unwrap();
+        let fingerprint = |config: &AppConfig| {
+            file::WebDavConfig {
+                enabled: config.webdav.enabled,
+                endpoint: config.webdav.endpoint.clone(),
+                username: config.webdav.username.clone(),
+                password: String::new(),
+                remote_path: config.webdav.remote_path.clone(),
+            }
+            .target_fingerprint()
+        };
+        let new_target = fingerprint(new_config)?;
         let target_changed = !current.webdav.enabled
-            || current.webdav.endpoint != new_config.webdav.endpoint
-            || current.webdav.username != new_config.webdav.username
-            || current.webdav.remote_path != new_config.webdav.remote_path;
+            || match fingerprint(&current) {
+                Ok(old_target) => old_target != new_target,
+                // An invalid previous configuration cannot authorize the new target.
+                Err(_) => true,
+            };
         Ok(target_changed)
     }
 
@@ -467,33 +480,33 @@ impl MainApp {
     pub async fn resolve_attachment_file_conflict_keep_local(
         &self,
         attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
         reason: &str,
     ) -> Result<()> {
         self.sync_service
-            .resolve_file_conflict_keep_local(attachment_id, file_library_id, reason)
+            .resolve_file_conflict_keep_local(attachment_id, target_fingerprint, reason)
             .await
     }
 
     pub async fn resolve_attachment_file_conflict_take_remote(
         &self,
         attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
         reason: &str,
     ) -> Result<()> {
         self.sync_service
-            .resolve_file_conflict_take_remote(attachment_id, file_library_id, reason)
+            .resolve_file_conflict_take_remote(attachment_id, target_fingerprint, reason)
             .await
     }
 
     pub async fn recheck_attachment_file_conflict(
         &self,
         attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
         reason: &str,
     ) -> Result<bool> {
         self.sync_service
-            .recheck_file_conflict(attachment_id, file_library_id, reason)
+            .recheck_file_conflict(attachment_id, target_fingerprint, reason)
             .await
     }
 

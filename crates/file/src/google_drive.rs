@@ -26,14 +26,7 @@ struct TokenResponse {
     access_token: String,
     #[serde(default)]
     refresh_token: Option<String>,
-    #[allow(dead_code)]
     expires_in: u64,
-    #[serde(default)]
-    #[allow(dead_code)]
-    scope: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    token_type: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,12 +56,6 @@ pub(crate) struct FileResource {
     /// RFC 3339 时间戳，文件内容变化时更新。Google Drive v3 的"版本"标识。
     #[serde(default, rename = "modifiedTime")]
     pub modified_time: Option<String>,
-    #[serde(default, rename = "md5Checksum")]
-    #[allow(dead_code)]
-    pub md5_checksum: Option<String>,
-    #[serde(default)]
-    #[allow(dead_code)]
-    pub size: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -295,87 +282,6 @@ impl AttachmentBackend for GoogleDriveBackend {
         })
     }
 
-    fn inspect_library(
-        &self,
-    ) -> Pin<Box<dyn Future<Output = Result<crate::backend::LibraryInspection>> + Send>> {
-        let client = self.client.clone();
-        let state = {
-            let s = self.state.read().unwrap();
-            OAuthState {
-                client_id: s.client_id.clone(),
-                client_secret: s.client_secret.clone(),
-                refresh_token: s.refresh_token.clone(),
-                access_token: s.access_token.clone(),
-                token_expires_at: s.token_expires_at,
-            }
-        };
-
-        Box::pin(async move {
-            let backend = GoogleDriveBackend {
-                client,
-                state: RwLock::new(state),
-            };
-
-            let token = backend.ensure_token().await?;
-
-            // 1. 查找根文件夹（只读，绝不创建）
-            let root_id = match backend.find_root_folder_id_readonly(&token).await? {
-                Some(id) => id,
-                None => return Ok(crate::backend::LibraryInspection::MissingEmpty),
-            };
-
-            // 2. 列出根目录下全部未删除项
-            let items = backend
-                .list_folder_items_all_pages(&token, &root_id)
-                .await?;
-
-            match inspect_google_drive_root_items(&items) {
-                GoogleDriveInspectDecision::SingleIdentity(file) => {
-                    let text = backend.download_file_text_by_id(&token, &file.id).await?;
-                    let identity = crate::backend::parse_file_library_identity_json(&text)?;
-                    Ok(crate::backend::LibraryInspection::Present(identity))
-                }
-                GoogleDriveInspectDecision::MultipleIdentities => {
-                    Err(anyhow!("根目录中发现多个同名 identity 文件冲突"))
-                }
-                GoogleDriveInspectDecision::MultipleObjectsDirs => Err(anyhow!(
-                    "根目录中发现多个同名 {DRIVE_OBJECTS_DIR_NAME} 子文件夹冲突"
-                )),
-                GoogleDriveInspectDecision::MissingNonEmpty => {
-                    Ok(crate::backend::LibraryInspection::MissingNonEmpty)
-                }
-                GoogleDriveInspectDecision::MissingEmpty => {
-                    Ok(crate::backend::LibraryInspection::MissingEmpty)
-                }
-                GoogleDriveInspectDecision::NeedCheckObjectsDir(folder) => {
-                    let obj_items = backend
-                        .list_folder_items_all_pages(&token, &folder.id)
-                        .await?;
-                    if obj_items.is_empty() {
-                        Ok(crate::backend::LibraryInspection::MissingEmpty)
-                    } else {
-                        Ok(crate::backend::LibraryInspection::MissingNonEmpty)
-                    }
-                }
-            }
-        })
-    }
-
-    fn initialize_library(
-        &self,
-        _identity: crate::backend::FileLibraryIdentity,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
-        // Google Drive files.create API 不支持按名称的服务端原子条件创建（无 If-None-Match 等效机制）。
-        // 并发时可产生多个同名对象，无法保证安全唯一性，必须显式拒绝。
-        // 只有未来取得官方可验证的条件创建机制并通过并发真实集成测试后，才可重新开放。
-        Box::pin(async move {
-            Err(anyhow!(
-                "UnsupportedSafeInitialization: Google Drive 当前不支持服务端原子条件初始化，\
-                 零写请求已返回。如需文件同步，请改用 WebDAV 后端。"
-            ))
-        })
-    }
-
     fn list_objects(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<crate::backend::RemoteObjectEntry>>> + Send>> {
@@ -558,7 +464,6 @@ impl AttachmentBackend for GoogleDriveBackend {
     }
 }
 
-const DRIVE_IDENTITY_FILE_NAME: &str = ".lumen-file-library-v1.json";
 const DRIVE_OBJECTS_DIR_NAME: &str = ".lumen-objects-v1";
 
 impl GoogleDriveBackend {
@@ -657,7 +562,7 @@ impl GoogleDriveBackend {
         loop {
             let q = format!("'{parent_id}' in parents and trashed=false");
             let mut url = format!(
-                "{DRIVE_API_BASE}?q={}&fields=nextPageToken,files(id,name,mimeType,modifiedTime,md5Checksum,size)&pageSize=1000",
+                "{DRIVE_API_BASE}?q={}&fields=nextPageToken,files(id,name,mimeType,modifiedTime)&pageSize=1000",
                 urlencoding::encode(&q)
             );
             if let Some(ref pt) = page_token {
@@ -693,31 +598,6 @@ impl GoogleDriveBackend {
         }
 
         Ok(all_files)
-    }
-
-    /// 下载指定文件 ID 的文本内容
-    async fn download_file_text_by_id(&self, token: &str, file_id: &str) -> Result<String> {
-        let url = format!("{DRIVE_API_BASE}/{file_id}?alt=media");
-        let resp = self
-            .client
-            .get(&url)
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(|e| anyhow!("下载文件 {file_id} 请求失败: {e}"))?;
-
-        if !resp.status().is_success() {
-            return Err(anyhow!(
-                "下载文件 {file_id} 失败，状态码: {}",
-                resp.status()
-            ));
-        }
-
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| anyhow!("读取文件 {file_id} 文本内容失败: {e}"))?;
-        Ok(body)
     }
 
     /// 按文件名在指定文件夹内查找所有文件
@@ -772,68 +652,6 @@ pub(crate) fn check_and_record_next_page_token(
     }
 }
 
-/// Google Drive 根目录探测决策
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum GoogleDriveInspectDecision {
-    SingleIdentity(FileResource),
-    MultipleIdentities,
-    MultipleObjectsDirs,
-    MissingEmpty,
-    MissingNonEmpty,
-    NeedCheckObjectsDir(FileResource),
-}
-
-/// 纯函数：根据根目录文件项决策探测状态（优先校验重名与歧义）
-pub(crate) fn inspect_google_drive_root_items(
-    files: &[FileResource],
-) -> GoogleDriveInspectDecision {
-    // 1. 优先检查是否存在多个同名 .lumen-objects-v1 目录（无论 identity 是否存在，均直接报错拒绝）
-    let objects_dirs: Vec<&FileResource> = files
-        .iter()
-        .filter(|f| {
-            f.mime_type.as_deref() == Some(FOLDER_MIME_TYPE) && f.name == DRIVE_OBJECTS_DIR_NAME
-        })
-        .collect();
-
-    if objects_dirs.len() > 1 {
-        return GoogleDriveInspectDecision::MultipleObjectsDirs;
-    }
-
-    // 2. 检查是否存在同名重复的 identity 文件
-    let identity_files: Vec<&FileResource> = files
-        .iter()
-        .filter(|f| {
-            f.name == DRIVE_IDENTITY_FILE_NAME && f.mime_type.as_deref() != Some(FOLDER_MIME_TYPE)
-        })
-        .collect();
-
-    if identity_files.len() > 1 {
-        return GoogleDriveInspectDecision::MultipleIdentities;
-    }
-    if identity_files.len() == 1 {
-        return GoogleDriveInspectDecision::SingleIdentity(identity_files[0].clone());
-    }
-
-    // 3. 无 identity 文件，检查是否有非 identity 文件或未知子目录
-    let has_non_identity_files = files.iter().any(|f| {
-        f.name != DRIVE_IDENTITY_FILE_NAME && f.mime_type.as_deref() != Some(FOLDER_MIME_TYPE)
-    });
-    let has_unknown_dirs = files.iter().any(|f| {
-        f.mime_type.as_deref() == Some(FOLDER_MIME_TYPE) && f.name != DRIVE_OBJECTS_DIR_NAME
-    });
-
-    if has_non_identity_files || has_unknown_dirs {
-        return GoogleDriveInspectDecision::MissingNonEmpty;
-    }
-
-    if objects_dirs.len() == 1 {
-        return GoogleDriveInspectDecision::NeedCheckObjectsDir(objects_dirs[0].clone());
-    }
-
-    GoogleDriveInspectDecision::MissingEmpty
-}
-
-/// 纯函数：解析 Google Drive objects 子目录下的文件列表为 RemoteObjectEntry
 pub(crate) fn parse_google_drive_objects_list(
     files: &[FileResource],
 ) -> Result<Vec<crate::backend::RemoteObjectEntry>> {
@@ -867,249 +685,6 @@ pub(crate) fn parse_google_drive_objects_list(
     }
 
     Ok(entries)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn inspect_google_drive_root_empty_and_identity() {
-        // Empty root
-        let empty_files: Vec<FileResource> = vec![];
-        assert_eq!(
-            inspect_google_drive_root_items(&empty_files),
-            GoogleDriveInspectDecision::MissingEmpty
-        );
-
-        // Single identity
-        let id_file = FileResource {
-            id: "id-123".to_string(),
-            name: DRIVE_IDENTITY_FILE_NAME.to_string(),
-            mime_type: Some("application/json".to_string()),
-            modified_time: None,
-            md5_checksum: None,
-            size: None,
-        };
-        assert_eq!(
-            inspect_google_drive_root_items(&[id_file.clone()]),
-            GoogleDriveInspectDecision::SingleIdentity(id_file.clone())
-        );
-
-        // Multiple identities
-        let id_file2 = FileResource {
-            id: "id-456".to_string(),
-            name: DRIVE_IDENTITY_FILE_NAME.to_string(),
-            mime_type: Some("application/json".to_string()),
-            modified_time: None,
-            md5_checksum: None,
-            size: None,
-        };
-        assert_eq!(
-            inspect_google_drive_root_items(&[id_file.clone(), id_file2]),
-            GoogleDriveInspectDecision::MultipleIdentities
-        );
-
-        // Multiple objects dirs (even when identity is present)
-        let obj_dir1 = FileResource {
-            id: "dir-1".to_string(),
-            name: DRIVE_OBJECTS_DIR_NAME.to_string(),
-            mime_type: Some(FOLDER_MIME_TYPE.to_string()),
-            modified_time: None,
-            md5_checksum: None,
-            size: None,
-        };
-        let obj_dir2 = FileResource {
-            id: "dir-2".to_string(),
-            name: DRIVE_OBJECTS_DIR_NAME.to_string(),
-            mime_type: Some(FOLDER_MIME_TYPE.to_string()),
-            modified_time: None,
-            md5_checksum: None,
-            size: None,
-        };
-        assert_eq!(
-            inspect_google_drive_root_items(&[id_file.clone(), obj_dir1, obj_dir2]),
-            GoogleDriveInspectDecision::MultipleObjectsDirs
-        );
-    }
-
-    #[test]
-    fn inspect_google_drive_root_missing_non_empty() {
-        // Contains legacy attachment
-        let legacy_file = FileResource {
-            id: "f-1".to_string(),
-            name: "paper.pdf".to_string(),
-            mime_type: Some("application/pdf".to_string()),
-            modified_time: None,
-            md5_checksum: None,
-            size: None,
-        };
-        assert_eq!(
-            inspect_google_drive_root_items(&[legacy_file]),
-            GoogleDriveInspectDecision::MissingNonEmpty
-        );
-
-        // Contains unknown folder
-        let unknown_folder = FileResource {
-            id: "f-2".to_string(),
-            name: "random_folder".to_string(),
-            mime_type: Some(FOLDER_MIME_TYPE.to_string()),
-            modified_time: None,
-            md5_checksum: None,
-            size: None,
-        };
-        assert_eq!(
-            inspect_google_drive_root_items(&[unknown_folder]),
-            GoogleDriveInspectDecision::MissingNonEmpty
-        );
-    }
-
-    #[test]
-    fn parse_google_drive_objects_list_success_and_validations() {
-        let valid_files = vec![
-            FileResource {
-                id: "drive-id-1".to_string(),
-                name: "550e8400-e29b-41d4-a716-446655440000".to_string(),
-                mime_type: Some("application/pdf".to_string()),
-                modified_time: Some("2026-08-31T12:00:00Z".to_string()),
-                md5_checksum: None,
-                size: Some("1024".to_string()),
-            },
-            FileResource {
-                id: "drive-id-2".to_string(),
-                name: "6ba7b810-9dad-11d1-80b4-00c04fd430c8".to_string(),
-                mime_type: Some("application/pdf".to_string()),
-                modified_time: None, // fallback to id
-                md5_checksum: None,
-                size: Some("2048".to_string()),
-            },
-        ];
-
-        let entries = parse_google_drive_objects_list(&valid_files).unwrap();
-        assert_eq!(entries.len(), 2);
-        assert_eq!(
-            entries[0].object_key,
-            "objects/v1/550e8400-e29b-41d4-a716-446655440000"
-        );
-        assert_eq!(entries[0].remote_version, "2026-08-31T12:00:00Z");
-        assert_eq!(
-            entries[1].object_key,
-            "objects/v1/6ba7b810-9dad-11d1-80b4-00c04fd430c8"
-        );
-        assert_eq!(entries[1].remote_version, "drive-id-2");
-
-        // Subfolder in objects dir rejected
-        let folder_item = vec![FileResource {
-            id: "f-sub".to_string(),
-            name: "550e8400-e29b-41d4-a716-446655440000".to_string(),
-            mime_type: Some(FOLDER_MIME_TYPE.to_string()),
-            modified_time: None,
-            md5_checksum: None,
-            size: None,
-        }];
-        assert!(parse_google_drive_objects_list(&folder_item).is_err());
-
-        // Non-UUID name rejected
-        let non_uuid = vec![FileResource {
-            id: "f-invalid".to_string(),
-            name: "test.pdf".to_string(),
-            mime_type: Some("application/pdf".to_string()),
-            modified_time: Some("2026-08-31T12:00:00Z".to_string()),
-            md5_checksum: None,
-            size: None,
-        }];
-        assert!(parse_google_drive_objects_list(&non_uuid).is_err());
-
-        // Duplicate name rejected
-        let dup = vec![
-            FileResource {
-                id: "id1".to_string(),
-                name: "550e8400-e29b-41d4-a716-446655440000".to_string(),
-                mime_type: Some("application/pdf".to_string()),
-                modified_time: Some("2026-08-31T12:00:00Z".to_string()),
-                md5_checksum: None,
-                size: None,
-            },
-            FileResource {
-                id: "id2".to_string(),
-                name: "550e8400-e29b-41d4-a716-446655440000".to_string(),
-                mime_type: Some("application/pdf".to_string()),
-                modified_time: Some("2026-08-31T13:00:00Z".to_string()),
-                md5_checksum: None,
-                size: None,
-            },
-        ];
-        assert!(parse_google_drive_objects_list(&dup).is_err());
-    }
-
-    #[test]
-    fn check_and_record_next_page_token_detects_cycles_and_advances() {
-        let mut seen = std::collections::HashSet::new();
-
-        // 首次推进
-        assert_eq!(
-            check_and_record_next_page_token(&mut seen, Some("page-2")).unwrap(),
-            Some("page-2".to_string())
-        );
-
-        // 第二次推进不同 token
-        assert_eq!(
-            check_and_record_next_page_token(&mut seen, Some("page-3")).unwrap(),
-            Some("page-3".to_string())
-        );
-
-        // 重复/循环 token 立即报错
-        assert!(check_and_record_next_page_token(&mut seen, Some("page-2")).is_err());
-
-        // 结束 token 返回 None
-        assert_eq!(
-            check_and_record_next_page_token(&mut seen, None).unwrap(),
-            None
-        );
-        assert_eq!(
-            check_and_record_next_page_token(&mut seen, Some("")).unwrap(),
-            None
-        );
-    }
-
-    #[tokio::test]
-    async fn google_drive_initialize_and_upload_return_unsupported() {
-        let backend = GoogleDriveBackend::new(GoogleDriveConfig {
-            enabled: true,
-            client_id: "test-client".to_string(),
-            client_secret: "test-secret".to_string(),
-            refresh_token: "test-refresh".to_string(),
-        });
-
-        let id = crate::backend::FileLibraryIdentity {
-            protocol_version: 1,
-            file_library_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
-            created_at: 100,
-        };
-
-        let init_res = backend.initialize_library(id).await;
-        assert!(init_res.is_err());
-        assert!(
-            init_res
-                .unwrap_err()
-                .to_string()
-                .contains("UnsupportedSafeInitialization")
-        );
-
-        let upload_res = backend
-            .upload_object_if_absent(
-                "objects/v1/550e8400-e29b-41d4-a716-446655440000".to_string(),
-                PathBuf::from("/tmp/foo.pdf"),
-            )
-            .await;
-        assert!(upload_res.is_err());
-        assert!(
-            upload_res
-                .unwrap_err()
-                .to_string()
-                .contains("UnsupportedSafeCreate")
-        );
-    }
 }
 
 /// 打开系统浏览器
@@ -1237,4 +812,129 @@ pub async fn complete_oauth_flow(client_id: &str, client_secret: &str) -> Result
 
     info!("OAuth: 授权成功");
     Ok(refresh_token)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_google_drive_objects_list_success_and_validations() {
+        let valid_files = vec![
+            FileResource {
+                id: "drive-id-1".to_string(),
+                name: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+                mime_type: Some("application/pdf".to_string()),
+                modified_time: Some("2026-08-31T12:00:00Z".to_string()),
+            },
+            FileResource {
+                id: "drive-id-2".to_string(),
+                name: "6ba7b810-9dad-11d1-80b4-00c04fd430c8".to_string(),
+                mime_type: Some("application/pdf".to_string()),
+                modified_time: None, // fallback to id
+            },
+        ];
+
+        let entries = parse_google_drive_objects_list(&valid_files).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries[0].object_key,
+            "objects/v1/550e8400-e29b-41d4-a716-446655440000"
+        );
+        assert_eq!(entries[0].remote_version, "2026-08-31T12:00:00Z");
+        assert_eq!(
+            entries[1].object_key,
+            "objects/v1/6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+        );
+        assert_eq!(entries[1].remote_version, "drive-id-2");
+
+        // Subfolder in objects dir rejected
+        let folder_item = vec![FileResource {
+            id: "f-sub".to_string(),
+            name: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+            mime_type: Some(FOLDER_MIME_TYPE.to_string()),
+            modified_time: None,
+        }];
+        assert!(parse_google_drive_objects_list(&folder_item).is_err());
+
+        // Non-UUID name rejected
+        let non_uuid = vec![FileResource {
+            id: "f-invalid".to_string(),
+            name: "test.pdf".to_string(),
+            mime_type: Some("application/pdf".to_string()),
+            modified_time: Some("2026-08-31T12:00:00Z".to_string()),
+        }];
+        assert!(parse_google_drive_objects_list(&non_uuid).is_err());
+
+        // Duplicate name rejected
+        let dup = vec![
+            FileResource {
+                id: "id1".to_string(),
+                name: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+                mime_type: Some("application/pdf".to_string()),
+                modified_time: Some("2026-08-31T12:00:00Z".to_string()),
+            },
+            FileResource {
+                id: "id2".to_string(),
+                name: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+                mime_type: Some("application/pdf".to_string()),
+                modified_time: Some("2026-08-31T13:00:00Z".to_string()),
+            },
+        ];
+        assert!(parse_google_drive_objects_list(&dup).is_err());
+    }
+
+    #[test]
+    fn check_and_record_next_page_token_detects_cycles_and_advances() {
+        let mut seen = std::collections::HashSet::new();
+
+        // 首次推进
+        assert_eq!(
+            check_and_record_next_page_token(&mut seen, Some("page-2")).unwrap(),
+            Some("page-2".to_string())
+        );
+
+        // 第二次推进不同 token
+        assert_eq!(
+            check_and_record_next_page_token(&mut seen, Some("page-3")).unwrap(),
+            Some("page-3".to_string())
+        );
+
+        // 重复/循环 token 立即报错
+        assert!(check_and_record_next_page_token(&mut seen, Some("page-2")).is_err());
+
+        // 结束 token 返回 None
+        assert_eq!(
+            check_and_record_next_page_token(&mut seen, None).unwrap(),
+            None
+        );
+        assert_eq!(
+            check_and_record_next_page_token(&mut seen, Some("")).unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn google_drive_upload_returns_unsupported() {
+        let backend = GoogleDriveBackend::new(GoogleDriveConfig {
+            enabled: true,
+            client_id: "test-client".to_string(),
+            client_secret: "test-secret".to_string(),
+            refresh_token: "test-refresh".to_string(),
+        });
+
+        let upload_res = backend
+            .upload_object_if_absent(
+                "objects/v1/550e8400-e29b-41d4-a716-446655440000".to_string(),
+                PathBuf::from("/tmp/foo.pdf"),
+            )
+            .await;
+        assert!(upload_res.is_err());
+        assert!(
+            upload_res
+                .unwrap_err()
+                .to_string()
+                .contains("UnsupportedSafeCreate")
+        );
+    }
 }

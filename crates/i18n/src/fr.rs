@@ -2,6 +2,33 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::SyncDocumentOpen => {
+            "Le PDF est ouvert. Mise à jour différée ; fermez le document puis réessayez."
+        }
+        I18nKey::SyncLegacyRecovery => {
+            "Le serveur de cet ancien enregistrement de récupération est inconnu. Les fichiers sont conservés pour examen ; le remplacement sur le serveur actuel est désactivé."
+        }
+        I18nKey::SyncFileMissing => "Le fichier joint est absent en local et sur le serveur",
+        I18nKey::SyncFileInvalidMetadata => {
+            "Métadonnées de pièce jointe invalides ou référence bibliographique absente"
+        }
+        I18nKey::SyncFileUnavailable => {
+            "Accès au fichier joint local impossible ; vérifiez les permissions et le type de fichier"
+        }
+        I18nKey::SyncLiteratureLabel => "Référence",
+        I18nKey::SyncAttachmentLabel => "Pièce jointe",
+        I18nKey::SyncLocalPathLabel => "Chemin local",
+        I18nKey::SyncRemoteTargetLabel => "Destination distante",
+        I18nKey::SyncObjectPathLabel => "Chemin de l’objet",
+        I18nKey::SyncRunLabel => "Synchronisation",
+        I18nKey::SyncRecoveryRequired => {
+            "Mise à jour incomplète. Original et téléchargement conservés ; consultez le dossier de récupération."
+        }
+        I18nKey::SyncRetainedFiles => "Afficher les fichiers conservés",
+        I18nKey::SyncPdfUpdateWarning => {
+            "La mise en page du PDF distant peut différer ; les annotations ne sont pas migrées automatiquement. Les documents ouverts seront fermés puis rouverts après une mise à jour réussie."
+        }
+
         I18nKey::SyncRecheckRequired => {
             "La synchronisation des pièces jointes doit être revérifiée"
         }
@@ -335,7 +362,7 @@ pub fn translate(key: I18nKey) -> &'static str {
             "La synchronisation de fichiers demande votre attention : conflits, divergences ou objets non récupérables"
         }
         I18nKey::FileSyncWaitingStatus => {
-            "Synchronisation de fichiers en attente : confirmation base de données ou téléchargement à la demande incomplet"
+            "Pièces jointes en attente : document ouvert, enregistrements en attente ou téléchargements à la demande"
         }
         I18nKey::SyncSkippedBusy => "Une synchronisation est déjà en cours, demande non démarrée",
         I18nKey::SyncUploaded => "Envoyés",

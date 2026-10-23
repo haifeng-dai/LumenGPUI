@@ -2,6 +2,31 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::SyncDocumentOpen => "PDF is open. Update deferred; close the document and retry.",
+        I18nKey::SyncLegacyRecovery => {
+            "The server for this legacy recovery record is unknown. Files are retained for inspection; overwriting the current server is disabled."
+        }
+        I18nKey::SyncFileMissing => "Attachment file missing locally and remotely",
+        I18nKey::SyncFileInvalidMetadata => {
+            "Invalid attachment metadata or missing parent literature"
+        }
+        I18nKey::SyncFileUnavailable => {
+            "Cannot access the local attachment path; check permissions and file type"
+        }
+        I18nKey::SyncLiteratureLabel => "Literature",
+        I18nKey::SyncAttachmentLabel => "Attachment",
+        I18nKey::SyncLocalPathLabel => "Local path",
+        I18nKey::SyncRemoteTargetLabel => "Remote target",
+        I18nKey::SyncObjectPathLabel => "Object path",
+        I18nKey::SyncRunLabel => "Sync run",
+        I18nKey::SyncRecoveryRequired => {
+            "File update is incomplete. Original and downloaded files are retained; inspect the recovery folder."
+        }
+        I18nKey::SyncRetainedFiles => "Show retained files",
+        I18nKey::SyncPdfUpdateWarning => {
+            "The remote PDF may have a different layout; annotations are not migrated automatically. Open documents will close and reopen after a successful update."
+        }
+
         I18nKey::SyncRecheckRequired => "Attachment sync needs to be checked again",
         I18nKey::SyncCancelled => "Waiting cancelled",
 
@@ -325,7 +350,7 @@ pub fn translate(key: I18nKey) -> &'static str {
             "File sync needs attention: conflicts, divergence, or unrecoverable objects"
         }
         I18nKey::FileSyncWaitingStatus => {
-            "File sync waiting: database confirmation or on-demand download incomplete"
+            "Attachments are waiting: an open document, pending records, or on-demand downloads"
         }
         I18nKey::SyncSkippedBusy => "A sync is already running; this request was not started",
         I18nKey::SyncUploaded => "Uploaded",

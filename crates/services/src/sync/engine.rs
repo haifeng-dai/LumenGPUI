@@ -12,7 +12,7 @@
 use crate::database_sync::{DatabaseSetupDirection, DatabaseSyncService, DatabaseSyncTarget};
 use crate::runtime::RUNTIME;
 use crate::sync::SyncError;
-use crate::sync::attachments::{FileLibraryPreflight, FileRoundSummary, FileSyncService};
+use crate::sync::attachments::{FilePreflight, FileRoundSummary, FileSyncService};
 use crate::sync::progress::{
     DatabaseSyncStatus, FileSyncErrorKind, FileSyncStatus, FileSyncSummaryView, SyncStateInner,
 };
@@ -96,7 +96,7 @@ fn sync_error_category(error: &anyhow::Error) -> &'static str {
 }
 
 /// 本轮整体 outcome（overall 阶段）：Error 视为失败，PartialFailure 单列；
-/// 身份阻断/禁用状态单列，绝不记为 complete。
+/// 目标确认/禁用状态单列，绝不记为 complete。
 /// STATE-002: 持久化文件冲突存在时，不得回到 Complete/Waiting。
 fn apply_persistent_file_conflict_overlay(
     status: FileSyncStatus,
@@ -108,7 +108,6 @@ fn apply_persistent_file_conflict_overlay(
     match status {
         FileSyncStatus::NeedsRecheck
         | FileSyncStatus::InitializationRequired
-        | FileSyncStatus::UnidentifiedRemote
         | FileSyncStatus::Disabled
         | FileSyncStatus::Error(FileSyncErrorKind::SummaryPersistFailed)
         | FileSyncStatus::Error(FileSyncErrorKind::PreflightFailed) => status,
@@ -126,7 +125,6 @@ fn overall_outcome(status: &FileSyncStatus) -> &'static str {
         FileSyncStatus::Disabled => "disabled",
         FileSyncStatus::NeedsRecheck => "needs_recheck",
         FileSyncStatus::InitializationRequired => "initialization_required",
-        FileSyncStatus::UnidentifiedRemote => "unidentified_remote",
         // Idle/Syncing 不应作为一轮的终态出现，单列以便发现问题
         FileSyncStatus::Idle | FileSyncStatus::Syncing => "unexpected_terminal_state",
     }
@@ -147,7 +145,7 @@ enum SyncRequest {
     Attachments,
     DatabaseSetup(DatabaseSyncTarget, DatabaseSetupDirection),
     WebDavSetup(WebDavSetupDirection),
-    Configure(SyncConfigCandidate),
+    Configure(Box<SyncConfigCandidate>),
     DatabaseConflict {
         entity_type: String,
         entity_id: String,
@@ -213,6 +211,16 @@ impl std::fmt::Debug for SyncService {
     }
 }
 
+fn select_file_target(db: &Database, backend_name: &str, config_json: &str) -> Result<()> {
+    let target = if backend_name == "webdav" {
+        serde_json::from_str::<file::WebDavConfig>(config_json)?.target_fingerprint()?
+    } else {
+        String::new()
+    };
+    db.set_sync_meta("active_file_target", &target)?;
+    Ok(())
+}
+
 impl SyncService {
     /// 创建新的同步协调器
     #[allow(clippy::too_many_arguments)]
@@ -234,6 +242,10 @@ impl SyncService {
             config.get_database_path()
         );
 
+        if let Err(error) = select_file_target(&db, backend_name, backend_config_json) {
+            db.set_sync_meta("active_file_target", "")?;
+            error!("Invalid configured file target: {error:#}");
+        }
         let backend = file::create_backend(backend_name, backend_config_json);
 
         let file_sync =
@@ -289,7 +301,7 @@ impl SyncService {
             database_setup,
             webdav_setup,
         };
-        Some(self.enqueue(SyncRequest::Configure(candidate)))
+        Some(self.enqueue(SyncRequest::Configure(Box::new(candidate))))
     }
 
     fn enqueue(
@@ -553,46 +565,54 @@ impl SyncService {
                         }
                     }
                     SyncRequest::Configure(candidate) => {
-                        self.queue.lock().unwrap().active_generation = request.generation;
-                        self.file_sync
-                            .swap_backend(file::create_backend(
+                        async {
+                            self.queue.lock().unwrap().active_generation = request.generation;
+                            select_file_target(
+                                &self.db,
                                 &candidate.backend_name,
                                 &candidate.backend_config_json,
-                            ))
-                            .await;
-                        self.file_sync.set_on_demand(candidate.on_demand);
-                        self.database_sync.update_config(&candidate.config);
-                        let mut error = None;
-                        if let Some((target, direction)) = candidate.database_setup {
-                            if let Err(failure) =
-                                self.database_sync.confirm_setup(&target, direction).await
+                            )?;
+                            self.file_sync
+                                .swap_backend(file::create_backend(
+                                    &candidate.backend_name,
+                                    &candidate.backend_config_json,
+                                ))
+                                .await;
+                            self.file_sync.set_on_demand(candidate.on_demand);
+                            self.database_sync.update_config(&candidate.config);
+                            let mut error = None;
+                            if let Some((target, direction)) = candidate.database_setup
+                                && let Err(failure) =
+                                    self.database_sync.confirm_setup(&target, direction).await
                             {
                                 error = Some(failure);
                             }
-                        }
-                        if let Some(direction) = candidate.webdav_setup {
-                            if let Ok(mut state) = self.sync_state.lock() {
-                                state.file_sync_status = FileSyncStatus::Syncing;
-                            }
-                            (self.notify_ui)();
-                            if let Err(failure) =
-                                self.file_sync.confirm_webdav_setup(direction).await
-                            {
+                            if let Some(direction) = candidate.webdav_setup {
                                 if let Ok(mut state) = self.sync_state.lock() {
-                                    state.file_sync_status = FileSyncStatus::InitializationRequired;
+                                    state.file_sync_status = FileSyncStatus::Syncing;
                                 }
-                                if error.is_none() {
-                                    error = Some(failure);
+                                (self.notify_ui)();
+                                if let Err(failure) =
+                                    self.file_sync.confirm_webdav_setup(direction).await
+                                {
+                                    if let Ok(mut state) = self.sync_state.lock() {
+                                        state.file_sync_status =
+                                            FileSyncStatus::InitializationRequired;
+                                    }
+                                    if error.is_none() {
+                                        error = Some(failure);
+                                    }
+                                } else {
+                                    self.queue.lock().unwrap().files_paused = false;
+                                    if let Ok(mut state) = self.sync_state.lock() {
+                                        state.file_sync_status = FileSyncStatus::Idle;
+                                    }
+                                    self.run_attachment_round(&guard).await;
                                 }
-                            } else {
-                                self.queue.lock().unwrap().files_paused = false;
-                                if let Ok(mut state) = self.sync_state.lock() {
-                                    state.file_sync_status = FileSyncStatus::Idle;
-                                }
-                                self.run_attachment_round(&guard).await;
                             }
+                            error.map_or(Ok(()), Err)
                         }
-                        error.map_or(Ok(()), Err)
+                        .await
                     }
                 }
             };
@@ -723,7 +743,7 @@ impl SyncService {
             st.file_sync_status = FileSyncStatus::Syncing;
         }
         (self.notify_ui)();
-        let status = match self.file_sync.sync_file_library_round().await {
+        let status = match self.file_sync.sync_file_round().await {
             Ok(summary) => {
                 run_log.event(
                     "file",
@@ -826,11 +846,11 @@ impl SyncService {
 
     fn count_persistent_file_conflicts(&self, round: &FileRoundSummary) -> usize {
         match &round.preflight {
-            FileLibraryPreflight::Ready {
-                file_library_id, ..
+            FilePreflight::Ready {
+                target_fingerprint, ..
             } => self
                 .db
-                .list_file_conflicts(file_library_id)
+                .list_file_conflicts(target_fingerprint)
                 .map(|v| v.len())
                 .unwrap_or(0),
             _ => self.db.count_attachment_file_conflicts().unwrap_or(0),
@@ -839,6 +859,12 @@ impl SyncService {
 
     /// STATE-002: 启动时从持久化文件冲突恢复 NeedsAttention。
     pub fn restore_file_status_from_persistent_conflicts(&self) -> Result<FileSyncStatus> {
+        if let Err(error) = super::landing::restore_known_pending(&self.db) {
+            if let Ok(mut state) = self.sync_state.lock() {
+                state.file_sync_status = FileSyncStatus::Error(FileSyncErrorKind::Internal);
+            }
+            return Err(error);
+        }
         let persistent = self.db.count_attachment_file_conflicts().unwrap_or(0);
         let base = if self.file_sync.setup_pending()? {
             FileSyncStatus::InitializationRequired
@@ -869,7 +895,7 @@ impl SyncService {
     /// 失败 → PartialFailure/Error；仅等待 → Waiting。
     fn file_status_from_round(summary: &FileRoundSummary) -> (FileSyncStatus, Option<String>) {
         match &summary.preflight {
-            FileLibraryPreflight::Ready { .. } => {
+            FilePreflight::Ready { .. } => {
                 let attention =
                     summary.conflicts + summary.unknown_divergence + summary.unrecoverable_missing;
                 let progress = summary.uploaded
@@ -918,13 +944,17 @@ impl SyncService {
         status: &FileSyncStatus,
         reason: Option<&str>,
     ) -> Result<()> {
-        let file_library_id = match &round.preflight {
-            FileLibraryPreflight::Ready {
-                file_library_id, ..
-            } => Some(file_library_id.clone()),
-            _ => None,
+        let target_fingerprint = match &round.preflight {
+            FilePreflight::Ready {
+                target_fingerprint, ..
+            } => Some(target_fingerprint.clone()),
+            _ => self
+                .db
+                .get_sync_meta("active_file_target")?
+                .filter(|target| !target.is_empty()),
         };
         let summary = FileSyncSummary {
+            problems: round.problems.clone(),
             uploaded: round.uploaded,
             downloaded: round.downloaded,
             deleted: round.deleted,
@@ -938,7 +968,7 @@ impl SyncService {
             state: status.state_name().to_string(),
             reason: reason.map(|s| s.to_string()),
             run_id: run_id.to_string(),
-            file_library_id,
+            target_fingerprint,
             updated_at: chrono::Utc::now().timestamp(),
         };
         #[cfg(test)]
@@ -954,11 +984,35 @@ impl SyncService {
     ///
     /// 无记录返回 `Ok(None)`；记录损坏（状态类别无法识别）返回 `Err`，
     /// 调用方必须呈现不可用状态，不得降级为 Complete。
+    pub fn attachment_recovery_directories(
+        &self,
+        attachment_id: &str,
+    ) -> Result<Vec<std::path::PathBuf>> {
+        super::landing::retained_directories(&self.db, attachment_id)
+    }
+
     pub fn file_sync_summary(&self) -> Result<Option<FileSyncSummaryView>> {
-        match self.db.get_file_sync_summary()? {
-            Some(summary) => Ok(Some(FileSyncSummaryView::from_persisted(&summary)?)),
-            None => Ok(None),
+        let Some(mut summary) = self.db.get_file_sync_summary()? else {
+            return Ok(None);
+        };
+        // Validate even an inactive legacy result; corruption must remain observable.
+        FileSyncSummaryView::from_persisted(&summary)?;
+        if let Some(target) = summary.target_fingerprint.as_ref()
+            && uuid::Uuid::parse_str(target).is_ok()
+        {
+            summary.target_fingerprint = self.db.legacy_file_target(target)?;
+            if summary.target_fingerprint.is_none() {
+                return Ok(None);
+            }
         }
+        let active = self
+            .db
+            .get_sync_meta("active_file_target")?
+            .filter(|target| !target.is_empty());
+        if summary.target_fingerprint != active {
+            return Ok(None);
+        }
+        Ok(Some(FileSyncSummaryView::from_persisted(&summary)?))
     }
 
     pub async fn test_backend_config(&self, name: &str, config_json: &str) -> Result<()> {
@@ -998,7 +1052,7 @@ impl SyncService {
         self.database_sync.list_conflicts()
     }
 
-    /// UI-002: 列出全部未解决文件冲突（跨 file library）。
+    /// UI-002: 列出当前目标及尚未归属的恢复冲突。
     pub fn list_all_file_conflicts(
         &self,
     ) -> Result<Vec<models::file_sync::AttachmentFileConflict>> {
@@ -1008,14 +1062,15 @@ impl SyncService {
     pub async fn resolve_file_conflict_keep_local(
         &self,
         attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
         reason: &str,
     ) -> Result<()> {
         let _guard = self.coordinator_lock.lock().await;
 
         self.file_sync
-            .resolve_conflict_keep_local(attachment_id, file_library_id, reason)
+            .resolve_conflict_keep_local(attachment_id, target_fingerprint, reason)
             .await?;
+        self.request_attachment_sync();
         (self.notify_data)();
         (self.notify_ui)();
         Ok(())
@@ -1024,14 +1079,15 @@ impl SyncService {
     pub async fn resolve_file_conflict_take_remote(
         &self,
         attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
         reason: &str,
     ) -> Result<()> {
         let _guard = self.coordinator_lock.lock().await;
 
         self.file_sync
-            .resolve_conflict_take_remote(attachment_id, file_library_id, reason)
+            .resolve_conflict_take_remote(attachment_id, target_fingerprint, reason)
             .await?;
+        self.request_attachment_sync();
         (self.notify_data)();
         (self.notify_ui)();
         Ok(())
@@ -1040,15 +1096,16 @@ impl SyncService {
     pub async fn recheck_file_conflict(
         &self,
         attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
         reason: &str,
     ) -> Result<bool> {
         let _guard = self.coordinator_lock.lock().await;
 
         let resolved = self
             .file_sync
-            .recheck_conflict(attachment_id, file_library_id, reason)
+            .recheck_conflict(attachment_id, target_fingerprint, reason)
             .await?;
+        self.request_attachment_sync();
         (self.notify_data)();
         (self.notify_ui)();
         Ok(resolved)
@@ -1171,11 +1228,11 @@ impl SyncService {
     ) -> Result<crate::sync::attachments::PreparedAttachment> {
         // Existing local bytes can be opened offline. Recovery must not race
         // a database replacement or use a target still awaiting confirmation.
-        if self
-            .db
-            .get_attachment(attachment_id)?
-            .is_some_and(|att| !att.is_deleted && std::path::Path::new(&att.file_path).is_file())
-        {
+        if self.db.get_attachment(attachment_id)?.is_some_and(|att| {
+            !att.is_deleted
+                && std::path::Path::new(&att.file_path).is_absolute()
+                && std::path::Path::new(&att.file_path).is_file()
+        }) {
             return self
                 .file_sync
                 .prepare_attachment_for_open(attachment_id)
@@ -1204,7 +1261,7 @@ mod tests {
         SyncQueue, SyncRunLog, SyncService, apply_persistent_file_conflict_overlay, overall_outcome,
     };
     use crate::database_sync::DatabaseSyncService;
-    use crate::sync::attachments::{FileLibraryPreflight, FileRoundSummary, FileSyncService};
+    use crate::sync::attachments::{FilePreflight, FileRoundSummary, FileSyncService};
     use crate::sync::progress::{FileSyncErrorKind, FileSyncStatus, SyncStateInner};
     use database::Database;
     use file::LocalFileManager;
@@ -1227,8 +1284,9 @@ mod tests {
         unrecoverable_missing: usize,
     ) -> FileRoundSummary {
         FileRoundSummary {
-            preflight: FileLibraryPreflight::Ready {
-                file_library_id: "flib-1".to_string(),
+            problems: Vec::new(),
+            preflight: FilePreflight::Ready {
+                target_fingerprint: "flib-1".to_string(),
             },
             uploaded,
             downloaded,
@@ -1317,9 +1375,10 @@ mod tests {
             FileSyncStatus::NeedsRecheck
         );
 
-        // preflight 非 Ready → 直接映射身份/禁用状态，不覆盖为 Complete
+        // preflight 非 Ready → 直接映射目标确认/禁用状态，不覆盖为 Complete
         let disabled = FileRoundSummary {
-            preflight: FileLibraryPreflight::BackendDisabled,
+            problems: Vec::new(),
+            preflight: FilePreflight::BackendDisabled,
             uploaded: 0,
             downloaded: 0,
             deleted: 0,
@@ -1346,7 +1405,7 @@ mod tests {
         let att_id = "00000000-0000-0000-0000-000000000001";
         db.upsert_file_conflict(&models::file_sync::AttachmentFileConflict {
             attachment_id: att_id.into(),
-            file_library_id: "flib-1".into(),
+            target_fingerprint: "flib-1".into(),
             object_key: format!("objects/v1/{att_id}"),
             remote_version: "v1".into(),
             local_sha256: "h".into(),
@@ -1446,6 +1505,7 @@ mod tests {
         attachments_dir: &Path,
         notify: Arc<dyn Fn() + Send + Sync>,
     ) -> SyncService {
+        db.set_sync_meta("active_file_target", "flib-1").unwrap();
         let file_manager = LocalFileManager::new(attachments_dir).unwrap();
         let backend = file::create_backend("noop", "");
         let file_sync =
@@ -1553,6 +1613,7 @@ mod tests {
 
         // 损坏记录：Err，不得降级为 Complete
         let corrupt = FileSyncSummary {
+            problems: Vec::new(),
             uploaded: 0,
             downloaded: 0,
             deleted: 0,
@@ -1566,7 +1627,7 @@ mod tests {
             state: "bogus-state".to_string(),
             reason: None,
             run_id: "run-corrupt".to_string(),
-            file_library_id: None,
+            target_fingerprint: None,
             updated_at: 0,
         };
         db.set_file_sync_summary(&corrupt).unwrap();
@@ -1620,7 +1681,7 @@ mod tests {
                 "etag=",
                 "token=",
                 "password=",
-                "file_library_id=",
+                "target_fingerprint=",
                 "database_library_id=",
                 "/",
             ] {
@@ -1660,10 +1721,6 @@ mod tests {
         assert_eq!(
             overall_outcome(&FileSyncStatus::InitializationRequired),
             "initialization_required"
-        );
-        assert_eq!(
-            overall_outcome(&FileSyncStatus::UnidentifiedRemote),
-            "unidentified_remote"
         );
         assert_eq!(
             overall_outcome(&FileSyncStatus::NeedsRecheck),

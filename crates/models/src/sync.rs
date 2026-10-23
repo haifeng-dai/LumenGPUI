@@ -219,3 +219,6 @@ pub struct DownloadApplyOutcome {
     /// 服务层检测到的远端版本回退数量。
     pub version_regressions: usize,
 }
+
+/// Device-local attachment columns; never adopted from another device.
+pub const ATTACHMENT_LOCAL_FIELDS: [&str; 3] = ["file_path", "etag", "hash"];

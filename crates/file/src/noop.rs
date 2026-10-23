@@ -24,25 +24,6 @@ impl AttachmentBackend for NoopBackend {
         })
     }
 
-    fn inspect_library(
-        &self,
-    ) -> Pin<Box<dyn Future<Output = Result<crate::backend::LibraryInspection>> + Send>> {
-        Box::pin(async {
-            warn!("NoopBackend: inspect_library — 未配置文件同步后端");
-            Err(anyhow!("backend disabled"))
-        })
-    }
-
-    fn initialize_library(
-        &self,
-        _identity: crate::backend::FileLibraryIdentity,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
-        Box::pin(async {
-            warn!("NoopBackend: initialize_library — 未配置文件同步后端");
-            Err(anyhow!("backend disabled"))
-        })
-    }
-
     fn list_objects(
         &self,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<crate::backend::RemoteObjectEntry>>> + Send>> {

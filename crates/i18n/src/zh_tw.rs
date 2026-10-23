@@ -2,6 +2,25 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::SyncDocumentOpen => "PDF 正在閱讀，更新已延後；關閉文件後重試",
+        I18nKey::SyncLegacyRecovery => {
+            "舊復原記錄無法確認所屬伺服器，檔案已保留；請查看保留檔案，不會對目前伺服器執行覆寫。"
+        }
+        I18nKey::SyncFileMissing => "附件檔案遺失：本機與遠端皆不存在",
+        I18nKey::SyncFileInvalidMetadata => "附件中繼資料無效或所屬文獻不存在",
+        I18nKey::SyncFileUnavailable => "無法存取附件本機路徑，請檢查權限及檔案類型",
+        I18nKey::SyncLiteratureLabel => "文獻",
+        I18nKey::SyncAttachmentLabel => "附件",
+        I18nKey::SyncLocalPathLabel => "本機路徑",
+        I18nKey::SyncRemoteTargetLabel => "遠端目標",
+        I18nKey::SyncObjectPathLabel => "物件路徑",
+        I18nKey::SyncRunLabel => "同步識別碼",
+        I18nKey::SyncRecoveryRequired => "檔案更新未完成，原檔案與下載結果已保留，請檢查復原目錄",
+        I18nKey::SyncRetainedFiles => "查看保留檔案",
+        I18nKey::SyncPdfUpdateWarning => {
+            "採用雲端 PDF 可能改變頁面配置，現有註記不會自動移轉。閱讀中的文件將關閉，更新成功後重新開啟。"
+        }
+
         I18nKey::SyncRecheckRequired => "需要重新檢查附件同步狀態",
         I18nKey::SyncCancelled => "已取消等待",
 
@@ -294,7 +313,9 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::FileSyncLastRun => "最近檔案同步",
         I18nKey::FileSyncSummaryUnavailable => "檔案同步摘要不可用",
         I18nKey::FileSyncNeedsAttention => "檔案同步需要處理：存在衝突、分歧或無法復原的物件",
-        I18nKey::FileSyncWaitingStatus => "檔案同步等待中：資料庫確認或隨選下載未完成",
+        I18nKey::FileSyncWaitingStatus => {
+            "附件等待處理：文件正在閱讀、存在待處理記錄或隨需下載尚未完成"
+        }
         I18nKey::SyncSkippedBusy => "已有同步進行中，本次請求未啟動",
         I18nKey::SyncUploaded => "上傳",
         I18nKey::SyncDownloaded => "下載",

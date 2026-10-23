@@ -2,6 +2,33 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::SyncDocumentOpen => {
+            "El PDF está abierto. Actualización aplazada; cierre el documento y reintente."
+        }
+        I18nKey::SyncLegacyRecovery => {
+            "Se desconoce el servidor de este registro de recuperación antiguo. Los archivos se conservan para revisarlos; la sobrescritura del servidor actual está desactivada."
+        }
+        I18nKey::SyncFileMissing => "El archivo adjunto no existe localmente ni en el servidor",
+        I18nKey::SyncFileInvalidMetadata => {
+            "Metadatos del adjunto no válidos o referencia bibliográfica inexistente"
+        }
+        I18nKey::SyncFileUnavailable => {
+            "No se puede acceder al adjunto local; compruebe permisos y tipo de archivo"
+        }
+        I18nKey::SyncLiteratureLabel => "Referencia",
+        I18nKey::SyncAttachmentLabel => "Adjunto",
+        I18nKey::SyncLocalPathLabel => "Ruta local",
+        I18nKey::SyncRemoteTargetLabel => "Destino remoto",
+        I18nKey::SyncObjectPathLabel => "Ruta del objeto",
+        I18nKey::SyncRunLabel => "Sincronización",
+        I18nKey::SyncRecoveryRequired => {
+            "Actualización incompleta. Se conservan el original y la descarga; revise la carpeta de recuperación."
+        }
+        I18nKey::SyncRetainedFiles => "Mostrar archivos conservados",
+        I18nKey::SyncPdfUpdateWarning => {
+            "El PDF remoto puede tener otra distribución; las anotaciones no se migran automáticamente. Los documentos abiertos se cerrarán y volverán a abrirse tras actualizar correctamente."
+        }
+
         I18nKey::SyncRecheckRequired => "Es necesario revisar la sincronización de adjuntos",
         I18nKey::SyncCancelled => "Espera cancelada",
 
@@ -337,7 +364,7 @@ pub fn translate(key: I18nKey) -> &'static str {
             "La sincronización de archivos requiere atención: conflictos, divergencias u objetos irrecuperables"
         }
         I18nKey::FileSyncWaitingStatus => {
-            "Sincronización de archivos en espera: confirmación de base de datos o descarga bajo demanda incompleta"
+            "Adjuntos en espera: documento abierto, registros pendientes o descargas bajo demanda"
         }
         I18nKey::SyncSkippedBusy => "Ya hay una sincronización en curso, solicitud no iniciada",
         I18nKey::SyncUploaded => "Subidos",

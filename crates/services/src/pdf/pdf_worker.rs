@@ -445,10 +445,23 @@ fn start_global_worker(queue: Arc<PdfTaskQueue>) {
             let request = queue.pop();
             match request {
                 PdfRequest::Shutdown => {
+                    let mut open_paths = super::OPEN_PDF_PATHS.lock().unwrap();
+                    documents.clear();
+                    open_paths.clear();
                     info!("PDF Global Worker: 收到全局关闭信号");
                     break;
                 }
                 PdfRequest::OpenDocument { doc_id, path, tx } => {
+                    let mut open_paths = super::OPEN_PDF_PATHS.lock().unwrap();
+                    let path_key = match super::pdf_path_key(&path) {
+                        Ok(key) => key,
+                        Err(error) => {
+                            let _ = tx.send(PdfResponse::FatalError(format!(
+                                "Cannot resolve PDF path: {error}"
+                            )));
+                            continue;
+                        }
+                    };
                     info!(
                         "PDF Global Worker: 正在加载文档 {}, ID: {}",
                         path.display(),
@@ -502,6 +515,7 @@ fn start_global_worker(queue: Arc<PdfTaskQueue>) {
                                 outlines: mapped_outlines,
                             });
 
+                            open_paths.insert(doc_id, path_key);
                             documents.insert(doc_id, (document, tx, path));
                         }
                         Err(e) => {
@@ -513,6 +527,7 @@ fn start_global_worker(queue: Arc<PdfTaskQueue>) {
                     }
                 }
                 PdfRequest::CloseDocument { doc_id } => {
+                    let mut open_paths = super::OPEN_PDF_PATHS.lock().unwrap();
                     if let Some((document, _tx, _path)) = documents.remove(&doc_id) {
                         info!("PDF Global Worker: 文档 {} 已关闭", doc_id);
                         let ctx = mupdf::context::Context::get();
@@ -534,6 +549,7 @@ fn start_global_worker(queue: Arc<PdfTaskQueue>) {
                             }
                         }
                     }
+                    open_paths.remove(&doc_id);
                     if documents.is_empty() {
                         let ctx = mupdf::context::Context::get();
                         let raw_ctx: *mut mupdf_sys::fz_context = unsafe {

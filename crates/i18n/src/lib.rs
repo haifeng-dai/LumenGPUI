@@ -362,6 +362,21 @@ pub enum I18nKey {
 
     SyncReady,
     SyncQueued,
+    SyncDocumentOpen,
+    SyncFileMissing,
+    SyncFileInvalidMetadata,
+    SyncFileUnavailable,
+    SyncLiteratureLabel,
+    SyncAttachmentLabel,
+    SyncLocalPathLabel,
+    SyncRemoteTargetLabel,
+    SyncObjectPathLabel,
+    SyncRunLabel,
+    SyncRecoveryRequired,
+    SyncLegacyRecovery,
+    SyncRetainedFiles,
+    SyncPdfUpdateWarning,
+
     SyncRecheckRequired,
     SyncCancelled,
 

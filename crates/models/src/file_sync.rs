@@ -12,6 +12,7 @@ pub enum WebDavSetupDirection {
 /// database 只负责保存/读取与 JSON round-trip，不决定状态、不裁决计数。
 /// `state` / `reason` 为 services 写入的脱敏类别，禁止出现路径、文件名、
 /// object key、URL、版本、hash、账号或 Token。
+/// `problems` 单独保存本机定位信息供 UI 展示，不包含凭据，也不上传。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileSyncSummary {
     pub uploaded: usize,
@@ -24,46 +25,48 @@ pub struct FileSyncSummary {
     pub conflicts: usize,
     pub unknown_divergence: usize,
     pub failures: usize,
+    #[serde(default)]
+    pub problems: Vec<AttachmentFileProblem>,
     /// services 编码的脱敏状态类别（如 `complete` / `partial_failure` / `error`）
     pub state: String,
     /// services 编码的脱敏原因类别；成功轮次为 `None`
     pub reason: Option<String>,
     /// 本轮 run_id（与总轮次日志共用）
     pub run_id: String,
-    /// 本轮所属文件库；身份未知时为 `None`
-    pub file_library_id: Option<String>,
+    /// 本轮本地目标指纹；后端未配置时为 `None`
+    #[serde(default, alias = "file_library_id")]
+    pub target_fingerprint: Option<String>,
     pub updated_at: i64,
 }
 
-/// 附件确认状态快照，供 services 逐项裁决上传/删除门槛。
+/// 附件与所属文献的本机快照，供 services 规划文件传输。
 ///
 /// 由一次查询批量返回，禁止 N+1。database 不做确认裁决。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentSyncSnapshot {
+    pub literature_id: String,
+    pub literature_title: String,
+    pub literature_deleted: Option<bool>,
     pub id: String,
     pub version: i64,
-    pub synced_version: i64,
-    pub is_dirty: bool,
     pub is_deleted: bool,
     pub file_path: String,
     pub file_name: String,
 }
 
-/// 文件资料库绑定信息
+/// Local legacy data read only during auxiliary-state upgrade.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileLibraryBinding {
-    pub file_library_id: String,
+pub struct LegacyFileBinding {
+    pub legacy_id: String,
     pub backend_kind: String,
     pub backend_fingerprint: String,
-    pub protocol_version: u32,
-    pub confirmed_at: i64,
 }
 
-/// 附件在特定文件资料库下的基准线状态
+/// 附件在本地配置目标下的基准线状态
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentFileBaseline {
     pub attachment_id: String,
-    pub file_library_id: String,
+    pub target_fingerprint: String,
     pub object_key: String,
     pub remote_version: String,
     pub local_sha256: String,
@@ -75,7 +78,7 @@ pub struct AttachmentFileBaseline {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentFileConflict {
     pub attachment_id: String,
-    pub file_library_id: String,
+    pub target_fingerprint: String,
     pub object_key: String,
     pub remote_version: String,
     pub local_sha256: String,
@@ -87,7 +90,7 @@ pub struct AttachmentFileConflict {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachmentPendingDownload {
     pub attachment_id: String,
-    pub file_library_id: String,
+    pub target_fingerprint: String,
     pub object_key: String,
     pub remote_version: String,
     pub created_at: i64,
@@ -113,4 +116,47 @@ pub fn object_key_from_attachment_id(attachment_id: &str) -> Result<String, &'st
         return Err("invalid attachment id");
     }
     Ok(format!("objects/v1/{canonical}"))
+}
+
+/// Local metadata observed before downloading or resolving an attachment file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentFileGuard {
+    pub attachment_id: String,
+    pub version: i64,
+    pub file_path: String,
+}
+
+/// On-disk recovery record; no automatic destructive replay is permitted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachmentFileRecovery {
+    pub attachment_id: String,
+    #[serde(alias = "file_library_id")]
+    pub target_fingerprint: String,
+    pub target: std::path::PathBuf,
+    pub temporary: std::path::PathBuf,
+    pub original: std::path::PathBuf,
+    pub downloaded: std::path::PathBuf,
+    pub remote_version: String,
+    pub downloaded_sha256: String,
+    pub outcome: String,
+}
+
+/// Actionable diagnostics for a file round. No credentials or remote content.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AttachmentFileProblemKind {
+    Missing,
+    InvalidMetadata,
+    LocalUnavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AttachmentFileProblem {
+    pub target_fingerprint: String,
+    pub kind: AttachmentFileProblemKind,
+    pub literature_id: String,
+    pub literature_title: String,
+    pub attachment_id: String,
+    pub file_name: String,
+    pub local_path: String,
+    pub object_key: String,
 }

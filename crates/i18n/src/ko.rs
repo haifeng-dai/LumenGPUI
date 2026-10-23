@@ -2,6 +2,31 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::SyncDocumentOpen => {
+            "PDF를 읽는 중이므로 업데이트를 보류했습니다. 문서를 닫고 다시 시도하세요."
+        }
+        I18nKey::SyncLegacyRecovery => {
+            "이전 복구 기록의 서버를 확인할 수 없습니다. 확인을 위해 파일을 보관하며 현재 서버에 덮어쓰기는 비활성화됩니다."
+        }
+        I18nKey::SyncFileMissing => "첨부 파일이 로컬과 서버 모두에 없습니다",
+        I18nKey::SyncFileInvalidMetadata => "첨부 메타데이터가 잘못되었거나 상위 문헌이 없습니다",
+        I18nKey::SyncFileUnavailable => {
+            "로컬 첨부 경로에 접근할 수 없습니다. 권한과 파일 유형을 확인하세요"
+        }
+        I18nKey::SyncLiteratureLabel => "문헌",
+        I18nKey::SyncAttachmentLabel => "첨부",
+        I18nKey::SyncLocalPathLabel => "로컬 경로",
+        I18nKey::SyncRemoteTargetLabel => "원격 대상",
+        I18nKey::SyncObjectPathLabel => "객체 경로",
+        I18nKey::SyncRunLabel => "동기화 실행",
+        I18nKey::SyncRecoveryRequired => {
+            "파일 업데이트가 완료되지 않았습니다. 원본과 다운로드 파일이 보존되어 있습니다. 복구 폴더를 확인하세요."
+        }
+        I18nKey::SyncRetainedFiles => "보존된 파일 보기",
+        I18nKey::SyncPdfUpdateWarning => {
+            "클라우드 PDF의 페이지 구성이 다를 수 있으며 주석은 자동 이전되지 않습니다. 열린 문서는 닫힌 후 업데이트 성공 시 다시 열립니다."
+        }
+
         I18nKey::SyncRecheckRequired => "첨부 파일 동기화 상태를 다시 확인하세요",
         I18nKey::SyncCancelled => "대기가 취소되었습니다",
 
@@ -319,7 +344,7 @@ pub fn translate(key: I18nKey) -> &'static str {
             "파일 동기화 처리 필요: 충돌, 분기 또는 복구 불가 객체가 있습니다"
         }
         I18nKey::FileSyncWaitingStatus => {
-            "파일 동기화 대기 중: 데이터베이스 확인 또는 온디맨드 다운로드 미완료"
+            "열린 문서, 대기 중인 기록 또는 요청 시 다운로드를 기다리는 중입니다"
         }
         I18nKey::SyncSkippedBusy => "동기화가 진행 중이어서 이번 요청이 시작되지 않았습니다",
         I18nKey::SyncUploaded => "업로드",

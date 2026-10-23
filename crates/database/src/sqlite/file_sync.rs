@@ -6,12 +6,30 @@ const FILE_SYNC_LAST_SUMMARY_KEY: &str = "file_sync_last_summary";
 
 pub use models::file_sync::{
     AttachmentFileBaseline, AttachmentFileConflict, AttachmentPendingDownload,
-    AttachmentSyncSnapshot, FileLibraryBinding, FileSyncSummary,
+    AttachmentSyncSnapshot, FileSyncSummary, LegacyFileBinding,
 };
 
 fn object_key_from_attachment_id(attachment_id: &str) -> Result<String> {
     models::file_sync::object_key_from_attachment_id(attachment_id)
         .map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+const ATTACHMENT_SNAPSHOT_SQL: &str =
+    "SELECT a.id, a.version, a.is_deleted, a.file_path, a.file_name,
+            a.literature_id, COALESCE(l.title,''), l.is_deleted
+     FROM attachments a LEFT JOIN literatures l ON l.id=a.literature_id";
+
+fn map_attachment_snapshot(row: &rusqlite::Row<'_>) -> Result<AttachmentSyncSnapshot> {
+    Ok(AttachmentSyncSnapshot {
+        id: row.get(0)?,
+        version: row.get(1)?,
+        is_deleted: row.get(2)?,
+        file_path: row.get(3)?,
+        file_name: row.get(4)?,
+        literature_id: row.get(5)?,
+        literature_title: row.get(6)?,
+        literature_deleted: row.get(7)?,
+    })
 }
 
 impl Database {
@@ -31,100 +49,86 @@ impl Database {
         self.set_sync_meta("webdav_setup_pending", if pending { "1" } else { "0" })
     }
 
-    /// Forget every local file-library synchronization auxiliary record.
-    /// Attachment metadata and all remote objects are intentionally left
-    /// untouched; this is the local half of an explicit file-library switch.
-    pub fn clear_all_file_library_state(&self) -> Result<()> {
+    /// Read legacy bindings without creating or changing legacy tables.
+    pub fn legacy_file_bindings(&self) -> Result<Vec<LegacyFileBinding>> {
+        self.with_conn(|conn| {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type='table' AND name='file_library_bindings')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Ok(Vec::new());
+            }
+            let mut statement = conn.prepare(
+                "SELECT file_library_id, backend_kind, backend_fingerprint
+                 FROM file_library_bindings",
+            )?;
+            statement
+                .query_map([], |row| {
+                    Ok(LegacyFileBinding {
+                        legacy_id: row.get(0)?,
+                        backend_kind: row.get(1)?,
+                        backend_fingerprint: row.get(2)?,
+                    })
+                })?
+                .collect()
+        })
+    }
+
+    pub fn file_target_confirmed(&self, target: &str) -> Result<bool> {
+        Ok(self
+            .get_sync_meta(&format!("file_target_confirmed:{target}"))?
+            .as_deref()
+            == Some("1"))
+    }
+
+    pub fn confirm_file_target(&self, target: &str) -> Result<()> {
+        self.set_sync_meta(&format!("file_target_confirmed:{target}"), "1")
+    }
+
+    pub fn legacy_file_target(&self, legacy_id: &str) -> Result<Option<String>> {
+        self.get_sync_meta(&format!("legacy_file_target:{legacy_id}"))
+    }
+
+    /// Copy the service-selected legacy scope and mapping in one transaction.
+    /// Legacy tables are retained; key collisions abort rather than merge records.
+    pub fn import_file_target(&self, legacy_id: &str, target: &str) -> Result<()> {
         self.with_transaction(|tx| {
-            for table in [
-                "attachment_file_baselines",
-                "attachment_file_conflicts",
-                "attachment_pending_downloads",
-                "file_library_bindings",
+            let key = format!("legacy_file_target:{legacy_id}");
+            let mapped: Option<String> = tx.query_row(
+                "SELECT value FROM sync_meta WHERE key=?1",
+                [&key],
+                |row| row.get(0),
+            ).optional()?;
+            if let Some(mapped) = mapped {
+                if mapped != target {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+                return Ok(());
+            }
+            for (old, new, columns) in [
+                ("attachment_file_baselines", "file_sync_baselines", "object_key,remote_version,local_sha256,local_presence,last_success_at"),
+                ("attachment_file_conflicts", "file_sync_conflicts", "object_key,remote_version,local_sha256,reason,created_at"),
+                ("attachment_pending_downloads", "file_sync_downloads", "object_key,remote_version,created_at"),
             ] {
-                tx.execute(&format!("DELETE FROM {table}"), [])?;
+                let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [old], |row| row.get(0))?;
+                if exists {
+                    tx.execute(
+                        &format!("INSERT INTO {new}(attachment_id,target_fingerprint,{columns})
+                                  SELECT attachment_id,?1,{columns}
+                                  FROM {old} WHERE file_library_id=?2"),
+                        params![target,legacy_id],
+                    )?;
+                }
             }
             tx.execute(
-                "DELETE FROM sync_meta WHERE key = ?1",
-                [FILE_SYNC_LAST_SUMMARY_KEY],
+                "INSERT INTO sync_meta(key,value) VALUES(?1,?2)",
+                params![key,target],
             )?;
+            tx.execute("INSERT INTO sync_meta(key,value) VALUES(?1,'1') ON CONFLICT(key) DO UPDATE SET value='1'", [format!("file_target_confirmed:{target}")])?;
             Ok(())
-        })
-    }
-
-    /// 插入或更新文件库绑定。历史 NOT NULL 的 database_library_id 列写空值，
-    /// 不再参与绑定；无需为删除辅助列重建用户数据库。
-    pub fn upsert_file_library_binding(&self, binding: &FileLibraryBinding) -> Result<()> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO file_library_bindings (
-                    file_library_id, database_library_id, backend_kind,
-                    backend_fingerprint, protocol_version, confirmed_at
-                ) VALUES (?1, '', ?2, ?3, ?4, ?5)
-                ON CONFLICT(file_library_id) DO UPDATE SET
-                    backend_kind = excluded.backend_kind,
-                    backend_fingerprint = excluded.backend_fingerprint,
-                    protocol_version = excluded.protocol_version,
-                    confirmed_at = excluded.confirmed_at",
-                params![
-                    binding.file_library_id,
-                    binding.backend_kind,
-                    binding.backend_fingerprint,
-                    binding.protocol_version,
-                    binding.confirmed_at,
-                ],
-            )?;
-            Ok(())
-        })
-    }
-
-    /// 获取特定文件库绑定
-    #[cfg(test)]
-    fn get_file_library_binding(
-        &self,
-        file_library_id: &str,
-    ) -> Result<Option<FileLibraryBinding>> {
-        self.with_conn(|conn| {
-            conn.query_row(
-                "SELECT file_library_id, backend_kind, backend_fingerprint, protocol_version, confirmed_at
-                 FROM file_library_bindings WHERE file_library_id = ?1",
-                [file_library_id],
-                |row| {
-                    Ok(FileLibraryBinding {
-                        file_library_id: row.get(0)?,
-                        backend_kind: row.get(1)?,
-                        backend_fingerprint: row.get(2)?,
-                        protocol_version: row.get(3)?,
-                        confirmed_at: row.get(4)?,
-                    })
-                },
-            )
-            .optional()
-        })
-    }
-
-    /// 根据 backend_kind 与 backend_fingerprint 获取当前后端对应的文件资料库绑定
-    pub fn get_file_library_binding_by_backend(
-        &self,
-        backend_kind: &str,
-        backend_fingerprint: &str,
-    ) -> Result<Option<FileLibraryBinding>> {
-        self.with_conn(|conn| {
-            conn.query_row(
-                "SELECT file_library_id, backend_kind, backend_fingerprint, protocol_version, confirmed_at
-                 FROM file_library_bindings WHERE backend_kind = ?1 AND backend_fingerprint = ?2",
-                params![backend_kind, backend_fingerprint],
-                |row| {
-                    Ok(FileLibraryBinding {
-                        file_library_id: row.get(0)?,
-                        backend_kind: row.get(1)?,
-                        backend_fingerprint: row.get(2)?,
-                        protocol_version: row.get(3)?,
-                        confirmed_at: row.get(4)?,
-                    })
-                },
-            )
-            .optional()
         })
     }
 
@@ -139,11 +143,11 @@ impl Database {
 
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO attachment_file_baselines (
-                    attachment_id, file_library_id, object_key,
+                "INSERT INTO file_sync_baselines (
+                    attachment_id, target_fingerprint, object_key,
                     remote_version, local_sha256, local_presence, last_success_at
                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                ON CONFLICT(attachment_id, file_library_id) DO UPDATE SET
+                ON CONFLICT(attachment_id, target_fingerprint) DO UPDATE SET
                     object_key = excluded.object_key,
                     remote_version = excluded.remote_version,
                     local_sha256 = excluded.local_sha256,
@@ -151,7 +155,7 @@ impl Database {
                     last_success_at = excluded.last_success_at",
                 params![
                     baseline.attachment_id,
-                    baseline.file_library_id,
+                    baseline.target_fingerprint,
                     baseline.object_key,
                     baseline.remote_version,
                     baseline.local_sha256,
@@ -167,17 +171,17 @@ impl Database {
     pub fn get_attachment_file_baseline(
         &self,
         attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
     ) -> Result<Option<AttachmentFileBaseline>> {
         self.with_conn(|conn| {
             conn.query_row(
-                "SELECT attachment_id, file_library_id, object_key, remote_version, local_sha256, local_presence, last_success_at
-                 FROM attachment_file_baselines WHERE attachment_id = ?1 AND file_library_id = ?2",
-                params![attachment_id, file_library_id],
+                "SELECT attachment_id, target_fingerprint, object_key, remote_version, local_sha256, local_presence, last_success_at
+                 FROM file_sync_baselines WHERE attachment_id = ?1 AND target_fingerprint = ?2",
+                params![attachment_id, target_fingerprint],
                 |row| {
                     Ok(AttachmentFileBaseline {
                         attachment_id: row.get(0)?,
-                        file_library_id: row.get(1)?,
+                        target_fingerprint: row.get(1)?,
                         object_key: row.get(2)?,
                         remote_version: row.get(3)?,
                         local_sha256: row.get(4)?,
@@ -190,46 +194,6 @@ impl Database {
         })
     }
 
-    /// 成功上传后原子记录当前 file library baseline
-    pub fn apply_successful_upload(
-        &self,
-        attachment_id: &str,
-        file_library_id: &str,
-        object_key: &str,
-        remote_version: &str,
-        local_sha256: &str,
-    ) -> Result<()> {
-        let expected_key = object_key_from_attachment_id(attachment_id)?;
-        if object_key != expected_key {
-            return Err(rusqlite::Error::InvalidQuery);
-        }
-
-        let now = chrono::Utc::now().timestamp();
-        self.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO attachment_file_baselines (
-                    attachment_id, file_library_id, object_key,
-                    remote_version, local_sha256, local_presence, last_success_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)
-                ON CONFLICT(attachment_id, file_library_id) DO UPDATE SET
-                    object_key = excluded.object_key,
-                    remote_version = excluded.remote_version,
-                    local_sha256 = excluded.local_sha256,
-                    local_presence = 1,
-                    last_success_at = excluded.last_success_at",
-                params![
-                    attachment_id,
-                    file_library_id,
-                    object_key,
-                    remote_version,
-                    local_sha256,
-                    now,
-                ],
-            )?;
-            Ok(())
-        })
-    }
-
     /// 准备/即时恢复成功后单事务原子更新：
     /// 1. 更新 Attachment file_path/hash；
     /// 2. upsert 当前库 baseline；
@@ -237,13 +201,14 @@ impl Database {
     /// 4. 删除当前库已解决的 conflict 记录。
     pub fn apply_prepared_attachment_success(
         &self,
-        attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
         object_key: &str,
         remote_version: &str,
         local_sha256: &str,
         new_file_path: &str,
+        expected: &models::file_sync::AttachmentFileGuard,
     ) -> Result<()> {
+        let attachment_id = expected.attachment_id.as_str();
         let expected_key = object_key_from_attachment_id(attachment_id)?;
         if object_key != expected_key {
             return Err(rusqlite::Error::InvalidQuery);
@@ -251,17 +216,19 @@ impl Database {
 
         let now = chrono::Utc::now().timestamp();
         self.with_transaction(|tx| {
-            tx.execute(
-                "UPDATE attachments SET file_path = ?1, hash = ?2 WHERE id = ?3",
-                params![new_file_path, local_sha256, attachment_id],
+            let changed = tx.execute(
+                "UPDATE attachments SET file_path=?1, hash=?2 WHERE id=?3 AND version=?4 AND file_path=?5 AND is_deleted=0
+                 AND EXISTS(SELECT 1 FROM literatures l WHERE l.id=attachments.literature_id AND l.is_deleted=0)",
+                params![new_file_path, local_sha256, attachment_id, expected.version, expected.file_path],
             )?;
+            if changed != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
 
             tx.execute(
-                "INSERT INTO attachment_file_baselines (
-                    attachment_id, file_library_id, object_key,
+                "INSERT INTO file_sync_baselines (
+                    attachment_id, target_fingerprint, object_key,
                     remote_version, local_sha256, local_presence, last_success_at
                 ) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)
-                ON CONFLICT(attachment_id, file_library_id) DO UPDATE SET
+                ON CONFLICT(attachment_id, target_fingerprint) DO UPDATE SET
                     object_key = excluded.object_key,
                     remote_version = excluded.remote_version,
                     local_sha256 = excluded.local_sha256,
@@ -269,7 +236,7 @@ impl Database {
                     last_success_at = excluded.last_success_at",
                 params![
                     attachment_id,
-                    file_library_id,
+                    target_fingerprint,
                     object_key,
                     remote_version,
                     local_sha256,
@@ -278,13 +245,13 @@ impl Database {
             )?;
 
             tx.execute(
-                "DELETE FROM attachment_pending_downloads WHERE attachment_id = ?1 AND file_library_id = ?2",
-                params![attachment_id, file_library_id],
+                "DELETE FROM file_sync_downloads WHERE attachment_id = ?1 AND target_fingerprint = ?2",
+                params![attachment_id, target_fingerprint],
             )?;
 
             tx.execute(
-                "DELETE FROM attachment_file_conflicts WHERE attachment_id = ?1 AND file_library_id = ?2",
-                params![attachment_id, file_library_id],
+                "DELETE FROM file_sync_conflicts WHERE attachment_id = ?1 AND target_fingerprint = ?2",
+                params![attachment_id, target_fingerprint],
             )?;
 
             Ok(())
@@ -295,13 +262,59 @@ impl Database {
     pub fn apply_successful_delete(
         &self,
         attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
+        expected: &AttachmentSyncSnapshot,
     ) -> Result<()> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "DELETE FROM attachment_file_baselines WHERE attachment_id = ?1 AND file_library_id = ?2",
-                params![attachment_id, file_library_id],
+        if expected.id != attachment_id {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.with_transaction(|tx| {
+            let unchanged: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM attachments a LEFT JOIN literatures l ON l.id=a.literature_id
+                 WHERE a.id=?1 AND a.version=?2 AND a.is_deleted=?3 AND l.is_deleted IS ?4
+                 AND a.literature_id=?5)",
+                params![attachment_id,expected.version,expected.is_deleted,expected.literature_deleted,expected.literature_id],
+                |row| row.get(0),
             )?;
+            if !unchanged { return Err(rusqlite::Error::QueryReturnedNoRows); }
+
+            for table in ["file_sync_baselines", "file_sync_downloads"] {
+                tx.execute(
+                    &format!(
+                        "DELETE FROM {table} WHERE attachment_id=?1 AND target_fingerprint=?2"
+                    ),
+                    params![attachment_id, target_fingerprint],
+                )?;
+            }
+            tx.execute(
+                "DELETE FROM file_sync_conflicts WHERE attachment_id=?1 AND target_fingerprint=?2
+                 AND reason IN ('file_conflict','unknown_divergence')",
+                params![attachment_id, target_fingerprint],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Complete a service-classified missing-file state without dropping its baseline.
+    pub fn clear_attachment_content_conflicts(
+        &self,
+        id: &str,
+        target: &str,
+        expected: &AttachmentSyncSnapshot,
+    ) -> Result<()> {
+        if expected.id != id {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.with_transaction(|tx| {
+            let unchanged: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM attachments a JOIN literatures l ON l.id=a.literature_id
+                 WHERE a.id=?1 AND a.version=?2 AND a.file_path=?3 AND a.is_deleted=0 AND l.is_deleted=0)",
+                params![id,expected.version,expected.file_path], |row| row.get(0),
+            )?;
+            if !unchanged { return Err(rusqlite::Error::QueryReturnedNoRows); }
+            tx.execute("DELETE FROM file_sync_downloads WHERE attachment_id=?1 AND target_fingerprint=?2", params![id,target])?;
+            tx.execute("DELETE FROM file_sync_conflicts WHERE attachment_id=?1 AND target_fingerprint=?2
+                AND reason IN ('file_conflict','unknown_divergence')", params![id,target])?;
             Ok(())
         })
     }
@@ -330,47 +343,24 @@ impl Database {
         self.set_sync_meta(FILE_SYNC_LAST_SUMMARY_KEY, &value)
     }
 
-    /// Read current metadata, including tombstones, before executing a file plan.
+    /// Read current metadata, including tombstones and parent state.
     pub fn attachment_sync_snapshot(&self, id: &str) -> Result<Option<AttachmentSyncSnapshot>> {
         self.with_conn(|conn| {
             conn.query_row(
-                "SELECT id, version, synced_version, is_dirty, is_deleted, file_path, file_name FROM attachments WHERE id = ?1",
+                &format!("{ATTACHMENT_SNAPSHOT_SQL} WHERE a.id=?1"),
                 [id],
-                |row| Ok(AttachmentSyncSnapshot {
-                    id: row.get(0)?, version: row.get(1)?, synced_version: row.get(2)?,
-                    is_dirty: row.get::<_, i64>(3)? != 0,
-                    is_deleted: row.get::<_, i64>(4)? != 0,
-                    file_path: row.get(5)?, file_name: row.get(6)?,
-                }),
-            ).optional()
+                map_attachment_snapshot,
+            )
+            .optional()
         })
     }
 
-    /// 一次读取事务批量返回附件确认状态快照，禁止 N+1 查询。
-    ///
-    /// 只返回本地记录事实，不判断 MySQL 确认或文件传输条件。
+    /// Batch facts only; transfer decisions belong to services.
     pub fn attachment_sync_snapshots(&self) -> Result<Vec<AttachmentSyncSnapshot>> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, version, synced_version, is_dirty, is_deleted, file_path, file_name
-                 FROM attachments",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                Ok(AttachmentSyncSnapshot {
-                    id: row.get(0)?,
-                    version: row.get(1)?,
-                    synced_version: row.get(2)?,
-                    is_dirty: row.get::<_, i64>(3)? != 0,
-                    is_deleted: row.get::<_, i64>(4)? != 0,
-                    file_path: row.get(5)?,
-                    file_name: row.get(6)?,
-                })
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row?);
-            }
-            Ok(out)
+            conn.prepare(ATTACHMENT_SNAPSHOT_SQL)?
+                .query_map([], map_attachment_snapshot)?
+                .collect()
         })
     }
 
@@ -383,18 +373,18 @@ impl Database {
 
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO attachment_file_conflicts (
-                    attachment_id, file_library_id, object_key,
+                "INSERT INTO file_sync_conflicts (
+                    attachment_id, target_fingerprint, object_key,
                     remote_version, local_sha256, reason, created_at
                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                ON CONFLICT(attachment_id, file_library_id, reason) DO UPDATE SET
+                ON CONFLICT(attachment_id, target_fingerprint, reason) DO UPDATE SET
                     object_key = excluded.object_key,
                     remote_version = excluded.remote_version,
                     local_sha256 = excluded.local_sha256,
                     created_at = excluded.created_at",
                 params![
                     conflict.attachment_id,
-                    conflict.file_library_id,
+                    conflict.target_fingerprint,
                     conflict.object_key,
                     conflict.remote_version,
                     conflict.local_sha256,
@@ -407,16 +397,17 @@ impl Database {
     }
 
     /// 删除特定附件、特定文件库、特定原因的冲突记录
-    pub fn delete_file_conflict(
+    #[cfg(test)]
+    fn delete_file_conflict(
         &self,
         attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
         reason: &str,
     ) -> Result<()> {
         self.with_conn(|conn| {
             conn.execute(
-                "DELETE FROM attachment_file_conflicts WHERE attachment_id = ?1 AND file_library_id = ?2 AND reason = ?3",
-                params![attachment_id, file_library_id, reason],
+                "DELETE FROM file_sync_conflicts WHERE attachment_id = ?1 AND target_fingerprint = ?2 AND reason = ?3",
+                params![attachment_id, target_fingerprint, reason],
             )?;
             Ok(())
         })
@@ -425,17 +416,17 @@ impl Database {
     /// 列出特定文件库下的所有文件冲突记录
     pub fn list_file_conflicts(
         &self,
-        file_library_id: &str,
+        target_fingerprint: &str,
     ) -> Result<Vec<AttachmentFileConflict>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT attachment_id, file_library_id, object_key, remote_version, local_sha256, reason, created_at
-                 FROM attachment_file_conflicts WHERE file_library_id = ?1 ORDER BY created_at ASC",
+                "SELECT attachment_id, target_fingerprint, object_key, remote_version, local_sha256, reason, created_at
+                 FROM file_sync_conflicts WHERE target_fingerprint = ?1 ORDER BY created_at ASC",
             )?;
-            let rows = stmt.query_map([file_library_id], |row| {
+            let rows = stmt.query_map([target_fingerprint], |row| {
                 Ok(AttachmentFileConflict {
                     attachment_id: row.get(0)?,
-                    file_library_id: row.get(1)?,
+                    target_fingerprint: row.get(1)?,
                     object_key: row.get(2)?,
                     remote_version: row.get(3)?,
                     local_sha256: row.get(4)?,
@@ -451,29 +442,27 @@ impl Database {
         })
     }
 
-    /// STATE-002: 全库未解决文件冲突总数（跨 file_library_id）
+    /// Count active-target conflicts and unresolved legacy recovery records.
     pub fn count_attachment_file_conflicts(&self) -> Result<usize> {
         self.with_conn(|conn| {
-            let n: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM attachment_file_conflicts",
-                [],
-                |row| row.get(0),
-            )?;
+            let n: i64 = conn.query_row("SELECT COUNT(*) FROM file_sync_conflicts WHERE (target_fingerprint=(SELECT value FROM sync_meta WHERE key='active_file_target') OR (target_fingerprint LIKE 'legacy:%' AND NOT EXISTS(SELECT 1 FROM sync_meta WHERE key='legacy_file_target:' || substr(target_fingerprint,8))))", [], |row| {
+                row.get(0)
+            })?;
             Ok(n as usize)
         })
     }
 
-    /// UI-002: 列出全部文件冲突（跨 file_library_id）
+    /// List active-target conflicts and unresolved legacy recovery records.
     pub fn list_all_file_conflicts(&self) -> Result<Vec<AttachmentFileConflict>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT attachment_id, file_library_id, object_key, remote_version, local_sha256, reason, created_at
-                 FROM attachment_file_conflicts ORDER BY created_at ASC",
+                "SELECT attachment_id, target_fingerprint, object_key, remote_version, local_sha256, reason, created_at
+                 FROM file_sync_conflicts WHERE (target_fingerprint=(SELECT value FROM sync_meta WHERE key='active_file_target') OR (target_fingerprint LIKE 'legacy:%' AND NOT EXISTS(SELECT 1 FROM sync_meta WHERE key='legacy_file_target:' || substr(target_fingerprint,8)))) ORDER BY created_at ASC",
             )?;
             let rows = stmt.query_map([], |row| {
                 Ok(AttachmentFileConflict {
                     attachment_id: row.get(0)?,
-                    file_library_id: row.get(1)?,
+                    target_fingerprint: row.get(1)?,
                     object_key: row.get(2)?,
                     remote_version: row.get(3)?,
                     local_sha256: row.get(4)?,
@@ -493,17 +482,17 @@ impl Database {
     pub fn get_attachment_file_conflicts(
         &self,
         attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
     ) -> Result<Vec<AttachmentFileConflict>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT attachment_id, file_library_id, object_key, remote_version, local_sha256, reason, created_at
-                 FROM attachment_file_conflicts WHERE attachment_id = ?1 AND file_library_id = ?2 ORDER BY created_at ASC",
+                "SELECT attachment_id, target_fingerprint, object_key, remote_version, local_sha256, reason, created_at
+                 FROM file_sync_conflicts WHERE attachment_id = ?1 AND target_fingerprint = ?2 ORDER BY created_at ASC",
             )?;
-            let rows = stmt.query_map(params![attachment_id, file_library_id], |row| {
+            let rows = stmt.query_map(params![attachment_id, target_fingerprint], |row| {
                 Ok(AttachmentFileConflict {
                     attachment_id: row.get(0)?,
-                    file_library_id: row.get(1)?,
+                    target_fingerprint: row.get(1)?,
                     object_key: row.get(2)?,
                     remote_version: row.get(3)?,
                     local_sha256: row.get(4)?,
@@ -528,17 +517,17 @@ impl Database {
 
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO attachment_pending_downloads (
-                    attachment_id, file_library_id, object_key,
+                "INSERT INTO file_sync_downloads (
+                    attachment_id, target_fingerprint, object_key,
                     remote_version, created_at
                 ) VALUES (?1, ?2, ?3, ?4, ?5)
-                ON CONFLICT(attachment_id, file_library_id) DO UPDATE SET
+                ON CONFLICT(attachment_id, target_fingerprint) DO UPDATE SET
                     object_key = excluded.object_key,
                     remote_version = excluded.remote_version,
                     created_at = excluded.created_at",
                 params![
                     pending.attachment_id,
-                    pending.file_library_id,
+                    pending.target_fingerprint,
                     pending.object_key,
                     pending.remote_version,
                     pending.created_at,
@@ -548,21 +537,53 @@ impl Database {
         })
     }
 
+    pub fn register_attachment_download(
+        &self,
+        pending: &AttachmentPendingDownload,
+        expected: &models::file_sync::AttachmentFileGuard,
+    ) -> Result<()> {
+        if pending.attachment_id != expected.attachment_id
+            || pending.object_key != object_key_from_attachment_id(&pending.attachment_id)?
+        {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        self.with_transaction(|tx| {
+            let unchanged: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM attachments a JOIN literatures l ON l.id=a.literature_id
+                 WHERE a.id=?1 AND a.version=?2 AND a.file_path=?3 AND a.is_deleted=0 AND l.is_deleted=0)",
+                params![expected.attachment_id,expected.version,expected.file_path], |row| row.get(0),
+            )?;
+            if !unchanged { return Err(rusqlite::Error::QueryReturnedNoRows); }
+            tx.execute(
+                "INSERT INTO file_sync_downloads(attachment_id,target_fingerprint,object_key,remote_version,created_at)
+                 VALUES(?1,?2,?3,?4,?5) ON CONFLICT(attachment_id,target_fingerprint)
+                 DO UPDATE SET object_key=excluded.object_key,remote_version=excluded.remote_version,created_at=excluded.created_at",
+                params![pending.attachment_id,pending.target_fingerprint,pending.object_key,pending.remote_version,pending.created_at],
+            )?;
+            tx.execute(
+                "DELETE FROM file_sync_conflicts WHERE attachment_id=?1 AND target_fingerprint=?2
+                 AND reason IN ('file_conflict','unknown_divergence')",
+                params![pending.attachment_id,pending.target_fingerprint],
+            )?;
+            Ok(())
+        })
+    }
+
     /// 获取特定附件在特定文件库下的按需下载登记
     pub fn get_pending_download(
         &self,
         attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
     ) -> Result<Option<AttachmentPendingDownload>> {
         self.with_conn(|conn| {
             conn.query_row(
-                "SELECT attachment_id, file_library_id, object_key, remote_version, created_at
-                 FROM attachment_pending_downloads WHERE attachment_id = ?1 AND file_library_id = ?2",
-                params![attachment_id, file_library_id],
+                "SELECT attachment_id, target_fingerprint, object_key, remote_version, created_at
+                 FROM file_sync_downloads WHERE attachment_id = ?1 AND target_fingerprint = ?2",
+                params![attachment_id, target_fingerprint],
                 |row| {
                     Ok(AttachmentPendingDownload {
                         attachment_id: row.get(0)?,
-                        file_library_id: row.get(1)?,
+                        target_fingerprint: row.get(1)?,
                         object_key: row.get(2)?,
                         remote_version: row.get(3)?,
                         created_at: row.get(4)?,
@@ -574,15 +595,12 @@ impl Database {
     }
 
     /// 删除特定附件在特定文件库下的按需下载登记
-    pub fn delete_pending_download(
-        &self,
-        attachment_id: &str,
-        file_library_id: &str,
-    ) -> Result<()> {
+    #[cfg(test)]
+    fn delete_pending_download(&self, attachment_id: &str, target_fingerprint: &str) -> Result<()> {
         self.with_conn(|conn| {
             conn.execute(
-                "DELETE FROM attachment_pending_downloads WHERE attachment_id = ?1 AND file_library_id = ?2",
-                params![attachment_id, file_library_id],
+                "DELETE FROM file_sync_downloads WHERE attachment_id = ?1 AND target_fingerprint = ?2",
+                params![attachment_id, target_fingerprint],
             )?;
             Ok(())
         })
@@ -592,17 +610,17 @@ impl Database {
     #[cfg(test)]
     fn list_pending_downloads(
         &self,
-        file_library_id: &str,
+        target_fingerprint: &str,
     ) -> Result<Vec<AttachmentPendingDownload>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT attachment_id, file_library_id, object_key, remote_version, created_at
-                 FROM attachment_pending_downloads WHERE file_library_id = ?1 ORDER BY created_at ASC",
+                "SELECT attachment_id, target_fingerprint, object_key, remote_version, created_at
+                 FROM file_sync_downloads WHERE target_fingerprint = ?1 ORDER BY created_at ASC",
             )?;
-            let rows = stmt.query_map([file_library_id], |row| {
+            let rows = stmt.query_map([target_fingerprint], |row| {
                 Ok(AttachmentPendingDownload {
                     attachment_id: row.get(0)?,
-                    file_library_id: row.get(1)?,
+                    target_fingerprint: row.get(1)?,
                     object_key: row.get(2)?,
                     remote_version: row.get(3)?,
                     created_at: row.get(4)?,
@@ -617,23 +635,19 @@ impl Database {
     }
 
     /// 单事务原子删除特定文件库的所有状态（包括 binding、baselines、conflicts 与 pending_downloads）
-    pub fn delete_file_library_state(&self, file_library_id: &str) -> Result<()> {
+    pub fn reset_file_target_state(&self, target_fingerprint: &str) -> Result<()> {
         self.with_transaction(|tx| {
             tx.execute(
-                "DELETE FROM file_library_bindings WHERE file_library_id = ?1",
-                [file_library_id],
+                "DELETE FROM file_sync_baselines WHERE target_fingerprint = ?1",
+                [target_fingerprint],
             )?;
             tx.execute(
-                "DELETE FROM attachment_file_baselines WHERE file_library_id = ?1",
-                [file_library_id],
+                "DELETE FROM file_sync_conflicts WHERE target_fingerprint = ?1",
+                [target_fingerprint],
             )?;
             tx.execute(
-                "DELETE FROM attachment_file_conflicts WHERE file_library_id = ?1",
-                [file_library_id],
-            )?;
-            tx.execute(
-                "DELETE FROM attachment_pending_downloads WHERE file_library_id = ?1",
-                [file_library_id],
+                "DELETE FROM file_sync_downloads WHERE target_fingerprint = ?1",
+                [target_fingerprint],
             )?;
             Ok(())
         })
@@ -645,32 +659,12 @@ mod tests {
     use super::*;
 
     fn create_test_db() -> Database {
-        Database::new(":memory:").unwrap()
-    }
-
-    #[test]
-    fn webdav_setup_pending_survives_reopen_and_auxiliary_state_cleanup() {
-        let path =
-            std::env::temp_dir().join(format!("lumen-webdav-pending-{}.db", uuid::Uuid::new_v4()));
-        {
-            let db = Database::new(&path).unwrap();
-            assert!(!db.webdav_setup_pending().unwrap());
-            db.set_webdav_setup_pending(true).unwrap();
-            db.clear_all_file_library_state().unwrap();
-            assert!(db.webdav_setup_pending().unwrap());
-        }
-        {
-            let db = Database::new(&path).unwrap();
-            assert!(db.webdav_setup_pending().unwrap());
-            db.set_webdav_setup_pending(false).unwrap();
-        }
-        assert!(
-            !Database::new(&path)
-                .unwrap()
-                .webdav_setup_pending()
-                .unwrap()
-        );
-        std::fs::remove_file(path).unwrap();
+        let db = Database::new(":memory:").unwrap();
+        db.with_conn(|conn| {
+            conn.execute("INSERT OR IGNORE INTO literatures(id,title,type) VALUES('lit-1','Paper','article')", [])?;
+            Ok(())
+        }).unwrap();
+        db
     }
 
     #[test]
@@ -712,14 +706,14 @@ mod tests {
     }
 
     #[test]
-    fn baseline_is_scoped_by_file_library_id() {
+    fn baseline_is_scoped_by_target_fingerprint() {
         let db = create_test_db();
         let att_id = "550e8400-e29b-41d4-a716-446655440000";
         let object_key = format!("objects/v1/{att_id}");
 
         let baseline_a = AttachmentFileBaseline {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-A".to_string(),
+            target_fingerprint: "flib-A".to_string(),
             object_key: object_key.clone(),
             remote_version: "v-a1".to_string(),
             local_sha256: "hash-a".to_string(),
@@ -729,7 +723,7 @@ mod tests {
 
         let baseline_b = AttachmentFileBaseline {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-B".to_string(),
+            target_fingerprint: "flib-B".to_string(),
             object_key: object_key.clone(),
             remote_version: "v-b1".to_string(),
             local_sha256: "hash-b".to_string(),
@@ -759,88 +753,6 @@ mod tests {
     }
 
     #[test]
-    fn delete_file_library_state_removes_only_target_library_and_its_baselines() {
-        let db = create_test_db();
-        let att1 = "550e8400-e29b-41d4-a716-446655440000";
-        let att2 = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
-
-        let binding_a = FileLibraryBinding {
-            file_library_id: "flib-A".to_string(),
-            backend_kind: "webdav".to_string(),
-            backend_fingerprint: "fp-a".to_string(),
-            protocol_version: 1,
-            confirmed_at: 1000,
-        };
-        let binding_b = FileLibraryBinding {
-            file_library_id: "flib-B".to_string(),
-            backend_kind: "google_drive".to_string(),
-            backend_fingerprint: "fp-b".to_string(),
-            protocol_version: 1,
-            confirmed_at: 2000,
-        };
-
-        db.upsert_file_library_binding(&binding_a).unwrap();
-        db.upsert_file_library_binding(&binding_b).unwrap();
-
-        db.upsert_attachment_file_baseline(&AttachmentFileBaseline {
-            attachment_id: att1.to_string(),
-            file_library_id: "flib-A".to_string(),
-            object_key: format!("objects/v1/{att1}"),
-            remote_version: "v-a1".to_string(),
-            local_sha256: "hash1".to_string(),
-            local_presence: true,
-            last_success_at: 1000,
-        })
-        .unwrap();
-
-        db.upsert_attachment_file_baseline(&AttachmentFileBaseline {
-            attachment_id: att2.to_string(),
-            file_library_id: "flib-A".to_string(),
-            object_key: format!("objects/v1/{att2}"),
-            remote_version: "v-a2".to_string(),
-            local_sha256: "hash2".to_string(),
-            local_presence: true,
-            last_success_at: 1000,
-        })
-        .unwrap();
-
-        db.upsert_attachment_file_baseline(&AttachmentFileBaseline {
-            attachment_id: att1.to_string(),
-            file_library_id: "flib-B".to_string(),
-            object_key: format!("objects/v1/{att1}"),
-            remote_version: "v-b1".to_string(),
-            local_sha256: "hash1".to_string(),
-            local_presence: true,
-            last_success_at: 2000,
-        })
-        .unwrap();
-
-        // Delete flib-A
-        db.delete_file_library_state("flib-A").unwrap();
-
-        // Verify flib-A is completely gone
-        assert!(db.get_file_library_binding("flib-A").unwrap().is_none());
-        assert!(
-            db.get_attachment_file_baseline(att1, "flib-A")
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            db.get_attachment_file_baseline(att2, "flib-A")
-                .unwrap()
-                .is_none()
-        );
-
-        // Verify flib-B is untouched
-        assert!(db.get_file_library_binding("flib-B").unwrap().is_some());
-        assert!(
-            db.get_attachment_file_baseline(att1, "flib-B")
-                .unwrap()
-                .is_some()
-        );
-    }
-
-    #[test]
     fn baseline_rejects_object_key_for_another_attachment() {
         let db = create_test_db();
         let att_id = "550e8400-e29b-41d4-a716-446655440000";
@@ -848,7 +760,7 @@ mod tests {
 
         let baseline = AttachmentFileBaseline {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-A".to_string(),
+            target_fingerprint: "flib-A".to_string(),
             object_key: wrong_key.to_string(),
             remote_version: "v1".to_string(),
             local_sha256: "hash".to_string(),
@@ -858,66 +770,6 @@ mod tests {
 
         let result = db.upsert_attachment_file_baseline(&baseline);
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn delete_file_library_state_is_atomic_on_failure() {
-        let db = create_test_db();
-        let att_id = "550e8400-e29b-41d4-a716-446655440000";
-
-        let binding = FileLibraryBinding {
-            file_library_id: "flib-atomic".to_string(),
-            backend_kind: "webdav".to_string(),
-            backend_fingerprint: "fp".to_string(),
-            protocol_version: 1,
-            confirmed_at: 1000,
-        };
-        db.upsert_file_library_binding(&binding).unwrap();
-
-        let baseline = AttachmentFileBaseline {
-            attachment_id: att_id.to_string(),
-            file_library_id: "flib-atomic".to_string(),
-            object_key: format!("objects/v1/{att_id}"),
-            remote_version: "v1".to_string(),
-            local_sha256: "hash".to_string(),
-            local_presence: true,
-            last_success_at: 1000,
-        };
-        db.upsert_attachment_file_baseline(&baseline).unwrap();
-
-        // 注入 Trigger，在删除 attachment_file_baselines 时强制抛出错误（模拟第二步失败）
-        db.with_conn(|conn| {
-            conn.execute(
-                "CREATE TRIGGER fail_baselines_delete BEFORE DELETE ON attachment_file_baselines
-                 BEGIN
-                     SELECT RAISE(ABORT, 'injected baseline delete failure');
-                 END;",
-                [],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-
-        // 直接调用 delete_file_library_state API
-        let result = db.delete_file_library_state("flib-atomic");
-        assert!(
-            result.is_err(),
-            "delete_file_library_state 应该在第二步失败时返回错误"
-        );
-
-        // 验证原子回滚：第一步删除的 binding 和第二步尝试删除的 baseline 必须全部完好无损地存在！
-        let binding_after = db.get_file_library_binding("flib-atomic").unwrap();
-        assert!(
-            binding_after.is_some(),
-            "第一步删除的 binding 必须被事务原子回滚保留"
-        );
-        assert_eq!(binding_after.unwrap(), binding);
-
-        let baseline_after = db
-            .get_attachment_file_baseline(att_id, "flib-atomic")
-            .unwrap();
-        assert!(baseline_after.is_some(), "baseline 必须完好保留");
-        assert_eq!(baseline_after.unwrap(), baseline);
     }
 
     #[test]
@@ -941,9 +793,17 @@ mod tests {
         })
         .unwrap();
 
-        // 1. apply_successful_upload
-        db.apply_successful_upload(att_id, file_lib_id, &obj_key, "v-etag-1", "sha256-1")
-            .unwrap();
+        // 1. Seed a confirmed baseline
+        db.upsert_attachment_file_baseline(&AttachmentFileBaseline {
+            attachment_id: att_id.into(),
+            target_fingerprint: file_lib_id.into(),
+            object_key: obj_key.clone(),
+            remote_version: "v-etag-1".into(),
+            local_sha256: "sha256-1".into(),
+            local_presence: true,
+            last_success_at: 100,
+        })
+        .unwrap();
         let bl = db
             .get_attachment_file_baseline(att_id, file_lib_id)
             .unwrap()
@@ -954,12 +814,19 @@ mod tests {
 
         // 2. apply_prepared_attachment_success
         db.apply_prepared_attachment_success(
-            att_id,
             file_lib_id,
             &obj_key,
             "v-etag-2",
             "sha256-2",
             "/new/path/paper.pdf",
+            &{
+                let snapshot = db.attachment_sync_snapshot(att_id).unwrap().unwrap();
+                models::file_sync::AttachmentFileGuard {
+                    attachment_id: snapshot.id,
+                    version: snapshot.version,
+                    file_path: snapshot.file_path,
+                }
+            },
         )
         .unwrap();
         let bl2 = db
@@ -978,7 +845,12 @@ mod tests {
         assert!(!att.is_deleted);
 
         // 3. apply_successful_delete
-        db.apply_successful_delete(att_id, file_lib_id).unwrap();
+        db.apply_successful_delete(
+            att_id,
+            file_lib_id,
+            &db.attachment_sync_snapshot(att_id).unwrap().unwrap(),
+        )
+        .unwrap();
         assert!(
             db.get_attachment_file_baseline(att_id, file_lib_id)
                 .unwrap()
@@ -1010,7 +882,7 @@ mod tests {
         // 同时在两个库中登记待处理状态，并写入过期冲突
         db.upsert_pending_download(&AttachmentPendingDownload {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-A".to_string(),
+            target_fingerprint: "flib-A".to_string(),
             object_key: obj_key.clone(),
             remote_version: "v1".to_string(),
             created_at: 100,
@@ -1018,7 +890,7 @@ mod tests {
         .unwrap();
         db.upsert_pending_download(&AttachmentPendingDownload {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-B".to_string(),
+            target_fingerprint: "flib-B".to_string(),
             object_key: obj_key.clone(),
             remote_version: "v1".to_string(),
             created_at: 100,
@@ -1026,7 +898,7 @@ mod tests {
         .unwrap();
         db.upsert_file_conflict(&AttachmentFileConflict {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-A".to_string(),
+            target_fingerprint: "flib-A".to_string(),
             object_key: obj_key.clone(),
             remote_version: "v1".to_string(),
             local_sha256: "oldhash".to_string(),
@@ -1036,12 +908,19 @@ mod tests {
         .unwrap();
 
         db.apply_prepared_attachment_success(
-            att_id,
             "flib-A",
             &obj_key,
             "v2",
             "sha256-new",
             "/new/path/paper.pdf",
+            &{
+                let snapshot = db.attachment_sync_snapshot(att_id).unwrap().unwrap();
+                models::file_sync::AttachmentFileGuard {
+                    attachment_id: snapshot.id,
+                    version: snapshot.version,
+                    file_path: snapshot.file_path,
+                }
+            },
         )
         .unwrap();
 
@@ -1091,7 +970,7 @@ mod tests {
         .unwrap();
         db.upsert_pending_download(&AttachmentPendingDownload {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-atomic".to_string(),
+            target_fingerprint: "flib-atomic".to_string(),
             object_key: obj_key.clone(),
             remote_version: "v1".to_string(),
             created_at: 100,
@@ -1100,7 +979,7 @@ mod tests {
 
         db.upsert_file_conflict(&AttachmentFileConflict {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-atomic".to_string(),
+            target_fingerprint: "flib-atomic".to_string(),
             object_key: obj_key.clone(),
             remote_version: "v1".to_string(),
             local_sha256: "oldhash".to_string(),
@@ -1113,7 +992,7 @@ mod tests {
         db.with_conn(|conn| {
             conn.execute(
                 "CREATE TRIGGER IF NOT EXISTS inject_conflict_delete_failure
-                 BEFORE DELETE ON attachment_file_conflicts
+                 BEFORE DELETE ON file_sync_conflicts
                  BEGIN
                      SELECT RAISE(ABORT, 'injected conflict delete failure');
                  END;",
@@ -1124,12 +1003,19 @@ mod tests {
         .unwrap();
 
         let result = db.apply_prepared_attachment_success(
-            att_id,
             "flib-atomic",
             &obj_key,
             "v2",
             "sha256-new",
             "/new/path/paper.pdf",
+            &{
+                let snapshot = db.attachment_sync_snapshot(att_id).unwrap().unwrap();
+                models::file_sync::AttachmentFileGuard {
+                    attachment_id: snapshot.id,
+                    version: snapshot.version,
+                    file_path: snapshot.file_path,
+                }
+            },
         );
         assert!(
             result.is_err(),
@@ -1161,7 +1047,7 @@ mod tests {
 
         let conflict1 = AttachmentFileConflict {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-A".to_string(),
+            target_fingerprint: "flib-A".to_string(),
             object_key: obj_key.clone(),
             remote_version: "v1".to_string(),
             local_sha256: "hash1".to_string(),
@@ -1190,7 +1076,7 @@ mod tests {
         // 2. 不同 reason 可并存（file_conflict 与 unknown_divergence 各一条）
         let conflict2 = AttachmentFileConflict {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-A".to_string(),
+            target_fingerprint: "flib-A".to_string(),
             object_key: obj_key.clone(),
             remote_version: "v3".to_string(),
             local_sha256: "".to_string(),
@@ -1224,7 +1110,7 @@ mod tests {
 
         let pending = AttachmentPendingDownload {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-A".to_string(),
+            target_fingerprint: "flib-A".to_string(),
             object_key: obj_key.clone(),
             remote_version: "v1".to_string(),
             created_at: 100,
@@ -1251,15 +1137,15 @@ mod tests {
     }
 
     #[test]
-    fn list_queries_are_scoped_by_file_library_id() {
+    fn list_queries_are_scoped_by_target_fingerprint() {
         let db = create_test_db();
         let att_id = "550e8400-e29b-41d4-a716-446655440000";
         let obj_key = format!("objects/v1/{att_id}");
 
-        // 6. list_pending_downloads / list_file_conflicts 限定在指定 file_library_id，不跨库返回
+        // 6. list_pending_downloads / list_file_conflicts 限定在指定 target_fingerprint，不跨库返回
         db.upsert_file_conflict(&AttachmentFileConflict {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-A".to_string(),
+            target_fingerprint: "flib-A".to_string(),
             object_key: obj_key.clone(),
             remote_version: "v-a".to_string(),
             local_sha256: "hash-a".to_string(),
@@ -1269,7 +1155,7 @@ mod tests {
         .unwrap();
         db.upsert_file_conflict(&AttachmentFileConflict {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-B".to_string(),
+            target_fingerprint: "flib-B".to_string(),
             object_key: obj_key.clone(),
             remote_version: "v-b".to_string(),
             local_sha256: "hash-b".to_string(),
@@ -1280,7 +1166,7 @@ mod tests {
 
         db.upsert_pending_download(&AttachmentPendingDownload {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-A".to_string(),
+            target_fingerprint: "flib-A".to_string(),
             object_key: obj_key.clone(),
             remote_version: "v-a".to_string(),
             created_at: 100,
@@ -1288,7 +1174,7 @@ mod tests {
         .unwrap();
         db.upsert_pending_download(&AttachmentPendingDownload {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-B".to_string(),
+            target_fingerprint: "flib-B".to_string(),
             object_key: obj_key.clone(),
             remote_version: "v-b".to_string(),
             created_at: 200,
@@ -1298,170 +1184,16 @@ mod tests {
         let conflicts_a = db.list_file_conflicts("flib-A").unwrap();
         let conflicts_b = db.list_file_conflicts("flib-B").unwrap();
         assert_eq!(conflicts_a.len(), 1);
-        assert_eq!(conflicts_a[0].file_library_id, "flib-A");
+        assert_eq!(conflicts_a[0].target_fingerprint, "flib-A");
         assert_eq!(conflicts_b.len(), 1);
-        assert_eq!(conflicts_b[0].file_library_id, "flib-B");
+        assert_eq!(conflicts_b[0].target_fingerprint, "flib-B");
 
         let pending_a = db.list_pending_downloads("flib-A").unwrap();
         let pending_b = db.list_pending_downloads("flib-B").unwrap();
         assert_eq!(pending_a.len(), 1);
-        assert_eq!(pending_a[0].file_library_id, "flib-A");
+        assert_eq!(pending_a[0].target_fingerprint, "flib-A");
         assert_eq!(pending_b.len(), 1);
-        assert_eq!(pending_b[0].file_library_id, "flib-B");
-    }
-
-    #[test]
-    fn delete_file_library_state_clears_all_records_and_is_atomic() {
-        let db = create_test_db();
-        let att_id = "550e8400-e29b-41d4-a716-446655440000";
-        let obj_key = format!("objects/v1/{att_id}");
-
-        // 准备 A 库和 B 库的数据
-        for lib in ["flib-A", "flib-B"] {
-            db.upsert_file_library_binding(&FileLibraryBinding {
-                file_library_id: lib.to_string(),
-                backend_kind: "webdav".to_string(),
-                backend_fingerprint: "fp".to_string(),
-                protocol_version: 1,
-                confirmed_at: 100,
-            })
-            .unwrap();
-
-            db.upsert_attachment_file_baseline(&AttachmentFileBaseline {
-                attachment_id: att_id.to_string(),
-                file_library_id: lib.to_string(),
-                object_key: obj_key.clone(),
-                remote_version: "v1".to_string(),
-                local_sha256: "hash".to_string(),
-                local_presence: true,
-                last_success_at: 100,
-            })
-            .unwrap();
-
-            db.upsert_file_conflict(&AttachmentFileConflict {
-                attachment_id: att_id.to_string(),
-                file_library_id: lib.to_string(),
-                object_key: obj_key.clone(),
-                remote_version: "v1".to_string(),
-                local_sha256: "hash".to_string(),
-                reason: "file_conflict".to_string(),
-                created_at: 100,
-            })
-            .unwrap();
-
-            db.upsert_pending_download(&AttachmentPendingDownload {
-                attachment_id: att_id.to_string(),
-                file_library_id: lib.to_string(),
-                object_key: obj_key.clone(),
-                remote_version: "v1".to_string(),
-                created_at: 100,
-            })
-            .unwrap();
-        }
-
-        // 7. delete_file_library_state("flib-A") 同时清空 A 的 conflicts + pending + baselines + binding，但不影响 B 库
-        db.delete_file_library_state("flib-A").unwrap();
-
-        assert!(db.get_file_library_binding("flib-A").unwrap().is_none());
-        assert!(
-            db.get_attachment_file_baseline(att_id, "flib-A")
-                .unwrap()
-                .is_none()
-        );
-        assert!(db.list_file_conflicts("flib-A").unwrap().is_empty());
-        assert!(db.list_pending_downloads("flib-A").unwrap().is_empty());
-
-        assert!(db.get_file_library_binding("flib-B").unwrap().is_some());
-        assert!(
-            db.get_attachment_file_baseline(att_id, "flib-B")
-                .unwrap()
-                .is_some()
-        );
-        assert_eq!(db.list_file_conflicts("flib-B").unwrap().len(), 1);
-        assert_eq!(db.list_pending_downloads("flib-B").unwrap().len(), 1);
-
-        // 注入 Trigger 强制冲突表 DELETE 失败时，整个状态（含 binding、baseline、pending、conflict）保留
-        db.with_conn(|conn| {
-            conn.execute(
-                "CREATE TRIGGER fail_conflicts_delete BEFORE DELETE ON attachment_file_conflicts
-                 BEGIN
-                     SELECT RAISE(ABORT, 'injected conflict delete failure');
-                 END;",
-                [],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-
-        let result = db.delete_file_library_state("flib-B");
-        assert!(result.is_err());
-
-        assert!(db.get_file_library_binding("flib-B").unwrap().is_some());
-        assert!(
-            db.get_attachment_file_baseline(att_id, "flib-B")
-                .unwrap()
-                .is_some()
-        );
-        assert_eq!(db.list_file_conflicts("flib-B").unwrap().len(), 1);
-        assert_eq!(db.list_pending_downloads("flib-B").unwrap().len(), 1);
-    }
-
-    #[test]
-    fn clear_all_file_library_state_forgets_every_previous_library() {
-        let db = create_test_db();
-        let att_id = "550e8400-e29b-41d4-a716-446655440000";
-        let object_key = format!("objects/v1/{att_id}");
-        for library_id in ["old-a", "old-b"] {
-            db.upsert_file_library_binding(&FileLibraryBinding {
-                file_library_id: library_id.to_string(),
-                backend_kind: "webdav".to_string(),
-                backend_fingerprint: library_id.to_string(),
-                protocol_version: 1,
-                confirmed_at: 1,
-            })
-            .unwrap();
-            db.upsert_attachment_file_baseline(&AttachmentFileBaseline {
-                attachment_id: att_id.to_string(),
-                file_library_id: library_id.to_string(),
-                object_key: object_key.clone(),
-                remote_version: "v1".to_string(),
-                local_sha256: "hash".to_string(),
-                local_presence: true,
-                last_success_at: 1,
-            })
-            .unwrap();
-            db.upsert_file_conflict(&AttachmentFileConflict {
-                attachment_id: att_id.to_string(),
-                file_library_id: library_id.to_string(),
-                object_key: object_key.clone(),
-                remote_version: "v1".to_string(),
-                local_sha256: "hash".to_string(),
-                reason: "file_conflict".to_string(),
-                created_at: 1,
-            })
-            .unwrap();
-            db.upsert_pending_download(&AttachmentPendingDownload {
-                attachment_id: att_id.to_string(),
-                file_library_id: library_id.to_string(),
-                object_key: object_key.clone(),
-                remote_version: "v1".to_string(),
-                created_at: 1,
-            })
-            .unwrap();
-        }
-
-        db.clear_all_file_library_state().unwrap();
-
-        for library_id in ["old-a", "old-b"] {
-            assert!(db.get_file_library_binding(library_id).unwrap().is_none());
-            assert!(
-                db.get_attachment_file_baseline(att_id, library_id)
-                    .unwrap()
-                    .is_none()
-            );
-            assert!(db.list_file_conflicts(library_id).unwrap().is_empty());
-            assert!(db.list_pending_downloads(library_id).unwrap().is_empty());
-        }
+        assert_eq!(pending_b[0].target_fingerprint, "flib-B");
     }
 
     #[test]
@@ -1473,7 +1205,7 @@ mod tests {
         // 8. 校验 object_key_from_attachment_id 不匹配时，upsert_file_conflict / upsert_pending_download 返回 Err
         let conflict = AttachmentFileConflict {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-A".to_string(),
+            target_fingerprint: "flib-A".to_string(),
             object_key: wrong_key.to_string(),
             remote_version: "v1".to_string(),
             local_sha256: "hash".to_string(),
@@ -1484,7 +1216,7 @@ mod tests {
 
         let pending = AttachmentPendingDownload {
             attachment_id: att_id.to_string(),
-            file_library_id: "flib-A".to_string(),
+            target_fingerprint: "flib-A".to_string(),
             object_key: wrong_key.to_string(),
             remote_version: "v1".to_string(),
             created_at: 100,
@@ -1496,6 +1228,7 @@ mod tests {
 
     fn sample_summary(run_id: &str, state: &str) -> FileSyncSummary {
         FileSyncSummary {
+            problems: Vec::new(),
             uploaded: 1,
             downloaded: 2,
             deleted: 3,
@@ -1509,7 +1242,7 @@ mod tests {
             state: state.to_string(),
             reason: Some("backend_unavailable".to_string()),
             run_id: run_id.to_string(),
-            file_library_id: Some("flib-A".to_string()),
+            target_fingerprint: Some("flib-A".to_string()),
             updated_at: 1700000000,
         }
     }
@@ -1536,7 +1269,7 @@ mod tests {
         assert_eq!(loaded.state, "partial_failure");
         assert_eq!(loaded.reason.as_deref(), Some("backend_unavailable"));
         assert_eq!(loaded.run_id, "run-abc12345");
-        assert_eq!(loaded.file_library_id.as_deref(), Some("flib-A"));
+        assert_eq!(loaded.target_fingerprint.as_deref(), Some("flib-A"));
         assert_eq!(loaded.updated_at, 1700000000);
     }
 
@@ -1572,23 +1305,15 @@ mod tests {
 
     // ---------- 阶段 4：确认状态快照 ----------
 
-    fn insert_attachment_with_sync_state(
-        db: &Database,
-        id: &str,
-        version: i64,
-        synced_version: i64,
-        is_dirty: i64,
-        is_deleted: i64,
-    ) {
+    fn insert_attachment_snapshot_fixture(db: &Database, id: &str, version: i64, is_deleted: i64) {
         db.with_conn(|conn| {
             conn.execute(
                 "INSERT INTO attachments (
                     id, literature_id, file_name, file_path, file_size,
-                    mime_type, hash, is_dirty, version, is_deleted,
-                    synced_version, created_at, updated_at
+                    mime_type, hash, version, is_deleted, created_at, updated_at
                  ) VALUES (?1, 'lit-1', 'paper.pdf', '/dir/paper.pdf', 1024,
-                    'application/pdf', 'h', ?2, ?3, ?4, ?5, 100, 100)",
-                params![id, is_dirty, version, is_deleted, synced_version],
+                    'application/pdf', 'h', ?2, ?3, 100, 100)",
+                params![id, version, is_deleted],
             )?;
             Ok(())
         })
@@ -1596,52 +1321,207 @@ mod tests {
     }
 
     #[test]
-    fn attachment_sync_snapshots_expose_confirmation_fields() {
+    fn attachment_sync_snapshots_expose_parent_and_version_fields() {
         let db = create_test_db();
-        let confirmed = "550e8400-e29b-41d4-a716-446655440000";
-        let unconfirmed = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
-        // database 只暴露字段；确认裁决在 services（FILE-004：!dirty && synced_version>0）
-        // synced_version 落后于本地 version 但 is_dirty=0 → 上传确认后的正常双时钟状态
-        insert_attachment_with_sync_state(&db, confirmed, 3, 3, 0, 0);
-        // 合并多次本地编辑后确认：version > synced_version 且 clean
-        insert_attachment_with_sync_state(&db, unconfirmed, 5, 2, 0, 0);
+        let first = "550e8400-e29b-41d4-a716-446655440000";
+        let second = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
+        insert_attachment_snapshot_fixture(&db, first, 3, 0);
+        insert_attachment_snapshot_fixture(&db, second, 5, 0);
 
         let snapshots = db.attachment_sync_snapshots().unwrap();
         assert_eq!(snapshots.len(), 2);
 
-        let c = snapshots.iter().find(|s| s.id == confirmed).unwrap();
+        let c = snapshots.iter().find(|s| s.id == first).unwrap();
         assert_eq!(c.version, 3);
-        assert_eq!(c.synced_version, 3);
-        assert!(!c.is_dirty);
+        assert_eq!(c.literature_id, "lit-1");
+        assert_eq!(c.literature_deleted, Some(false));
         assert!(!c.is_deleted);
 
-        let u = snapshots.iter().find(|s| s.id == unconfirmed).unwrap();
+        let u = snapshots.iter().find(|s| s.id == second).unwrap();
         assert_eq!(u.version, 5);
-        assert_eq!(
-            u.synced_version, 2,
-            "synced_version 落后必须可被 services 识别"
-        );
-        assert!(!u.is_dirty);
     }
 
     #[test]
-    fn attachment_sync_snapshots_include_dirty_and_tombstone_flags() {
+    fn attachment_sync_snapshots_include_tombstones() {
         let db = create_test_db();
-        let dirty = "550e8400-e29b-41d4-a716-446655440000";
+        let active = "550e8400-e29b-41d4-a716-446655440000";
         let tombstone = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
-        // is_dirty=1：本地改动未推送
-        insert_attachment_with_sync_state(&db, dirty, 2, 2, 1, 0);
-        // is_deleted=1 且已确认
-        insert_attachment_with_sync_state(&db, tombstone, 4, 4, 0, 1);
+        insert_attachment_snapshot_fixture(&db, active, 2, 0);
+        insert_attachment_snapshot_fixture(&db, tombstone, 4, 1);
 
         let snapshots = db.attachment_sync_snapshots().unwrap();
-        let d = snapshots.iter().find(|s| s.id == dirty).unwrap();
-        assert!(d.is_dirty);
+        let d = snapshots.iter().find(|s| s.id == active).unwrap();
         assert!(!d.is_deleted);
 
         let t = snapshots.iter().find(|s| s.id == tombstone).unwrap();
         assert!(t.is_deleted);
-        assert!(!t.is_dirty);
-        assert_eq!(t.synced_version, 4);
+    }
+
+    #[test]
+    fn reset_file_target_state_clears_all_records_and_is_atomic() {
+        let db = create_test_db();
+        let att_id = "550e8400-e29b-41d4-a716-446655440000";
+        let obj_key = format!("objects/v1/{att_id}");
+
+        // 准备 A 库和 B 库的数据
+        for lib in ["flib-A", "flib-B"] {
+            db.upsert_attachment_file_baseline(&AttachmentFileBaseline {
+                attachment_id: att_id.to_string(),
+                target_fingerprint: lib.to_string(),
+                object_key: obj_key.clone(),
+                remote_version: "v1".to_string(),
+                local_sha256: "hash".to_string(),
+                local_presence: true,
+                last_success_at: 100,
+            })
+            .unwrap();
+
+            db.upsert_file_conflict(&AttachmentFileConflict {
+                attachment_id: att_id.to_string(),
+                target_fingerprint: lib.to_string(),
+                object_key: obj_key.clone(),
+                remote_version: "v1".to_string(),
+                local_sha256: "hash".to_string(),
+                reason: "file_conflict".to_string(),
+                created_at: 100,
+            })
+            .unwrap();
+
+            db.upsert_pending_download(&AttachmentPendingDownload {
+                attachment_id: att_id.to_string(),
+                target_fingerprint: lib.to_string(),
+                object_key: obj_key.clone(),
+                remote_version: "v1".to_string(),
+                created_at: 100,
+            })
+            .unwrap();
+        }
+
+        // 7. reset_file_target_state("flib-A") 同时清空 A 的 conflicts + pending + baselines，但不影响 B 库
+        db.reset_file_target_state("flib-A").unwrap();
+        assert!(
+            db.get_attachment_file_baseline(att_id, "flib-A")
+                .unwrap()
+                .is_none()
+        );
+        assert!(db.list_file_conflicts("flib-A").unwrap().is_empty());
+        assert!(db.list_pending_downloads("flib-A").unwrap().is_empty());
+        assert!(
+            db.get_attachment_file_baseline(att_id, "flib-B")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(db.list_file_conflicts("flib-B").unwrap().len(), 1);
+        assert_eq!(db.list_pending_downloads("flib-B").unwrap().len(), 1);
+
+        // 注入 Trigger 强制冲突表 DELETE 失败时，整个状态（含 baseline、pending、conflict）保留
+        db.with_conn(|conn| {
+            conn.execute(
+                "CREATE TRIGGER fail_conflicts_delete BEFORE DELETE ON file_sync_conflicts
+                 BEGIN
+                     SELECT RAISE(ABORT, 'injected conflict delete failure');
+                 END;",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let result = db.reset_file_target_state("flib-B");
+        assert!(result.is_err());
+        assert!(
+            db.get_attachment_file_baseline(att_id, "flib-B")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(db.list_file_conflicts("flib-B").unwrap().len(), 1);
+        assert_eq!(db.list_pending_downloads("flib-B").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn reset_file_target_state_removes_only_target_and_its_baselines() {
+        let db = create_test_db();
+        let att1 = "550e8400-e29b-41d4-a716-446655440000";
+        let att2 = "6ba7b810-9dad-11d1-80b4-00c04fd430c8";
+
+        db.upsert_attachment_file_baseline(&AttachmentFileBaseline {
+            attachment_id: att1.to_string(),
+            target_fingerprint: "flib-A".to_string(),
+            object_key: format!("objects/v1/{att1}"),
+            remote_version: "v-a1".to_string(),
+            local_sha256: "hash1".to_string(),
+            local_presence: true,
+            last_success_at: 1000,
+        })
+        .unwrap();
+
+        db.upsert_attachment_file_baseline(&AttachmentFileBaseline {
+            attachment_id: att2.to_string(),
+            target_fingerprint: "flib-A".to_string(),
+            object_key: format!("objects/v1/{att2}"),
+            remote_version: "v-a2".to_string(),
+            local_sha256: "hash2".to_string(),
+            local_presence: true,
+            last_success_at: 1000,
+        })
+        .unwrap();
+
+        db.upsert_attachment_file_baseline(&AttachmentFileBaseline {
+            attachment_id: att1.to_string(),
+            target_fingerprint: "flib-B".to_string(),
+            object_key: format!("objects/v1/{att1}"),
+            remote_version: "v-b1".to_string(),
+            local_sha256: "hash1".to_string(),
+            local_presence: true,
+            last_success_at: 2000,
+        })
+        .unwrap();
+
+        // Delete flib-A
+        db.reset_file_target_state("flib-A").unwrap();
+
+        // Verify flib-A is completely gone
+        assert!(
+            db.get_attachment_file_baseline(att1, "flib-A")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            db.get_attachment_file_baseline(att2, "flib-A")
+                .unwrap()
+                .is_none()
+        );
+
+        // Verify flib-B is untouched
+        assert!(
+            db.get_attachment_file_baseline(att1, "flib-B")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn webdav_setup_pending_survives_reopen_and_auxiliary_state_cleanup() {
+        let path =
+            std::env::temp_dir().join(format!("lumen-webdav-pending-{}.db", uuid::Uuid::new_v4()));
+        {
+            let db = Database::new(&path).unwrap();
+            assert!(!db.webdav_setup_pending().unwrap());
+            db.set_webdav_setup_pending(true).unwrap();
+            db.reset_file_target_state("test-target").unwrap();
+            assert!(db.webdav_setup_pending().unwrap());
+        }
+        {
+            let db = Database::new(&path).unwrap();
+            assert!(db.webdav_setup_pending().unwrap());
+            db.set_webdav_setup_pending(false).unwrap();
+        }
+        assert!(
+            !Database::new(&path)
+                .unwrap()
+                .webdav_setup_pending()
+                .unwrap()
+        );
+        std::fs::remove_file(path).unwrap();
     }
 }

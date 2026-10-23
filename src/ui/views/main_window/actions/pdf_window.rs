@@ -124,6 +124,23 @@ impl super::super::MainWindow {
         .detach();
     }
 
+    pub(crate) fn close_attachment_reader_for_update(
+        &mut self,
+        attachment_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<(Arc<Literature>, PathBuf)> {
+        let controller = self.pdf_window_controller.as_ref()?.upgrade()?;
+        let handle = self.pdf_window_handle?;
+        handle
+            .update(cx, |_, window, cx| {
+                controller.update(cx, |controller, cx| {
+                    controller.close_attachment_for_update(attachment_id, window, cx)
+                })
+            })
+            .ok()
+            .flatten()
+    }
+
     pub fn open_pdf_viewer_with_path(
         &mut self,
         lit: Arc<Literature>,

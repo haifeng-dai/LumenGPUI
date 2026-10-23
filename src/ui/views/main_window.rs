@@ -92,6 +92,7 @@ pub struct MainWindow {
     /// 已弹过 Toast 的同步错误消息（去重，避免 UiChanged 反复广播时重复弹窗）
     /// 已弹过 Toast 的附件同步错误消息（去重）
     last_attach_error: Option<String>,
+    last_attachment_problems: std::collections::HashSet<models::file_sync::AttachmentFileProblem>,
     toast_overlay: Entity<ToastOverlay>,
     left_width: Pixels,
     right_width: Pixels,

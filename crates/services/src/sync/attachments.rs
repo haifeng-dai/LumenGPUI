@@ -8,12 +8,12 @@ use crate::sync::SyncError;
 use anyhow::{Result, anyhow};
 use database::Database;
 use file::{
-    AttachmentBackend, DeleteObjectResult, FileLibraryIdentity, LibraryInspection,
-    LocalFileManager, UpdateObjectResult, UploadObjectResult,
+    AttachmentBackend, DeleteObjectResult, LocalFileManager, UpdateObjectResult, UploadObjectResult,
 };
 use models::file_sync::{
-    AttachmentFileBaseline, AttachmentFileConflict, AttachmentPendingDownload,
-    AttachmentSyncSnapshot, FileLibraryBinding, WebDavSetupDirection,
+    AttachmentFileBaseline, AttachmentFileConflict, AttachmentFileGuard, AttachmentFileProblem,
+    AttachmentFileProblemKind, AttachmentPendingDownload, AttachmentSyncSnapshot,
+    WebDavSetupDirection,
 };
 use sha2::{Digest, Sha256};
 
@@ -27,17 +27,15 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-/// 远端文件资料库 Preflight 状态
+/// 文件同步目标的就绪状态
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum FileLibraryPreflight {
+pub(crate) enum FilePreflight {
     /// 后端未启用
     BackendDisabled,
-    /// 远端为空且未初始化，需要在设置中确认处理方向
+    /// 当前目标未确认，需要显式选择处理方向
     InitializationRequired,
-    /// 远端非空但缺少标记，需要在设置中显式接入
-    UnidentifiedRemote,
-    /// 远端已正确初始化且匹配，就绪执行文件同步
-    Ready { file_library_id: String },
+    /// 本机已确认当前配置目标，就绪执行文件同步
+    Ready { target_fingerprint: String },
     /// 探测发生网络或解析错误
     Error(String),
 }
@@ -64,6 +62,7 @@ enum FileActionPlan {
         attachment_id: String,
         object_key: String,
         target_file_name: String,
+        expected_local_hash: Option<String>,
         adopt_baseline: bool,
     },
     /// 软删除且远端对象存在：条件删除远端对象（FILE-003）
@@ -73,13 +72,27 @@ enum FileActionPlan {
         expected_remote_version: String,
     },
     /// 活跃、本地缺失且远端缺失：物理丢失，零写入
-    UnrecoverableMissing { attachment_id: String },
+    UnrecoverableMissing {
+        attachment_id: String,
+    },
     /// 对应附件或所属文献有未解决的元数据冲突，保留文件。
-    MetadataConflict { attachment_id: String },
+    MetadataConflict {
+        attachment_id: String,
+    },
+    InvalidMetadata {
+        attachment_id: String,
+    },
+    LocalUnavailable {
+        attachment_id: String,
+    },
     /// 软删除且远端对象已不存在：清理残留 Baseline
-    ClearBaseline { attachment_id: String },
+    ClearBaseline {
+        attachment_id: String,
+    },
     /// 状态完全一致且 Baseline 匹配：跳过
-    Skip { attachment_id: String },
+    Skip {
+        attachment_id: String,
+    },
     /// 远端与本地散列冲突
     FileConflict {
         attachment_id: String,
@@ -96,22 +109,12 @@ enum FileActionPlan {
     },
 }
 
-/// FILE-002: 共享下载落地结果
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SafeDownloadLandOutcome {
-    Replaced,
-    AdoptedExisting,
-    VersionMismatch,
-    Conflict,
-    UnknownDivergence,
-    Failed,
-    BaselineWriteFailed,
-}
+use super::landing::{LandOutcome as SafeDownloadLandOutcome, LandingRequest};
 
 /// 文件同步轮次汇总统计
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileRoundSummary {
-    pub preflight: FileLibraryPreflight,
+    pub preflight: FilePreflight,
     pub uploaded: usize,
     pub downloaded: usize,
     pub deleted: usize,
@@ -122,6 +125,7 @@ pub(crate) struct FileRoundSummary {
     pub unknown_divergence: usize,
     pub pending_download: usize,
     pub unrecoverable_missing: usize,
+    pub problems: Vec<AttachmentFileProblem>,
 }
 
 /// 附件同步状态/冲突查询结果（纯数据模型，供 UI 获取只读诊断展示）
@@ -193,21 +197,9 @@ fn prepare_error(kind: PrepareAttachmentErrorKind, message: impl Into<String>) -
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ReadyFileLibrary {
-    file_library_id: String,
+struct FileTarget {
+    target_fingerprint: String,
     backend_kind: String,
-    backend_fingerprint: String,
-}
-
-/// 首次见库安全比较的执行结果（私有辅助，不新增公共 API）
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FirstSeenComparisonOutcome {
-    /// 两端内容一致：已建立 baseline，正式文件未被替换
-    BaselineAdopted,
-    /// 两端内容不同：已记录 unknown_divergence，正式文件字节未变
-    DivergenceRecorded,
-    /// 任一步骤失败：正式文件与 baseline 均保持原状
-    Failed,
 }
 
 /// 附件同步服务
@@ -263,26 +255,26 @@ impl FileSyncService {
         self.on_demand.load(Ordering::Relaxed)
     }
 
-    /// 查询指定附件在当前 backend 精确绑定文件资料库中的同步/冲突状态。
+    /// 查询指定附件在当前已配置目标中的同步/冲突状态。
     pub(crate) async fn get_attachment_sync_issue(
         &self,
         attachment_id: &str,
     ) -> Result<Option<AttachmentSyncIssue>> {
-        let Some(binding) = self.current_backend_binding().await? else {
+        let Some(target) = self.current_target().await? else {
             return Ok(None);
         };
-        self.sync_issue_in_library(attachment_id, &binding.file_library_id)
+        self.sync_issue_for_target(attachment_id, &target.target_fingerprint)
     }
 
-    /// 查询指定附件在显式指定文件资料库中的同步/冲突状态（不猜测“当前库”）。
-    pub(crate) fn sync_issue_in_library(
+    /// 查询指定附件在显式指定目标中的同步/冲突状态（不猜测“当前库”）。
+    pub(crate) fn sync_issue_for_target(
         &self,
         attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
     ) -> Result<Option<AttachmentSyncIssue>> {
         let conflicts = self
             .db
-            .get_attachment_file_conflicts(attachment_id, file_library_id)?;
+            .get_attachment_file_conflicts(attachment_id, target_fingerprint)?;
         if conflicts.iter().any(|c| c.reason == "file_conflict") {
             return Ok(Some(AttachmentSyncIssue::FileConflict));
         }
@@ -292,7 +284,7 @@ impl FileSyncService {
 
         if self
             .db
-            .get_pending_download(attachment_id, file_library_id)?
+            .get_pending_download(attachment_id, target_fingerprint)?
             .is_some()
         {
             return Ok(Some(AttachmentSyncIssue::PendingDownload));
@@ -301,18 +293,36 @@ impl FileSyncService {
         Ok(None)
     }
 
-    async fn current_backend_binding(&self) -> Result<Option<FileLibraryBinding>> {
+    async fn current_target(&self) -> Result<Option<FileTarget>> {
         let backend = self.backend().await;
         if !backend.is_enabled() {
             return Ok(None);
         }
-        let backend_kind = backend.name().to_string();
-        let backend_fingerprint = backend.configuration_fingerprint().await?;
-        drop(backend);
+        Ok(Some(FileTarget {
+            target_fingerprint: backend.configuration_fingerprint().await?,
+            backend_kind: backend.name().into(),
+        }))
+    }
 
-        self.db
-            .get_file_library_binding_by_backend(&backend_kind, &backend_fingerprint)
-            .map_err(Into::into)
+    async fn import_legacy_target(
+        &self,
+        backend: &dyn AttachmentBackend,
+        target: &str,
+    ) -> Result<()> {
+        let Some(legacy) = backend.legacy_configuration_fingerprint().await? else {
+            return Ok(());
+        };
+        let bindings = self.db.legacy_file_bindings()?;
+        let matches: Vec<_> = bindings
+            .iter()
+            .filter(|binding| {
+                binding.backend_kind == backend.name() && binding.backend_fingerprint == legacy
+            })
+            .collect();
+        if matches.len() == 1 {
+            self.db.import_file_target(&matches[0].legacy_id, target)?;
+        }
+        Ok(())
     }
 
     /// 用户已确认本次目标及方向；只做切换，不在这里触发普通下载或删除云端文件。
@@ -321,34 +331,22 @@ impl FileSyncService {
         if backend.name() != "webdav" || !backend.is_enabled() {
             anyhow::bail!(SyncError::BackendUnavailable);
         }
-        // 先验证目标可用，再移动本地文件。缺少标记时只补建目录及标记，保留已有文件。
-        let identity = match backend.inspect_library().await? {
-            LibraryInspection::Present(identity) => identity,
-            LibraryInspection::MissingEmpty | LibraryInspection::MissingNonEmpty => {
-                let identity = FileLibraryIdentity {
-                    protocol_version: 1,
-                    file_library_id: uuid::Uuid::new_v4().to_string(),
-                    created_at: chrono::Utc::now().timestamp(),
-                };
-                backend.initialize_library(identity.clone()).await?;
-                identity
-            }
-        };
-        self.db.clear_all_file_library_state()?;
-        self.db.upsert_file_library_binding(&FileLibraryBinding {
-            file_library_id: identity.file_library_id.clone(),
-            backend_kind: backend.name().to_string(),
-            backend_fingerprint: backend.configuration_fingerprint().await?,
-            protocol_version: identity.protocol_version,
-            confirmed_at: chrono::Utc::now().timestamp(),
-        })?;
+        let target_fingerprint = backend.configuration_fingerprint().await?;
+        self.db
+            .set_sync_meta("active_file_target", &target_fingerprint)?;
+        backend.prepare_target().await?;
+        self.import_legacy_target(backend.as_ref(), &target_fingerprint)
+            .await?;
+        self.db.reset_file_target_state(&target_fingerprint)?;
         let snapshots = self.db.attachment_sync_snapshots()?;
         match direction {
             WebDavSetupDirection::UseRemote => {
                 let manager = self.file_manager.clone();
                 tokio::task::spawn_blocking(move || -> Result<()> {
-                    manager.trash_all()?;
-                    // 兼容旧数据中位于附件目录外的受管理文件，避免残留被重新上传。
+                    // Move only managed attachments; retained recovery files stay accessible.
+                    if !manager.get_attachments_dir().is_dir() {
+                        anyhow::bail!(SyncError::LocalUnavailable);
+                    }
                     for snapshot in snapshots {
                         let path = Path::new(&snapshot.file_path);
                         if path.try_exists()? {
@@ -366,7 +364,9 @@ impl FileSyncService {
                 .await??;
             }
             WebDavSetupDirection::UseLocal => {
-                for snapshot in snapshots.iter().filter(|snapshot| !snapshot.is_deleted) {
+                for snapshot in snapshots.iter().filter(|snapshot| {
+                    !snapshot.is_deleted && snapshot.literature_deleted == Some(false)
+                }) {
                     let path = PathBuf::from(&snapshot.file_path);
                     if !path.try_exists()? {
                         continue;
@@ -379,39 +379,82 @@ impl FileSyncService {
                     if compute_file_hash(&path)? != hash_before {
                         anyhow::bail!(SyncError::LocalChanged);
                     }
-                    self.db.apply_successful_upload(
-                        &snapshot.id,
-                        &identity.file_library_id,
+                    self.db.apply_prepared_attachment_success(
+                        &target_fingerprint,
                         &key,
                         &remote_version,
                         &hash_before,
+                        &snapshot.file_path,
+                        &AttachmentFileGuard {
+                            attachment_id: snapshot.id.clone(),
+                            version: snapshot.version,
+                            file_path: snapshot.file_path.clone(),
+                        },
                     )?;
                 }
             }
         }
+        self.db.confirm_file_target(&target_fingerprint)?;
         self.db.set_webdav_setup_pending(false)?;
         (self.notify_ui)();
         Ok(())
     }
 
+    async fn reconcile_conflict_presence(&self, id: &str, target: &str) -> Result<Option<bool>> {
+        let ready = self.ready_target().await?;
+        if ready.target_fingerprint != target {
+            anyhow::bail!(SyncError::TargetChanged);
+        }
+        let snapshot = self
+            .db
+            .attachment_sync_snapshot(id)?
+            .ok_or_else(|| anyhow!(SyncError::LocalUnavailable))?;
+        let backend = self.checked_backend(&ready).await?;
+        let key =
+            models::file_sync::object_key_from_attachment_id(id).map_err(|error| anyhow!(error))?;
+        let remote_present = backend
+            .list_objects()
+            .await?
+            .iter()
+            .any(|entry| entry.object_key == key);
+        drop(backend);
+        if !snapshot.is_deleted
+            && snapshot.literature_deleted == Some(false)
+            && classify_local_file(&snapshot.file_path) == LocalFileState::RegularFile
+            && remote_present
+        {
+            return Ok(None);
+        }
+        let result = self.sync_file_round_for(Some(id)).await?;
+        if result.failed > 0 || result.unrecoverable_missing > 0 {
+            anyhow::bail!(SyncError::LocalUnavailable);
+        }
+        let unresolved = self
+            .db
+            .get_attachment_file_conflicts(id, target)?
+            .iter()
+            .any(|conflict| {
+                matches!(
+                    conflict.reason.as_str(),
+                    "file_conflict" | "unknown_divergence" | "recovery_required"
+                )
+            });
+        Ok(Some(!unresolved && result.waiting == 0))
+    }
+
     async fn conflict_context(
         &self,
         attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
         reason: &str,
-    ) -> Result<(
-        Attachment,
-        AttachmentFileConflict,
-        ReadyFileLibrary,
-        PathBuf,
-    )> {
-        let ready = self.ready_file_library().await?;
-        if ready.file_library_id != file_library_id {
+    ) -> Result<(Attachment, AttachmentFileConflict, FileTarget, PathBuf)> {
+        let ready = self.ready_target().await?;
+        if ready.target_fingerprint != target_fingerprint {
             anyhow::bail!(SyncError::TargetChanged);
         }
         let conflict = self
             .db
-            .get_attachment_file_conflicts(attachment_id, file_library_id)?
+            .get_attachment_file_conflicts(attachment_id, target_fingerprint)?
             .into_iter()
             .find(|item| item.reason == reason)
             .ok_or_else(|| anyhow!(SyncError::ConflictMissing))?;
@@ -419,15 +462,21 @@ impl FileSyncService {
             .db
             .get_attachment(attachment_id)?
             .ok_or_else(|| anyhow!(SyncError::LocalUnavailable))?;
+        if self.db.list_sync_conflicts()?.iter().any(|conflict| {
+            (conflict.entity_type == "attachments" && conflict.entity_id == attachment.id)
+                || (conflict.entity_type == "literatures"
+                    && conflict.entity_id == attachment.literature_id)
+        }) {
+            anyhow::bail!(SyncError::LocalChanged);
+        }
         let path = PathBuf::from(&attachment.file_path);
+        if !path.is_absolute() {
+            anyhow::bail!(SyncError::LocalUnavailable);
+        }
         Ok((attachment, conflict, ready, path))
     }
 
-    async fn current_remote_version(
-        &self,
-        ready: &ReadyFileLibrary,
-        object_key: &str,
-    ) -> Result<String> {
+    async fn current_remote_version(&self, ready: &FileTarget, object_key: &str) -> Result<String> {
         let backend = self.checked_backend(ready).await?;
         let entries = backend.list_objects().await?;
         drop(backend);
@@ -447,11 +496,21 @@ impl FileSyncService {
     pub(crate) async fn resolve_conflict_keep_local(
         &self,
         attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
         reason: &str,
     ) -> Result<()> {
+        if let Some(resolved) = self
+            .reconcile_conflict_presence(attachment_id, target_fingerprint)
+            .await?
+        {
+            return if resolved {
+                Ok(())
+            } else {
+                Err(anyhow!(SyncError::LocalChanged))
+            };
+        }
         let (attachment, conflict, ready, path) = self
-            .conflict_context(attachment_id, file_library_id, reason)
+            .conflict_context(attachment_id, target_fingerprint, reason)
             .await?;
         if classify_local_file(&path) != LocalFileState::RegularFile {
             anyhow::bail!(SyncError::LocalUnavailable);
@@ -481,13 +540,14 @@ impl FileSyncService {
             anyhow::bail!(SyncError::LocalChanged);
         }
         self.db.apply_prepared_attachment_success(
-            attachment_id,
-            file_library_id,
+            target_fingerprint,
             &conflict.object_key,
             &new_remote_version,
             &local_hash,
             &attachment.file_path,
+            &attachment_guard(&attachment),
         )?;
+        super::landing::acknowledge_retained(&self.db, attachment_id, target_fingerprint)?;
         Ok(())
     }
 
@@ -496,11 +556,21 @@ impl FileSyncService {
     pub(crate) async fn resolve_conflict_take_remote(
         &self,
         attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
         reason: &str,
     ) -> Result<()> {
-        let (_attachment, conflict, ready, path) = self
-            .conflict_context(attachment_id, file_library_id, reason)
+        if let Some(resolved) = self
+            .reconcile_conflict_presence(attachment_id, target_fingerprint)
+            .await?
+        {
+            return if resolved {
+                Ok(())
+            } else {
+                Err(anyhow!(SyncError::LocalChanged))
+            };
+        }
+        let (attachment, conflict, ready, path) = self
+            .conflict_context(attachment_id, target_fingerprint, reason)
             .await?;
         if classify_local_file(&path) != LocalFileState::RegularFile {
             anyhow::bail!(SyncError::LocalUnavailable);
@@ -539,19 +609,26 @@ impl FileSyncService {
             }
         };
         match self
-            .land_downloaded_object(
-                attachment_id,
-                file_library_id,
-                &conflict.object_key,
-                &temp,
-                &path,
-                &remote_version,
-                &downloaded,
-                Some(&local_hash),
-            )
+            .land_downloaded_object(LandingRequest {
+                attachment_id: attachment_id.into(),
+                target_fingerprint: target_fingerprint.into(),
+                object_key: conflict.object_key.clone(),
+                temporary: temp,
+                target: path,
+                observed_version: remote_version,
+                downloaded_version: downloaded,
+                expected_hash: Some(local_hash),
+                expected: attachment_guard(&attachment),
+                compare_only: false,
+                user_confirmed: true,
+            })
             .await
         {
-            SafeDownloadLandOutcome::Replaced | SafeDownloadLandOutcome::AdoptedExisting => Ok(()),
+            SafeDownloadLandOutcome::Replaced | SafeDownloadLandOutcome::AdoptedExisting => {
+                super::landing::acknowledge_retained(&self.db, attachment_id, target_fingerprint)?;
+                Ok(())
+            }
+            SafeDownloadLandOutcome::Deferred => anyhow::bail!(SyncError::DocumentOpen),
             _ => anyhow::bail!(SyncError::OperationFailed),
         }
     }
@@ -561,11 +638,17 @@ impl FileSyncService {
     pub(crate) async fn recheck_conflict(
         &self,
         attachment_id: &str,
-        file_library_id: &str,
+        target_fingerprint: &str,
         reason: &str,
     ) -> Result<bool> {
+        if let Some(resolved) = self
+            .reconcile_conflict_presence(attachment_id, target_fingerprint)
+            .await?
+        {
+            return Ok(resolved);
+        }
         let (attachment, conflict, ready, path) = self
-            .conflict_context(attachment_id, file_library_id, reason)
+            .conflict_context(attachment_id, target_fingerprint, reason)
             .await?;
         if classify_local_file(&path) != LocalFileState::RegularFile {
             anyhow::bail!(SyncError::LocalUnavailable);
@@ -610,19 +693,23 @@ impl FileSyncService {
         };
         let _ = tokio::fs::remove_file(&temp).await;
         if remote_hash == local_hash {
+            if compute_file_hash(&path)? != local_hash {
+                anyhow::bail!(SyncError::LocalChanged);
+            }
             self.db.apply_prepared_attachment_success(
-                attachment_id,
-                file_library_id,
+                target_fingerprint,
                 &conflict.object_key,
                 &remote_version,
                 &local_hash,
                 &attachment.file_path,
+                &attachment_guard(&attachment),
             )?;
+            super::landing::acknowledge_retained(&self.db, attachment_id, target_fingerprint)?;
             return Ok(true);
         }
         self.db.upsert_file_conflict(&AttachmentFileConflict {
             attachment_id: attachment_id.to_string(),
-            file_library_id: file_library_id.to_string(),
+            target_fingerprint: target_fingerprint.to_string(),
             object_key: conflict.object_key,
             remote_version,
             local_sha256: local_hash,
@@ -632,23 +719,22 @@ impl FileSyncService {
         Ok(false)
     }
 
-    async fn ready_file_library(&self) -> Result<ReadyFileLibrary> {
-        let file_library_id = match self.preflight().await {
-            FileLibraryPreflight::Ready { file_library_id } => file_library_id,
-            FileLibraryPreflight::BackendDisabled => {
+    async fn ready_target(&self) -> Result<FileTarget> {
+        let target_fingerprint = match self.preflight().await {
+            FilePreflight::Ready { target_fingerprint } => target_fingerprint,
+            FilePreflight::BackendDisabled => {
                 return Err(prepare_error(
                     PrepareAttachmentErrorKind::BackendUnavailable,
                     "文件同步后端未启用",
                 ));
             }
-            FileLibraryPreflight::InitializationRequired
-            | FileLibraryPreflight::UnidentifiedRemote => {
+            FilePreflight::InitializationRequired => {
                 return Err(prepare_error(
                     PrepareAttachmentErrorKind::InvalidState,
                     "文件资料库未就绪",
                 ));
             }
-            FileLibraryPreflight::Error(_) => {
+            FilePreflight::Error(_) => {
                 return Err(prepare_error(
                     PrepareAttachmentErrorKind::BackendUnavailable,
                     "文件资料库探测失败",
@@ -656,29 +742,20 @@ impl FileSyncService {
             }
         };
 
-        let binding = self.current_backend_binding().await?.ok_or_else(|| {
-            prepare_error(
-                PrepareAttachmentErrorKind::InvalidState,
-                "缺少当前文件库绑定",
-            )
-        })?;
-        if binding.file_library_id != file_library_id {
-            return Err(prepare_error(
-                PrepareAttachmentErrorKind::InvalidState,
-                "当前文件库绑定与本轮探测不一致",
-            ));
+        super::landing::restore_pending(&self.db, &target_fingerprint)?;
+        let target = self
+            .current_target()
+            .await?
+            .ok_or_else(|| anyhow!(SyncError::BackendUnavailable))?;
+        if target.target_fingerprint != target_fingerprint {
+            anyhow::bail!(SyncError::TargetChanged);
         }
-
-        Ok(ReadyFileLibrary {
-            file_library_id,
-            backend_kind: binding.backend_kind,
-            backend_fingerprint: binding.backend_fingerprint,
-        })
+        Ok(target)
     }
 
     async fn checked_backend(
         &self,
-        ready: &ReadyFileLibrary,
+        ready: &FileTarget,
     ) -> Result<tokio::sync::MutexGuard<'_, Box<dyn AttachmentBackend>>> {
         let backend = self.backend().await;
         if !backend.is_enabled() || backend.name() != ready.backend_kind {
@@ -688,7 +765,7 @@ impl FileSyncService {
             ));
         }
         let fingerprint = backend.configuration_fingerprint().await?;
-        if fingerprint != ready.backend_fingerprint {
+        if fingerprint != ready.target_fingerprint {
             return Err(prepare_error(
                 PrepareAttachmentErrorKind::BackendUnavailable,
                 "文件同步后端配置已变化",
@@ -709,67 +786,120 @@ impl FileSyncService {
         self.backend.lock().await
     }
 
-    /// 执行只读 Preflight 探测，确定当前文件资料库状态
-    pub(crate) async fn preflight(&self) -> FileLibraryPreflight {
+    /// Check local confirmation and import unambiguous legacy auxiliary state.
+    pub(crate) async fn preflight(&self) -> FilePreflight {
         let backend = self.backend().await;
         if !backend.is_enabled() {
-            return FileLibraryPreflight::BackendDisabled;
+            return FilePreflight::BackendDisabled;
         }
 
         if backend.name() == "webdav" {
             match self.db.webdav_setup_pending() {
                 Ok(true) => {
-                    return FileLibraryPreflight::InitializationRequired;
+                    return FilePreflight::InitializationRequired;
                 }
-                Err(error) => return FileLibraryPreflight::Error(error.to_string()),
+                Err(error) => return FilePreflight::Error(error.to_string()),
                 Ok(false) => {}
             }
         }
 
-        let inspection = match backend.inspect_library().await {
-            Ok(insp) => insp,
-            Err(e) => {
-                error!("存储管理: [Preflight] 后端探测失败: {e}");
-                return FileLibraryPreflight::Error(format!("后端探测失败: {e}"));
-            }
+        let target = match backend.configuration_fingerprint().await {
+            Ok(target) => target,
+            Err(error) => return FilePreflight::Error(error.to_string()),
         };
+        let prepared = async {
+            self.db.set_sync_meta("active_file_target", &target)?;
+            if !self.db.file_target_confirmed(&target)? {
+                self.import_legacy_target(backend.as_ref(), &target).await?;
+            }
+            Ok::<bool, anyhow::Error>(self.db.file_target_confirmed(&target)?)
+        }
+        .await;
+        match prepared {
+            Ok(true) => FilePreflight::Ready {
+                target_fingerprint: target,
+            },
+            Ok(false) => FilePreflight::InitializationRequired,
+            Err(error) => FilePreflight::Error(error.to_string()),
+        }
+    }
 
-        match inspection {
-            LibraryInspection::MissingEmpty => FileLibraryPreflight::InitializationRequired,
-            LibraryInspection::MissingNonEmpty => FileLibraryPreflight::UnidentifiedRemote,
-            LibraryInspection::Present(remote_identity) => {
-                let backend_fp = match backend.configuration_fingerprint().await {
-                    Ok(fp) => fp,
-                    Err(e) => {
-                        return FileLibraryPreflight::Error(format!("获取 backend 指纹失败: {e}"));
-                    }
-                };
-                let binding = FileLibraryBinding {
-                    file_library_id: remote_identity.file_library_id.clone(),
-                    backend_kind: backend.name().to_string(),
-                    backend_fingerprint: backend_fp,
-                    protocol_version: remote_identity.protocol_version,
-                    confirmed_at: remote_identity.created_at,
-                };
-                if let Err(e) = self.db.upsert_file_library_binding(&binding) {
-                    return FileLibraryPreflight::Error(format!("记录本地绑定失败: {e}"));
-                }
-                FileLibraryPreflight::Ready {
-                    file_library_id: remote_identity.file_library_id,
-                }
+    /// Existing local files keep their location. New downloads are isolated by attachment ID.
+    fn download_target(
+        &self,
+        attachment_id: &str,
+        file_name: &str,
+        known_path: &str,
+        baseline: Option<&AttachmentFileBaseline>,
+    ) -> Result<PathBuf> {
+        let key = models::file_sync::object_key_from_attachment_id(attachment_id)
+            .map_err(|error| anyhow!(error))?;
+        let known = Path::new(known_path);
+        if known.is_absolute() && classify_local_file(known) == LocalFileState::RegularFile {
+            return Ok(known.to_path_buf());
+        }
+        let id = key
+            .strip_prefix("objects/v1/")
+            .ok_or_else(|| anyhow!(SyncError::LocalUnavailable))?;
+        let root = self.file_manager.get_attachments_dir();
+        if !root.is_absolute() {
+            anyhow::bail!(SyncError::LocalUnavailable);
+        }
+        // Legacy flat storage is only reused when the existing baseline proves the bytes.
+        if let (Ok(name), Some(baseline)) = (sanitize_file_name(file_name), baseline) {
+            let candidate = root.join(name);
+            let owner = self
+                .db
+                .get_attachment_by_file_path(&candidate.to_string_lossy())?;
+            if owner.as_ref().is_none_or(|owner| owner.id == attachment_id)
+                && classify_local_file(&candidate) == LocalFileState::RegularFile
+                && compute_file_hash(&candidate)? == baseline.local_sha256
+            {
+                return Ok(candidate);
             }
         }
+        let directory = root.join(id);
+        std::fs::create_dir_all(&directory)?;
+        if std::fs::symlink_metadata(&directory)?
+            .file_type()
+            .is_symlink()
+        {
+            anyhow::bail!(SyncError::LocalUnavailable);
+        }
+        let name = match sanitize_file_name(file_name) {
+            Ok(name) if name.len() <= 200 => name,
+            _ => {
+                let extension = file_name
+                    .rsplit_once('.')
+                    .map(|(_, extension)| extension)
+                    .filter(|extension| {
+                        !extension.is_empty()
+                            && extension.len() <= 16
+                            && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                    });
+                match extension {
+                    Some(extension) => format!("{id}.{extension}"),
+                    None => id.to_string(),
+                }
+            }
+        };
+        Ok(directory.join(name))
     }
 
     /// 执行一轮完整的文件资料库同步。
     ///
     /// 依据本地有效记录和文件基线执行，不依赖 MySQL 同步结果。
-    pub(crate) async fn sync_file_library_round(&self) -> Result<FileRoundSummary> {
+    pub(crate) async fn sync_file_round(&self) -> Result<FileRoundSummary> {
+        self.sync_file_round_for(None).await
+    }
+
+    async fn sync_file_round_for(&self, only_attachment: Option<&str>) -> Result<FileRoundSummary> {
         let preflight = self.preflight().await;
-        let file_library_id = match &preflight {
-            FileLibraryPreflight::Ready { file_library_id } => file_library_id.clone(),
+        let target_fingerprint = match &preflight {
+            FilePreflight::Ready { target_fingerprint } => target_fingerprint.clone(),
             _ => {
                 return Ok(FileRoundSummary {
+                    problems: Vec::new(),
                     preflight,
                     uploaded: 0,
                     downloaded: 0,
@@ -785,6 +915,7 @@ impl FileSyncService {
             }
         };
 
+        super::landing::restore_pending(&self.db, &target_fingerprint)?;
         let backend = self.backend().await;
         let remote_entries = backend.list_objects().await?;
         drop(backend);
@@ -794,27 +925,25 @@ impl FileSyncService {
             .map(|e| (e.object_key, e.remote_version))
             .collect();
 
-        // 2. 获取本地 baseline 与附件快照（snapshots 用于逐附件确认门槛，all_attachments 仅用于首次见库安全比较）
-        let all_attachments = self.db.get_all_attachments_include_deleted()?;
-        let snapshots = self.db.attachment_sync_snapshots()?;
+        // One metadata snapshot feeds planning, conflict gating, and execution.
+        let snapshots: Vec<_> = self
+            .db
+            .attachment_sync_snapshots()?
+            .into_iter()
+            .filter(|snapshot| only_attachment.is_none_or(|id| snapshot.id == id))
+            .collect();
         let mut baselines = HashMap::new();
-        for att in &all_attachments {
+        for att in &snapshots {
             if let Some(b) = self
                 .db
-                .get_attachment_file_baseline(&att.id, &file_library_id)?
+                .get_attachment_file_baseline(&att.id, &target_fingerprint)?
             {
                 baselines.insert(att.id.clone(), b);
             }
         }
-        // 执行阶段按 attachment_id 反查附件（首次见库安全比较需要本地正式文件路径）
-        let attachments_by_id: HashMap<&str, &Attachment> = all_attachments
-            .iter()
-            .map(|att| (att.id.as_str(), att))
-            .collect();
-
         // 3. 元数据冲突仅阻挡相关附件。
         let conflicts = self.db.list_sync_conflicts()?;
-        let blocked = all_attachments
+        let mut blocked: std::collections::HashSet<String> = snapshots
             .iter()
             .filter(|attachment| {
                 conflicts.iter().any(|conflict| {
@@ -825,6 +954,36 @@ impl FileSyncService {
             })
             .map(|attachment| attachment.id.clone())
             .collect();
+        let file_conflicts = self.db.list_file_conflicts(&target_fingerprint)?;
+        blocked.extend(
+            file_conflicts
+                .iter()
+                .filter(|conflict| conflict.reason == "recovery_required")
+                .map(|conflict| conflict.attachment_id.clone()),
+        );
+        let content_conflicts: std::collections::HashSet<_> = file_conflicts
+            .iter()
+            .filter(|conflict| {
+                matches!(
+                    conflict.reason.as_str(),
+                    "file_conflict" | "unknown_divergence"
+                )
+            })
+            .map(|conflict| conflict.attachment_id.as_str())
+            .collect();
+        blocked.extend(
+            snapshots
+                .iter()
+                .filter(|snapshot| {
+                    !snapshot.is_deleted
+                        && snapshot.literature_deleted == Some(false)
+                        && content_conflicts.contains(snapshot.id.as_str())
+                        && classify_local_file(&snapshot.file_path) == LocalFileState::RegularFile
+                        && models::file_sync::object_key_from_attachment_id(&snapshot.id)
+                            .is_ok_and(|key| remote_objects.contains_key(&key))
+                })
+                .map(|snapshot| snapshot.id.clone()),
+        );
         let plans = plan_file_actions(&snapshots, &baselines, &remote_objects, &blocked);
 
         let mut uploaded = 0;
@@ -837,8 +996,7 @@ impl FileSyncService {
         let mut unknown_divergence = 0;
         let mut pending_download = 0;
         let mut unrecoverable_missing = 0;
-
-        let attachments_dir = self.file_manager.get_attachments_dir();
+        let mut problems = Vec::new();
 
         let snapshots_by_id: HashMap<_, _> = snapshots
             .iter()
@@ -853,15 +1011,20 @@ impl FileSyncService {
                 | FileActionPlan::Delete { attachment_id, .. }
                 | FileActionPlan::UnrecoverableMissing { attachment_id, .. }
                 | FileActionPlan::MetadataConflict { attachment_id, .. }
+                | FileActionPlan::InvalidMetadata { attachment_id, .. }
+                | FileActionPlan::LocalUnavailable { attachment_id, .. }
                 | FileActionPlan::ClearBaseline { attachment_id, .. }
                 | FileActionPlan::Skip { attachment_id, .. }
                 | FileActionPlan::FileConflict { attachment_id, .. }
                 | FileActionPlan::UnknownVersionDivergence { attachment_id, .. } => attachment_id,
             };
-            let expected = snapshots_by_id.get(attachment_id.as_str());
+            let Some(expected) = snapshots_by_id.get(attachment_id.as_str()) else {
+                waiting += 1;
+                continue;
+            };
             let current = self.db.attachment_sync_snapshot(attachment_id)?;
-            if !matches!((expected, current.as_ref()), (Some(expected), Some(current))
-                if expected.version == current.version && expected.is_deleted == current.is_deleted && expected.file_path == current.file_path)
+            if !matches!(current.as_ref(), Some(current)
+                if expected.version == current.version && expected.is_deleted == current.is_deleted && expected.file_path == current.file_path && expected.literature_id == current.literature_id && expected.literature_deleted == current.literature_deleted)
             {
                 waiting += 1;
                 continue;
@@ -882,18 +1045,28 @@ impl FileSyncService {
                     };
                     let backend = self.backend().await;
                     match backend
-                        .upload_object_if_absent(object_key.clone(), local_path)
+                        .upload_object_if_absent(object_key.clone(), local_path.clone())
                         .await
                     {
                         Ok(UploadObjectResult::Created(remote_version)) => {
-                            match self.db.apply_successful_upload(
-                                &attachment_id,
-                                &file_library_id,
+                            match self.db.apply_prepared_attachment_success(
+                                &target_fingerprint,
                                 &object_key,
                                 &remote_version,
                                 &local_sha256,
+                                &expected.file_path,
+                                &AttachmentFileGuard {
+                                    attachment_id: expected.id.clone(),
+                                    version: expected.version,
+                                    file_path: expected.file_path.clone(),
+                                },
                             ) {
                                 Ok(()) => {
+                                    super::landing::acknowledge_retained(
+                                        &self.db,
+                                        &attachment_id,
+                                        &target_fingerprint,
+                                    )?;
                                     uploaded += 1;
                                 }
                                 Err(e) => {
@@ -960,14 +1133,26 @@ impl FileSyncService {
                                 waiting += 1;
                                 continue;
                             }
-                            match self.db.apply_successful_upload(
-                                &attachment_id,
-                                &file_library_id,
+                            match self.db.apply_prepared_attachment_success(
+                                &target_fingerprint,
                                 &object_key,
                                 &new_remote_version,
                                 &hash_after,
+                                &expected.file_path,
+                                &AttachmentFileGuard {
+                                    attachment_id: expected.id.clone(),
+                                    version: expected.version,
+                                    file_path: expected.file_path.clone(),
+                                },
                             ) {
-                                Ok(()) => uploaded += 1,
+                                Ok(()) => {
+                                    super::landing::acknowledge_retained(
+                                        &self.db,
+                                        &attachment_id,
+                                        &target_fingerprint,
+                                    )?;
+                                    uploaded += 1;
+                                }
                                 Err(e) => {
                                     error!("存储管理: [UpdateObject] 写入 baseline 失败: {e}");
                                     failed += 1;
@@ -977,7 +1162,7 @@ impl FileSyncService {
                         Ok(UpdateObjectResult::VersionConflict) => {
                             let conflict = AttachmentFileConflict {
                                 attachment_id: attachment_id.clone(),
-                                file_library_id: file_library_id.clone(),
+                                target_fingerprint: target_fingerprint.clone(),
                                 object_key: object_key.clone(),
                                 remote_version: expected_remote_version.clone(),
                                 local_sha256: hash_before.clone(),
@@ -1005,6 +1190,7 @@ impl FileSyncService {
                     attachment_id,
                     object_key,
                     target_file_name,
+                    expected_local_hash,
                     adopt_baseline,
                 } => {
                     // list 观察到的远端版本（本轮开始时）
@@ -1014,41 +1200,64 @@ impl FileSyncService {
                     if self.is_on_demand() && !adopt_baseline {
                         let pending = AttachmentPendingDownload {
                             attachment_id: attachment_id.clone(),
-                            file_library_id: file_library_id.clone(),
+                            target_fingerprint: target_fingerprint.clone(),
                             object_key: object_key.clone(),
                             remote_version: list_observed_version.clone(),
                             created_at: chrono::Utc::now().timestamp(),
                         };
-                        if let Err(e) = self.db.upsert_pending_download(&pending) {
+                        if let Err(e) = self.db.register_attachment_download(
+                            &pending,
+                            &AttachmentFileGuard {
+                                attachment_id: expected.id.clone(),
+                                version: expected.version,
+                                file_path: expected.file_path.clone(),
+                            },
+                        ) {
                             error!("存储管理: [PendingDownload] 写入数据库失败: {e}");
                             failed += 1;
                         } else {
+                            super::landing::acknowledge_retained(
+                                &self.db,
+                                &attachment_id,
+                                &target_fingerprint,
+                            )?;
                             pending_download += 1;
                         }
                         continue;
                     }
 
-                    let safe_name = match sanitize_file_name(&target_file_name) {
-                        Ok(name) => name,
-                        Err(e) => {
-                            error!("存储管理: [DownloadObject] 非法文件名，拒绝下载: {e}");
-                            failed += 1;
-                            continue;
+                    let known_path = expected.file_path.as_str();
+                    let target_path = if expected_local_hash.is_some() {
+                        PathBuf::from(known_path)
+                    } else {
+                        match self.download_target(
+                            &attachment_id,
+                            &target_file_name,
+                            known_path,
+                            baselines.get(&attachment_id),
+                        ) {
+                            Ok(path) => path,
+                            Err(error) => {
+                                error!("Attachment download target failed: {error:#}");
+                                failed += 1;
+                                continue;
+                            }
                         }
                     };
-                    let target_path = attachments_dir.join(&safe_name);
-                    let temp_path =
-                        attachments_dir.join(format!(".tmp.{safe_name}.{}", uuid::Uuid::new_v4()));
-
-                    // FILE-002: 下载前记录目标期望状态
-                    let expected_target_hash = match classify_local_file(&target_path) {
-                        LocalFileState::RegularFile => compute_file_hash(&target_path).ok(),
-                        LocalFileState::Missing => None,
-                        LocalFileState::NotRegularFile | LocalFileState::Unknown => {
-                            // 规划后目标变为异常：仍下载到 temp，落地阶段记分歧
-                            None
-                        }
-                    };
+                    if crate::pdf::document_is_open(&target_path)? {
+                        self.db
+                            .upsert_pending_download(&AttachmentPendingDownload {
+                                attachment_id: attachment_id.clone(),
+                                target_fingerprint: target_fingerprint.clone(),
+                                object_key: object_key.clone(),
+                                remote_version: list_observed_version.clone(),
+                                created_at: chrono::Utc::now().timestamp(),
+                            })?;
+                        waiting += 1;
+                        continue;
+                    }
+                    let temp_path = download_temp_path(&target_path)?;
+                    let expected_target_hash = expected_local_hash;
 
                     let backend = self.backend().await;
                     match backend
@@ -1056,74 +1265,71 @@ impl FileSyncService {
                         .await
                     {
                         Ok(Some(downloaded_version)) => {
-                            let latest = self.db.attachment_sync_snapshot(&attachment_id)?;
-                            if !matches!((expected, latest.as_ref()), (Some(expected), Some(latest))
-                                if expected.version == latest.version && expected.is_deleted == latest.is_deleted && expected.file_path == latest.file_path)
+                            match self
+                                .land_downloaded_object(LandingRequest {
+                                    attachment_id: attachment_id.clone(),
+                                    target_fingerprint: target_fingerprint.clone(),
+                                    object_key: object_key.clone(),
+                                    temporary: temp_path,
+                                    target: target_path,
+                                    observed_version: list_observed_version,
+                                    downloaded_version,
+                                    expected_hash: expected_target_hash,
+                                    expected: AttachmentFileGuard {
+                                        attachment_id: attachment_id.clone(),
+                                        version: expected.version,
+                                        file_path: expected.file_path.clone(),
+                                    },
+                                    compare_only: adopt_baseline,
+                                    user_confirmed: false,
+                                })
+                                .await
                             {
-                                let _ = tokio::fs::remove_file(&temp_path).await;
-                                waiting += 1;
-                                continue;
-                            }
-                            if adopt_baseline {
-                                // 首次见库安全比较闭环：
-                                // 绝不能以 adopt_baseline=true 为由直接替换已有正式文件
-                                let outcome = match attachments_by_id.get(attachment_id.as_str()) {
-                                    Some(att) => {
-                                        self.adopt_baseline_by_comparison(
-                                            att,
-                                            &file_library_id,
-                                            &object_key,
-                                            &downloaded_version,
-                                            &temp_path,
-                                        )
-                                        .await
-                                    }
-                                    None => {
-                                        let _ = tokio::fs::remove_file(&temp_path).await;
-                                        FirstSeenComparisonOutcome::Failed
-                                    }
-                                };
-                                match outcome {
-                                    FirstSeenComparisonOutcome::BaselineAdopted => {
+                                outcome @ (SafeDownloadLandOutcome::Replaced
+                                | SafeDownloadLandOutcome::AdoptedExisting) => {
+                                    super::landing::acknowledge_retained(
+                                        &self.db,
+                                        &attachment_id,
+                                        &target_fingerprint,
+                                    )?;
+                                    if outcome == SafeDownloadLandOutcome::Replaced {
+                                        downloaded += 1;
+                                    } else {
                                         skipped += 1;
                                     }
-                                    FirstSeenComparisonOutcome::DivergenceRecorded => {
-                                        unknown_divergence += 1;
-                                    }
-                                    FirstSeenComparisonOutcome::Failed => {
-                                        failed += 1;
-                                    }
                                 }
-                            } else {
-                                // FILE-002: 与 prepare 共用安全落地
-                                match self
-                                    .land_downloaded_object(
-                                        &attachment_id,
-                                        &file_library_id,
-                                        &object_key,
-                                        &temp_path,
-                                        &target_path,
-                                        &list_observed_version,
-                                        &downloaded_version,
-                                        expected_target_hash.as_deref(),
-                                    )
-                                    .await
-                                {
-                                    SafeDownloadLandOutcome::Replaced => downloaded += 1,
-                                    SafeDownloadLandOutcome::AdoptedExisting => skipped += 1,
-                                    SafeDownloadLandOutcome::VersionMismatch => failed += 1,
-                                    SafeDownloadLandOutcome::Conflict => conflicts += 1,
-                                    SafeDownloadLandOutcome::UnknownDivergence => {
-                                        unknown_divergence += 1
-                                    }
-                                    SafeDownloadLandOutcome::Failed => failed += 1,
-                                    SafeDownloadLandOutcome::BaselineWriteFailed => failed += 1,
+                                SafeDownloadLandOutcome::Deferred => waiting += 1,
+                                SafeDownloadLandOutcome::VersionMismatch => failed += 1,
+                                SafeDownloadLandOutcome::Conflict => conflicts += 1,
+                                SafeDownloadLandOutcome::UnknownDivergence => {
+                                    unknown_divergence += 1
                                 }
+                                SafeDownloadLandOutcome::Failed => failed += 1,
+                                SafeDownloadLandOutcome::BaselineWriteFailed => failed += 1,
                             }
                         }
                         Ok(None) => {
                             let _ = tokio::fs::remove_file(&temp_path).await;
-                            skipped += 1;
+                            if classify_local_file(&expected.file_path) == LocalFileState::Missing {
+                                self.db.clear_attachment_content_conflicts(
+                                    &expected.id,
+                                    &target_fingerprint,
+                                    expected,
+                                )?;
+                                super::landing::acknowledge_retained(
+                                    &self.db,
+                                    &expected.id,
+                                    &target_fingerprint,
+                                )?;
+                                unrecoverable_missing += 1;
+                                problems.push(file_problem(
+                                    expected,
+                                    AttachmentFileProblemKind::Missing,
+                                    &target_fingerprint,
+                                ));
+                            } else {
+                                waiting += 1;
+                            }
                         }
                         Err(e) => {
                             error!("存储管理: [DownloadObject] 下载失败: {e}");
@@ -1141,7 +1347,7 @@ impl FileSyncService {
                     // 记录冲突
                     let conflict = AttachmentFileConflict {
                         attachment_id: attachment_id.clone(),
-                        file_library_id: file_library_id.clone(),
+                        target_fingerprint: target_fingerprint.clone(),
                         object_key: object_key.clone(),
                         remote_version: remote_version.clone(),
                         local_sha256: local_sha256.clone(),
@@ -1164,7 +1370,7 @@ impl FileSyncService {
                     // 记录未知版本分歧
                     let conflict = AttachmentFileConflict {
                         attachment_id: attachment_id.clone(),
-                        file_library_id: file_library_id.clone(),
+                        target_fingerprint: target_fingerprint.clone(),
                         object_key: object_key.clone(),
                         remote_version: remote_version.clone(),
                         local_sha256: local_sha256.clone(),
@@ -1189,11 +1395,17 @@ impl FileSyncService {
                         .await
                     {
                         Ok(DeleteObjectResult::Deleted) | Ok(DeleteObjectResult::AlreadyAbsent) => {
-                            match self
-                                .db
-                                .apply_successful_delete(&attachment_id, &file_library_id)
-                            {
+                            match self.db.apply_successful_delete(
+                                &attachment_id,
+                                &target_fingerprint,
+                                expected,
+                            ) {
                                 Ok(()) => {
+                                    super::landing::acknowledge_retained(
+                                        &self.db,
+                                        &attachment_id,
+                                        &target_fingerprint,
+                                    )?;
                                     deleted += 1;
                                 }
                                 Err(e) => {
@@ -1203,21 +1415,7 @@ impl FileSyncService {
                             }
                         }
                         Ok(DeleteObjectResult::VersionConflict) => {
-                            let conflict = AttachmentFileConflict {
-                                attachment_id: attachment_id.clone(),
-                                file_library_id: file_library_id.clone(),
-                                object_key: object_key.clone(),
-                                remote_version: expected_remote_version.clone(),
-                                local_sha256: String::new(),
-                                reason: "file_conflict".to_string(),
-                                created_at: chrono::Utc::now().timestamp(),
-                            };
-                            if let Err(e) = self.db.upsert_file_conflict(&conflict) {
-                                error!("存储管理: [DeleteObject] 写入冲突失败: {e}");
-                                failed += 1;
-                            } else {
-                                conflicts += 1;
-                            }
+                            waiting += 1;
                         }
                         Ok(DeleteObjectResult::Unsupported) => {
                             error!("存储管理: [DeleteObject] 后端不支持条件删除，零写入");
@@ -1230,12 +1428,18 @@ impl FileSyncService {
                     }
                 }
                 FileActionPlan::ClearBaseline { attachment_id } => {
-                    match self
-                        .db
-                        .apply_successful_delete(&attachment_id, &file_library_id)
-                    {
+                    match self.db.apply_successful_delete(
+                        &attachment_id,
+                        &target_fingerprint,
+                        expected,
+                    ) {
                         Ok(()) => {
-                            deleted += 1;
+                            super::landing::acknowledge_retained(
+                                &self.db,
+                                &attachment_id,
+                                &target_fingerprint,
+                            )?;
+                            skipped += 1;
                         }
                         Err(e) => {
                             error!("存储管理: [ClearBaseline] 清除 baseline 失败: {e}");
@@ -1244,7 +1448,38 @@ impl FileSyncService {
                     }
                 }
                 FileActionPlan::UnrecoverableMissing { .. } => {
+                    self.db.clear_attachment_content_conflicts(
+                        &expected.id,
+                        &target_fingerprint,
+                        expected,
+                    )?;
+                    super::landing::acknowledge_retained(
+                        &self.db,
+                        &expected.id,
+                        &target_fingerprint,
+                    )?;
                     unrecoverable_missing += 1;
+                    problems.push(file_problem(
+                        expected,
+                        AttachmentFileProblemKind::Missing,
+                        &target_fingerprint,
+                    ));
+                }
+                FileActionPlan::InvalidMetadata { .. } => {
+                    failed += 1;
+                    problems.push(file_problem(
+                        expected,
+                        AttachmentFileProblemKind::InvalidMetadata,
+                        &target_fingerprint,
+                    ));
+                }
+                FileActionPlan::LocalUnavailable { .. } => {
+                    failed += 1;
+                    problems.push(file_problem(
+                        expected,
+                        AttachmentFileProblemKind::LocalUnavailable,
+                        &target_fingerprint,
+                    ));
                 }
                 FileActionPlan::MetadataConflict { .. } => {
                     waiting += 1;
@@ -1267,139 +1502,8 @@ impl FileSyncService {
             unknown_divergence,
             pending_download,
             unrecoverable_missing,
+            problems,
         })
-    }
-
-    /// 首次见库安全比较：本地正式文件与远端对象同时存在、但当前 file_library_id 无 baseline 时，
-    /// 将远端对象下载到临时文件后比较完整 SHA-256：
-    /// - 一致：删除临时文件，仅用 `upsert_attachment_file_baseline` 建立 baseline（含非空
-    ///   remote_version、完整 local_sha256、local_presence=true），绝不替换本地正式文件；
-    ///   baseline 确实建立成功后才尽力清理该附件/该库的过期 unknown_divergence 与按需下载登记；
-    /// - 不同：删除临时文件，用 `upsert_file_conflict` 记录 reason="unknown_divergence"，
-    ///   正式文件字节完全不变，不创建或更新 baseline；
-    /// - 任一步骤失败（下载、哈希、文件状态、数据库写入）：尽力清理临时文件，
-    ///   正式文件不变、baseline 不推进。
-    async fn adopt_baseline_by_comparison(
-        &self,
-        attachment: &Attachment,
-        file_library_id: &str,
-        object_key: &str,
-        remote_version: &str,
-        temp_path: &Path,
-    ) -> FirstSeenComparisonOutcome {
-        // 后端必须返回非空 remote_version；空值视为不确定，零覆盖、零 baseline
-        if remote_version.is_empty() {
-            error!("存储管理: [FirstSeen] 远端版本为空，视为不确定状态");
-            let _ = tokio::fs::remove_file(temp_path).await;
-            return FirstSeenComparisonOutcome::Failed;
-        }
-
-        // 下载完成的临时文件完整哈希
-        let temp_owned = temp_path.to_path_buf();
-        let temp_hash =
-            match tokio::task::spawn_blocking(move || compute_file_hash(&temp_owned)).await {
-                Ok(Ok(hash)) => hash,
-                _ => {
-                    error!("存储管理: [FirstSeen] 计算临时文件哈希失败");
-                    let _ = tokio::fs::remove_file(temp_path).await;
-                    return FirstSeenComparisonOutcome::Failed;
-                }
-            };
-
-        // 比较前再次确认本地正式文件仍是普通文件
-        if classify_local_file(&attachment.file_path) != LocalFileState::RegularFile {
-            error!("存储管理: [FirstSeen] 本地正式文件不再是普通文件，拒绝比较");
-            let _ = tokio::fs::remove_file(temp_path).await;
-            return FirstSeenComparisonOutcome::Failed;
-        }
-
-        // 本地正式文件完整哈希
-        let local_owned = PathBuf::from(&attachment.file_path);
-        let local_hash =
-            match tokio::task::spawn_blocking(move || compute_file_hash(&local_owned)).await {
-                Ok(Ok(hash)) => hash,
-                _ => {
-                    error!("存储管理: [FirstSeen] 计算本地正式文件哈希失败");
-                    let _ = tokio::fs::remove_file(temp_path).await;
-                    return FirstSeenComparisonOutcome::Failed;
-                }
-            };
-
-        if temp_hash == local_hash {
-            // 两端内容一致：建立 baseline 前复核本地文件状态与内容未发生并发修改
-            if classify_local_file(&attachment.file_path) != LocalFileState::RegularFile {
-                error!("存储管理: [FirstSeen] 本地正式文件状态在哈希后发生变化，拒绝建立 baseline");
-                let _ = tokio::fs::remove_file(temp_path).await;
-                return FirstSeenComparisonOutcome::Failed;
-            }
-            let verify_local_owned = PathBuf::from(&attachment.file_path);
-            let verify_hash =
-                match tokio::task::spawn_blocking(move || compute_file_hash(&verify_local_owned))
-                    .await
-                {
-                    Ok(Ok(h)) => h,
-                    _ => {
-                        error!(
-                            "存储管理: [FirstSeen] 本地正式文件在哈希后复核失败，拒绝建立 baseline"
-                        );
-                        let _ = tokio::fs::remove_file(temp_path).await;
-                        return FirstSeenComparisonOutcome::Failed;
-                    }
-                };
-            if verify_hash != local_hash {
-                error!("存储管理: [FirstSeen] 本地正式文件内容在哈希后被修改，拒绝建立 baseline");
-                let _ = tokio::fs::remove_file(temp_path).await;
-                return FirstSeenComparisonOutcome::Failed;
-            }
-
-            // 两端内容一致且复核通过：删除临时文件，仅建立 baseline，不替换正式文件
-            let _ = tokio::fs::remove_file(temp_path).await;
-            let baseline = AttachmentFileBaseline {
-                attachment_id: attachment.id.clone(),
-                file_library_id: file_library_id.to_string(),
-                object_key: object_key.to_string(),
-                remote_version: remote_version.to_string(),
-                local_sha256: local_hash,
-                local_presence: true,
-                last_success_at: chrono::Utc::now().timestamp(),
-            };
-            if let Err(e) = self.db.upsert_attachment_file_baseline(&baseline) {
-                error!("存储管理: [FirstSeen] 写入 baseline 失败: {e}");
-                return FirstSeenComparisonOutcome::Failed;
-            }
-            // 既有接口语义明确且 baseline 已确实建立成功，才清理过期登记；
-            // 清理失败仅记录，不影响本轮已确立的 baseline
-            if let Err(e) =
-                self.db
-                    .delete_file_conflict(&attachment.id, file_library_id, "unknown_divergence")
-            {
-                error!("存储管理: [FirstSeen] 清理过期分歧记录失败: {e}");
-            }
-            if let Err(e) = self
-                .db
-                .delete_pending_download(&attachment.id, file_library_id)
-            {
-                error!("存储管理: [FirstSeen] 清理过期按需下载登记失败: {e}");
-            }
-            FirstSeenComparisonOutcome::BaselineAdopted
-        } else {
-            // 两端内容不同：删除临时文件，记录未知分歧，正式文件字节保持不变
-            let _ = tokio::fs::remove_file(temp_path).await;
-            let conflict = AttachmentFileConflict {
-                attachment_id: attachment.id.clone(),
-                file_library_id: file_library_id.to_string(),
-                object_key: object_key.to_string(),
-                remote_version: remote_version.to_string(),
-                local_sha256: local_hash,
-                reason: "unknown_divergence".to_string(),
-                created_at: chrono::Utc::now().timestamp(),
-            };
-            if let Err(e) = self.db.upsert_file_conflict(&conflict) {
-                error!("存储管理: [FirstSeen] 写入未知分歧记录失败: {e}");
-                return FirstSeenComparisonOutcome::Failed;
-            }
-            FirstSeenComparisonOutcome::DivergenceRecorded
-        }
     }
 
     /// 统一按需准备附件（打开前即时恢复单一入口）
@@ -1424,17 +1528,25 @@ impl FileSyncService {
             prepare_error(PrepareAttachmentErrorKind::InvalidState, "附件记录不存在")
         })?;
 
-        if att.is_deleted {
+        if self
+            .db
+            .attachment_sync_snapshot(attachment_id)?
+            .is_none_or(|snapshot| {
+                snapshot.is_deleted || snapshot.literature_deleted != Some(false)
+            })
+        {
             return Err(prepare_error(
                 PrepareAttachmentErrorKind::InvalidState,
                 "附件已标记删除",
             ));
         }
 
-        if classify_local_file(&att.file_path) == LocalFileState::RegularFile {
-            let issue = match self.current_backend_binding().await? {
-                Some(binding) => {
-                    self.sync_issue_in_library(attachment_id, &binding.file_library_id)?
+        if Path::new(&att.file_path).is_absolute()
+            && classify_local_file(&att.file_path) == LocalFileState::RegularFile
+        {
+            let issue = match self.current_target().await? {
+                Some(target) => {
+                    self.sync_issue_for_target(attachment_id, &target.target_fingerprint)?
                 }
                 None => None,
             };
@@ -1445,8 +1557,8 @@ impl FileSyncService {
             });
         }
 
-        let ready = self.ready_file_library().await?;
-        let file_library_id = ready.file_library_id.clone();
+        let ready = self.ready_target().await?;
+        let target_fingerprint = ready.target_fingerprint.clone();
         let object_key = models::file_sync::object_key_from_attachment_id(attachment_id)
             .map_err(|_| prepare_error(PrepareAttachmentErrorKind::InvalidState, "无效对象键"))?;
 
@@ -1484,7 +1596,7 @@ impl FileSyncService {
 
         if let Some(pending) = self
             .db
-            .get_pending_download(attachment_id, &file_library_id)?
+            .get_pending_download(attachment_id, &target_fingerprint)?
         {
             if pending.object_key != object_key {
                 return Err(prepare_error(
@@ -1496,7 +1608,7 @@ impl FileSyncService {
                 self.db
                     .upsert_pending_download(&AttachmentPendingDownload {
                         attachment_id: attachment_id.to_string(),
-                        file_library_id: file_library_id.clone(),
+                        target_fingerprint: target_fingerprint.clone(),
                         object_key: object_key.clone(),
                         remote_version: remote_entry.remote_version.clone(),
                         created_at: chrono::Utc::now().timestamp(),
@@ -1504,14 +1616,33 @@ impl FileSyncService {
             }
         }
 
-        let safe_name = sanitize_file_name(&att.file_name).map_err(|_| {
-            prepare_error(PrepareAttachmentErrorKind::InvalidState, "附件文件名非法")
-        })?;
-        let attachments_dir = self.file_manager.get_attachments_dir();
-        let target_path = attachments_dir.join(&safe_name);
+        if self
+            .db
+            .get_attachment_file_conflicts(attachment_id, &target_fingerprint)?
+            .iter()
+            .any(|conflict| conflict.reason == "recovery_required")
+        {
+            return Err(prepare_error(
+                PrepareAttachmentErrorKind::Conflict,
+                "存在未完成的文件恢复，已保留现场，请检查恢复目录",
+            ));
+        }
         let baseline_opt = self
             .db
-            .get_attachment_file_baseline(attachment_id, &file_library_id)?;
+            .get_attachment_file_baseline(attachment_id, &target_fingerprint)?;
+        let target_path = self
+            .download_target(
+                attachment_id,
+                &att.file_name,
+                &att.file_path,
+                baseline_opt.as_ref(),
+            )
+            .map_err(|_| {
+                prepare_error(
+                    PrepareAttachmentErrorKind::LocalWrite,
+                    "无法创建本机附件下载位置",
+                )
+            })?;
         let mut expected_replace_hash: Option<String> = None;
 
         if classify_local_file(&target_path) == LocalFileState::RegularFile {
@@ -1538,7 +1669,7 @@ impl FileSyncService {
                     };
                     self.db.upsert_file_conflict(&AttachmentFileConflict {
                         attachment_id: attachment_id.to_string(),
-                        file_library_id: file_library_id.clone(),
+                        target_fingerprint: target_fingerprint.clone(),
                         object_key: object_key.clone(),
                         remote_version: remote_entry.remote_version.clone(),
                         local_sha256: candidate_hash,
@@ -1554,12 +1685,12 @@ impl FileSyncService {
                 if baseline.remote_version == remote_entry.remote_version {
                     let target_str = target_path.to_string_lossy().to_string();
                     self.db.apply_prepared_attachment_success(
-                        attachment_id,
-                        &file_library_id,
+                        &target_fingerprint,
                         &object_key,
                         &remote_entry.remote_version,
                         &candidate_hash,
                         &target_str,
+                        &attachment_guard(&att),
                     )?;
                     (self.notify_ui)();
                     return Ok(PreparedAttachment {
@@ -1573,7 +1704,7 @@ impl FileSyncService {
             }
         }
 
-        let temp_path = attachments_dir.join(format!(".tmp.{safe_name}.{}", uuid::Uuid::new_v4()));
+        let temp_path = download_temp_path(&target_path)?;
         let backend = self.checked_backend(&ready).await?;
         let downloaded_version = match backend
             .download_object(object_key.clone(), temp_path.clone())
@@ -1599,16 +1730,19 @@ impl FileSyncService {
 
         // FILE-002: 与常规轮次共用安全落地
         match self
-            .land_downloaded_object(
-                attachment_id,
-                &file_library_id,
-                &object_key,
-                &temp_path,
-                &target_path,
-                &remote_entry.remote_version,
-                &downloaded_version,
-                expected_replace_hash.as_deref(),
-            )
+            .land_downloaded_object(LandingRequest {
+                attachment_id: attachment_id.into(),
+                target_fingerprint: target_fingerprint.clone(),
+                object_key,
+                temporary: temp_path,
+                target: target_path.clone(),
+                observed_version: remote_entry.remote_version,
+                downloaded_version,
+                expected_hash: expected_replace_hash,
+                expected: attachment_guard(&att),
+                compare_only: false,
+                user_confirmed: false,
+            })
             .await
         {
             SafeDownloadLandOutcome::Replaced | SafeDownloadLandOutcome::AdoptedExisting => {
@@ -1619,6 +1753,10 @@ impl FileSyncService {
                     issue: None,
                 })
             }
+            SafeDownloadLandOutcome::Deferred => Err(prepare_error(
+                PrepareAttachmentErrorKind::Conflict,
+                "PDF 正在阅读，更新已保留，请关闭文档后重试",
+            )),
             SafeDownloadLandOutcome::VersionMismatch => Err(prepare_error(
                 PrepareAttachmentErrorKind::InvalidState,
                 "下载版本与远端清单不一致或版本为空，拒绝采用",
@@ -1642,153 +1780,38 @@ impl FileSyncService {
         }
     }
 
-    /// FILE-002: 下载临时文件安全落地（prepare 与常规轮次共用）。
-    ///
-    /// 规则：
-    /// 1. `downloaded_version` 非空且等于 list 观察版本，否则拒绝采用；
-    /// 2. 目标缺失 → 原子替换；
-    /// 3. 目标内容 == temp → 采用现有文件并写 baseline；
-    /// 4. 目标内容 == 计划期望 hash → 允许替换；
-    /// 5. 否则写入冲突/未知分歧，绝不覆盖；
-    /// 6. baseline 写入失败不得计为成功。
-    async fn land_downloaded_object(
-        &self,
-        attachment_id: &str,
-        file_library_id: &str,
-        object_key: &str,
-        temp_path: &Path,
-        target_path: &Path,
-        list_observed_version: &str,
-        downloaded_version: &str,
-        expected_target_hash: Option<&str>,
-    ) -> SafeDownloadLandOutcome {
-        if downloaded_version.is_empty() || downloaded_version != list_observed_version {
-            error!("存储管理: [DownloadLand] 下载版本与 list 不一致或为空，拒绝采用");
-            let _ = tokio::fs::remove_file(temp_path).await;
-            return SafeDownloadLandOutcome::VersionMismatch;
-        }
-
-        let temp_owned = temp_path.to_path_buf();
-        let temp_sha256 =
-            match tokio::task::spawn_blocking(move || compute_file_hash(&temp_owned)).await {
-                Ok(Ok(h)) => h,
-                _ => {
-                    error!("存储管理: [DownloadLand] 临时文件哈希失败");
-                    let _ = tokio::fs::remove_file(temp_path).await;
-                    return SafeDownloadLandOutcome::Failed;
-                }
-            };
-
-        let write_baseline = |local_sha256: String| {
-            let target_str = target_path.to_string_lossy().to_string();
-            self.db.apply_prepared_attachment_success(
-                attachment_id,
-                file_library_id,
-                object_key,
-                downloaded_version,
-                &local_sha256,
-                &target_str,
-            )
-        };
-
-        match classify_local_file(target_path) {
-            LocalFileState::Missing => {
-                if let Err(e) = atomic_replace_file(temp_path, target_path).await {
-                    error!("存储管理: [DownloadLand] 原子替换失败: {e}");
-                    let _ = tokio::fs::remove_file(temp_path).await;
-                    return SafeDownloadLandOutcome::Failed;
-                }
-                match write_baseline(temp_sha256) {
-                    Ok(()) => SafeDownloadLandOutcome::Replaced,
-                    Err(e) => {
-                        error!("存储管理: [DownloadLand] 替换成功但 baseline 写入失败: {e}");
-                        SafeDownloadLandOutcome::BaselineWriteFailed
-                    }
+    /// Shared guarded landing for ordinary downloads, recovery and explicit remote adoption.
+    /// Native moves never overwrite; originals and incomplete operations remain recoverable.
+    async fn land_downloaded_object(&self, request: LandingRequest) -> SafeDownloadLandOutcome {
+        let db = self.db.clone();
+        match tokio::task::spawn_blocking(move || {
+            let target = request.target_fingerprint.clone();
+            let attachment_id = request.attachment_id.clone();
+            let result = super::landing::land(&db, request);
+            if result.is_err() || matches!(result, Ok(SafeDownloadLandOutcome::BaselineWriteFailed))
+            {
+                super::landing::restore_pending(&db, &target)?;
+                if result.is_err()
+                    && db
+                        .get_attachment_file_conflicts(&attachment_id, &target)?
+                        .iter()
+                        .any(|conflict| conflict.reason == "recovery_required")
+                {
+                    return Ok(SafeDownloadLandOutcome::Conflict);
                 }
             }
-            LocalFileState::RegularFile => {
-                let target_owned = target_path.to_path_buf();
-                let existing_hash =
-                    match tokio::task::spawn_blocking(move || compute_file_hash(&target_owned))
-                        .await
-                    {
-                        Ok(Ok(h)) => h,
-                        _ => {
-                            error!("存储管理: [DownloadLand] 目标文件哈希失败");
-                            let _ = tokio::fs::remove_file(temp_path).await;
-                            return SafeDownloadLandOutcome::Failed;
-                        }
-                    };
-
-                if existing_hash == temp_sha256 {
-                    // 竞态内容相同：采用现有文件，更新 baseline，不制造假冲突
-                    let _ = tokio::fs::remove_file(temp_path).await;
-                    match write_baseline(existing_hash) {
-                        Ok(()) => SafeDownloadLandOutcome::AdoptedExisting,
-                        Err(e) => {
-                            error!(
-                                "存储管理: [DownloadLand] 采用现有文件但 baseline 写入失败: {e}"
-                            );
-                            SafeDownloadLandOutcome::BaselineWriteFailed
-                        }
-                    }
-                } else if expected_target_hash == Some(existing_hash.as_str()) {
-                    // 目标仍是计划时状态：允许安全替换
-                    if let Err(e) = atomic_replace_file(temp_path, target_path).await {
-                        error!("存储管理: [DownloadLand] 原子替换失败: {e}");
-                        let _ = tokio::fs::remove_file(temp_path).await;
-                        return SafeDownloadLandOutcome::Failed;
-                    }
-                    match write_baseline(temp_sha256) {
-                        Ok(()) => SafeDownloadLandOutcome::Replaced,
-                        Err(e) => {
-                            error!("存储管理: [DownloadLand] 替换成功但 baseline 写入失败: {e}");
-                            SafeDownloadLandOutcome::BaselineWriteFailed
-                        }
-                    }
-                } else {
-                    let _ = tokio::fs::remove_file(temp_path).await;
-                    let reason = if expected_target_hash.is_some() {
-                        "file_conflict"
-                    } else {
-                        "unknown_divergence"
-                    };
-                    let conflict = AttachmentFileConflict {
-                        attachment_id: attachment_id.to_string(),
-                        file_library_id: file_library_id.to_string(),
-                        object_key: object_key.to_string(),
-                        remote_version: downloaded_version.to_string(),
-                        local_sha256: existing_hash,
-                        reason: reason.to_string(),
-                        created_at: chrono::Utc::now().timestamp(),
-                    };
-                    if let Err(e) = self.db.upsert_file_conflict(&conflict) {
-                        error!("存储管理: [DownloadLand] 写入冲突失败: {e}");
-                        return SafeDownloadLandOutcome::Failed;
-                    }
-                    if reason == "file_conflict" {
-                        SafeDownloadLandOutcome::Conflict
-                    } else {
-                        SafeDownloadLandOutcome::UnknownDivergence
-                    }
-                }
+            result
+        })
+        .await
+        {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(error)) => {
+                error!("Safe file landing failed, retained files require inspection: {error:#}");
+                SafeDownloadLandOutcome::Failed
             }
-            LocalFileState::NotRegularFile | LocalFileState::Unknown => {
-                let _ = tokio::fs::remove_file(temp_path).await;
-                let conflict = AttachmentFileConflict {
-                    attachment_id: attachment_id.to_string(),
-                    file_library_id: file_library_id.to_string(),
-                    object_key: object_key.to_string(),
-                    remote_version: downloaded_version.to_string(),
-                    local_sha256: String::new(),
-                    reason: "unknown_divergence".to_string(),
-                    created_at: chrono::Utc::now().timestamp(),
-                };
-                if let Err(e) = self.db.upsert_file_conflict(&conflict) {
-                    error!("存储管理: [DownloadLand] 写入未知分歧失败: {e}");
-                    return SafeDownloadLandOutcome::Failed;
-                }
-                SafeDownloadLandOutcome::UnknownDivergence
+            Err(error) => {
+                error!("File landing task interrupted: {error}");
+                SafeDownloadLandOutcome::Failed
             }
         }
     }
@@ -1811,7 +1834,7 @@ impl FileSyncService {
     /// 清空远端文件（仅限开发工具，严格顺序传播错误）
     ///
     /// 固定顺序：list_objects 成功 → 每项 delete_object 成功 → preflight Ready
-    /// → delete_file_library_state 成功 → Ok。任一步骤失败立即返回 Error。
+    /// → reset_file_target_state 成功 → Ok。任一步骤失败立即返回 Error。
     pub(crate) async fn clear_remote_files(&self) -> anyhow::Result<()> {
         info!("存储管理: 开始清空远端文件 (开发工具)...");
 
@@ -1857,11 +1880,11 @@ impl FileSyncService {
         // 3. Preflight 确认 Ready 后清除本地 binding/baseline
         let preflight = self.preflight().await;
         match preflight {
-            FileLibraryPreflight::Ready {
-                file_library_id, ..
+            FilePreflight::Ready {
+                target_fingerprint, ..
             } => {
                 self.db
-                    .delete_file_library_state(&file_library_id)
+                    .reset_file_target_state(&target_fingerprint)
                     .map_err(|e| anyhow!("删除本地资料库状态失败，清空已中止: {e}"))?;
                 info!("存储管理: 远端文件清空完成，共删除 {total} 个对象");
                 Ok(())
@@ -1921,7 +1944,7 @@ fn plan_file_actions(
         let object_key = match models::file_sync::object_key_from_attachment_id(&snap.id) {
             Ok(k) => k,
             Err(_) => {
-                plans.push(FileActionPlan::UnrecoverableMissing {
+                plans.push(FileActionPlan::InvalidMetadata {
                     attachment_id: snap.id.clone(),
                 });
                 continue;
@@ -1930,7 +1953,11 @@ fn plan_file_actions(
 
         let remote_version = remote_objects.get(&object_key);
         let baseline = baselines.get(&snap.id);
-        let local_state = classify_local_file(&snap.file_path);
+        let local_state = if Path::new(&snap.file_path).is_absolute() {
+            classify_local_file(&snap.file_path)
+        } else {
+            LocalFileState::Missing
+        };
         if blocked.contains(&snap.id) {
             plans.push(FileActionPlan::MetadataConflict {
                 attachment_id: snap.id.clone(),
@@ -1938,30 +1965,25 @@ fn plan_file_actions(
             continue;
         }
 
-        if snap.is_deleted {
-            if let Some(remote_ver) = remote_version {
-                if !remote_ver.is_empty()
-                    && baseline.is_some_and(|value| value.remote_version == *remote_ver)
-                {
-                    plans.push(FileActionPlan::Delete {
-                        attachment_id: snap.id.clone(),
-                        object_key,
-                        expected_remote_version: remote_ver.clone(),
-                    });
-                } else {
-                    plans.push(FileActionPlan::FileConflict {
-                        attachment_id: snap.id.clone(),
-                        object_key,
-                        remote_version: remote_ver.clone(),
-                        local_sha256: baseline
-                            .map(|value| value.local_sha256.clone())
-                            .unwrap_or_default(),
-                    });
-                }
-            } else {
-                plans.push(FileActionPlan::ClearBaseline {
+        if snap.literature_deleted.is_none() {
+            plans.push(FileActionPlan::InvalidMetadata {
+                attachment_id: snap.id.clone(),
+            });
+            continue;
+        }
+        if snap.is_deleted || snap.literature_deleted == Some(true) {
+            match remote_version {
+                Some(version) if !version.is_empty() => plans.push(FileActionPlan::Delete {
                     attachment_id: snap.id.clone(),
-                });
+                    object_key,
+                    expected_remote_version: version.clone(),
+                }),
+                Some(_) => plans.push(FileActionPlan::InvalidMetadata {
+                    attachment_id: snap.id.clone(),
+                }),
+                None => plans.push(FileActionPlan::ClearBaseline {
+                    attachment_id: snap.id.clone(),
+                }),
             }
             continue;
         }
@@ -1973,6 +1995,7 @@ fn plan_file_actions(
                         attachment_id: snap.id.clone(),
                         object_key,
                         target_file_name: snap.file_name.clone(),
+                        expected_local_hash: None,
                         adopt_baseline: false,
                     });
                 }
@@ -2031,6 +2054,7 @@ fn plan_file_actions(
                                             attachment_id: snap.id.clone(),
                                             object_key,
                                             target_file_name: snap.file_name.clone(),
+                                            expected_local_hash: Some(local_sha256),
                                             adopt_baseline: false,
                                         });
                                     } else {
@@ -2057,23 +2081,27 @@ fn plan_file_actions(
                     } else {
                         // 首次见库：本地普通文件与远端对象同时存在但无 baseline，
                         // 下载到临时文件做安全比较，绝不直接替换本地正式文件
-                        plans.push(FileActionPlan::Download {
-                            attachment_id: snap.id.clone(),
-                            object_key,
-                            target_file_name: snap.file_name.clone(),
-                            adopt_baseline: true,
-                        });
+                        match compute_file_hash(Path::new(&snap.file_path)) {
+                            Ok(hash) => plans.push(FileActionPlan::Download {
+                                attachment_id: snap.id.clone(),
+                                object_key,
+                                target_file_name: snap.file_name.clone(),
+                                expected_local_hash: Some(hash),
+                                adopt_baseline: true,
+                            }),
+                            Err(_) => plans.push(FileActionPlan::UnknownVersionDivergence {
+                                attachment_id: snap.id.clone(),
+                                object_key,
+                                remote_version: remote_ver.clone(),
+                                local_sha256: String::new(),
+                            }),
+                        }
                     }
                 }
             },
             LocalFileState::NotRegularFile | LocalFileState::Unknown => {
-                // 本地状态不确定（目录、特殊文件、metadata 失败）：
-                // 保守记录未知分歧，禁止 Upload / 下载覆盖 / baseline 推进
-                plans.push(FileActionPlan::UnknownVersionDivergence {
+                plans.push(FileActionPlan::LocalUnavailable {
                     attachment_id: snap.id.clone(),
-                    object_key,
-                    remote_version: remote_version.cloned().unwrap_or_default(),
-                    local_sha256: String::new(),
                 });
             }
         }
@@ -2082,132 +2110,40 @@ fn plan_file_actions(
     plans
 }
 
-/// 跨平台原子替换文件：temp → target。
-///
-/// - 强制同目录前置校验：temp 与 target 的 parent 必须完全一致，且 temp 必须存在；
-/// - Unix：同一文件系统 rename 替换（原子）；
-/// - Windows：target 已存在时使用 ReplaceFileW；target 不存在时使用 MoveFileExW (MOVEFILE_WRITE_THROUGH，严禁 MOVEFILE_COPY_ALLOWED)；
-/// - 替换失败时保留旧 target，删除 temp，并返回 Error；
-/// - 成功后 temp 不再存在，target 内容为 temp 内容。
-pub async fn atomic_replace_file(temp: &Path, target: &Path) -> Result<()> {
-    let temp_parent = temp
-        .parent()
-        .ok_or_else(|| anyhow!("temp 路径缺少父目录"))?;
-    let target_parent = target
-        .parent()
-        .ok_or_else(|| anyhow!("target 路径缺少父目录"))?;
-
-    if temp_parent != target_parent {
-        return Err(anyhow!(
-            "temp 与 target 必须在同一目录下以确保原子替换，拒绝跨目录操作"
-        ));
-    }
-
-    if !temp.exists() {
-        return Err(anyhow!("源临时文件不存在，无法执行原子替换"));
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let temp_owned = temp.to_path_buf();
-        let target_owned = target.to_path_buf();
-        let result =
-            tokio::task::spawn_blocking(move || windows_atomic_replace(&temp_owned, &target_owned))
-                .await
-                .map_err(|e| anyhow!("原子替换任务异常结束: {e}"))?;
-        if let Err(e) = result {
-            let _ = tokio::fs::remove_file(temp).await;
-            return Err(e);
-        }
-        Ok(())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        // Unix rename 在同文件系统上是原子操作
-        if let Err(e) = tokio::fs::rename(temp, target).await {
-            let _ = tokio::fs::remove_file(temp).await;
-            return Err(anyhow!("原子替换文件失败: {e}"));
-        }
-        Ok(())
+fn file_problem(
+    snapshot: &AttachmentSyncSnapshot,
+    kind: AttachmentFileProblemKind,
+    target: &str,
+) -> AttachmentFileProblem {
+    AttachmentFileProblem {
+        target_fingerprint: target.into(),
+        kind,
+        literature_id: snapshot.literature_id.clone(),
+        literature_title: snapshot.literature_title.clone(),
+        attachment_id: snapshot.id.clone(),
+        file_name: snapshot.file_name.clone(),
+        local_path: snapshot.file_path.clone(),
+        object_key: models::file_sync::object_key_from_attachment_id(&snapshot.id)
+            .unwrap_or_default(),
     }
 }
 
-#[cfg(target_os = "windows")]
-fn windows_atomic_replace(temp: &Path, target: &Path) -> Result<()> {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn ReplaceFileW(
-            lpReplacedFileName: *const u16,
-            lpReplacementFileName: *const u16,
-            lpBackupFileName: *const u16,
-            dwReplaceFlags: u32,
-            lpExclude: *const std::ffi::c_void,
-            lpReserved: *const std::ffi::c_void,
-        ) -> i32;
-
-        fn MoveFileExW(
-            lpExistingFileName: *const u16,
-            lpNewFileName: *const u16,
-            dwFlags: u32,
-        ) -> i32;
-
-        fn GetLastError() -> u32;
+fn attachment_guard(attachment: &Attachment) -> AttachmentFileGuard {
+    AttachmentFileGuard {
+        attachment_id: attachment.id.clone(),
+        version: i64::from(attachment.version),
+        file_path: attachment.file_path.clone(),
     }
-
-    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
-
-    fn to_wide(s: &Path) -> Vec<u16> {
-        OsStr::new(s)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
-    }
-
-    let temp_wide = to_wide(temp);
-    let target_wide = to_wide(target);
-
-    if target.exists() {
-        // target 存在：使用 ReplaceFileW 执行同卷原子替换
-        let result = unsafe {
-            ReplaceFileW(
-                target_wide.as_ptr(),
-                temp_wide.as_ptr(),
-                std::ptr::null(),
-                0,
-                std::ptr::null(),
-                std::ptr::null(),
-            )
-        };
-        if result == 0 {
-            let err_code = unsafe { GetLastError() };
-            return Err(anyhow!(
-                "Windows ReplaceFileW 原子替换已有目标失败，错误码: {err_code}"
-            ));
-        }
-    } else {
-        // target 不存在：使用 MoveFileExW (MOVEFILE_WRITE_THROUGH，严禁 COPY_ALLOWED)
-        let result = unsafe {
-            MoveFileExW(
-                temp_wide.as_ptr(),
-                target_wide.as_ptr(),
-                MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if result == 0 {
-            let err_code = unsafe { GetLastError() };
-            return Err(anyhow!(
-                "Windows MoveFileExW 创建新目标失败，错误码: {err_code}"
-            ));
-        }
-    }
-
-    Ok(())
 }
 
-/// 净化并严格校验本地文件名，拒绝非法路径与危险命名（严格禁止静默改写）
+fn download_temp_path(target: &Path) -> Result<PathBuf> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| anyhow!(SyncError::LocalUnavailable))?;
+    Ok(parent.join(format!(".tmp.{}", uuid::Uuid::new_v4())))
+}
+
+/// Validate one portable filename component without changing its display name.
 pub fn sanitize_file_name(raw: &str) -> Result<String> {
     // 1. 检查是否为空或纯空白
     if raw.trim().is_empty() {
@@ -2280,7 +2216,7 @@ const HASH_BUFFER_SIZE: usize = 64 * 1024;
 /// 计算文件完整内容的 SHA-256 摘要（十六进制字符串）。
 ///
 /// 调用方负责在阻塞任务中运行此函数。
-fn compute_file_hash(path: &std::path::Path) -> std::io::Result<String> {
+pub(super) fn compute_file_hash(path: &std::path::Path) -> std::io::Result<String> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; HASH_BUFFER_SIZE];
@@ -2393,19 +2329,14 @@ mod tests {
         }
     }
 
-    /// 规划器测试用：返回 `AttachmentSyncSnapshot`（含 `synced_version` 以表达逐附件数据库确认）。
-    fn sample_snapshot(
-        id: &str,
-        is_deleted: bool,
-        is_dirty: bool,
-        file_path: &str,
-        synced_version: i64,
-    ) -> AttachmentSyncSnapshot {
+    /// File-planning fixture; database upload state does not gate transfers.
+    fn sample_snapshot(id: &str, is_deleted: bool, file_path: &str) -> AttachmentSyncSnapshot {
         AttachmentSyncSnapshot {
+            literature_id: "lit-1".into(),
+            literature_title: "Paper".into(),
+            literature_deleted: Some(false),
             id: id.to_string(),
             version: 1,
-            synced_version,
-            is_dirty,
             is_deleted,
             file_path: file_path.to_string(),
             file_name: "paper.pdf".to_string(),
@@ -2415,48 +2346,19 @@ mod tests {
     fn sample_snapshot_with_versions(
         id: &str,
         is_deleted: bool,
-        is_dirty: bool,
         file_path: &str,
         version: i64,
-        synced_version: i64,
     ) -> AttachmentSyncSnapshot {
         AttachmentSyncSnapshot {
+            literature_id: "lit-1".into(),
+            literature_title: "Paper".into(),
+            literature_deleted: Some(false),
             id: id.to_string(),
             version,
-            synced_version,
-            is_dirty,
             is_deleted,
             file_path: file_path.to_string(),
             file_name: "paper.pdf".to_string(),
         }
-    }
-
-    #[test]
-    fn file_004_confirmed_when_local_generation_ahead_of_remote_cas() {
-        // DB-001: 多次本地编辑合并为一次上传确认后 version > synced_version 且 clean
-        let att_uuid = "550e8400-e29b-41d4-a716-446655440101";
-        let obj_key = format!("objects/v1/{att_uuid}");
-        let tmp_file =
-            std::env::temp_dir().join(format!("lumen-file004-{}.pdf", uuid::Uuid::new_v4()));
-        std::fs::write(&tmp_file, b"confirmed after merged edits").unwrap();
-        let tmp_path_str = tmp_file.to_string_lossy().to_string();
-
-        let snap = sample_snapshot_with_versions(att_uuid, false, false, &tmp_path_str, 5, 2);
-        let plans = plan_file_actions(
-            &[snap],
-            &HashMap::new(),
-            &HashMap::new(),
-            &std::collections::HashSet::new(),
-        );
-        assert_eq!(
-            plans,
-            vec![FileActionPlan::Upload {
-                attachment_id: att_uuid.to_string(),
-                object_key: obj_key,
-                local_path: std::path::PathBuf::from(&tmp_path_str),
-            }]
-        );
-        let _ = std::fs::remove_file(&tmp_file);
     }
 
     #[test]
@@ -2474,7 +2376,7 @@ mod tests {
             att_uuid.to_string(),
             AttachmentFileBaseline {
                 attachment_id: att_uuid.to_string(),
-                file_library_id: "flib-1".to_string(),
+                target_fingerprint: "flib-1".to_string(),
                 object_key: obj_key.clone(),
                 remote_version: "v1".to_string(),
                 local_sha256: "old-baseline-sha".to_string(),
@@ -2485,7 +2387,7 @@ mod tests {
         let mut remote_objects = HashMap::new();
         remote_objects.insert(obj_key.clone(), "v1".to_string());
 
-        let snap = sample_snapshot_with_versions(att_uuid, false, false, &path_str, 1, 1);
+        let snap = sample_snapshot_with_versions(att_uuid, false, &path_str, 1);
         let plans = plan_file_actions(
             &[snap],
             &baselines,
@@ -2506,28 +2408,45 @@ mod tests {
     }
 
     #[test]
-    fn file_004_tombstone_confirmed_despite_generation_ahead() {
-        let att_uuid = "6ba7b810-9dad-11d1-80b4-00c04fd43004";
+    fn file_003_tombstone_deletes_current_remote_version_without_old_baseline() {
+        let att_uuid = "6ba7b810-9dad-11d1-80b4-00c04fd43005";
         let obj_key = format!("objects/v1/{att_uuid}");
         let mut remote_objects = HashMap::new();
-        remote_objects.insert(obj_key.clone(), "remote-v1".to_string());
+        remote_objects.insert(obj_key.clone(), "remote-v2".to_string());
+        // baseline 缺失
+        let snap = sample_snapshot_with_versions(att_uuid, true, "/tmp/missing.pdf", 4);
+        let plans = plan_file_actions(
+            &[snap],
+            &HashMap::new(),
+            &remote_objects,
+            &std::collections::HashSet::new(),
+        );
+        assert_eq!(
+            plans,
+            vec![FileActionPlan::Delete {
+                attachment_id: att_uuid.to_string(),
+                object_key: obj_key.clone(),
+                expected_remote_version: "remote-v2".to_string(),
+            }]
+        );
+
+        // A stale baseline does not cancel an explicit deletion.
         let mut baselines = HashMap::new();
         baselines.insert(
             att_uuid.to_string(),
             AttachmentFileBaseline {
                 attachment_id: att_uuid.to_string(),
-                file_library_id: "flib-1".to_string(),
+                target_fingerprint: "flib-1".to_string(),
                 object_key: obj_key.clone(),
                 remote_version: "remote-v1".to_string(),
-                local_sha256: "h".to_string(),
+                local_sha256: "old".to_string(),
                 local_presence: true,
                 last_success_at: 1,
             },
         );
-
-        let snap = sample_snapshot_with_versions(att_uuid, true, false, "/tmp/missing.pdf", 4, 1);
+        let snap2 = sample_snapshot_with_versions(att_uuid, true, "/tmp/missing.pdf", 4);
         let plans = plan_file_actions(
-            &[snap],
+            &[snap2],
             &baselines,
             &remote_objects,
             &std::collections::HashSet::new(),
@@ -2537,69 +2456,13 @@ mod tests {
             vec![FileActionPlan::Delete {
                 attachment_id: att_uuid.to_string(),
                 object_key: obj_key,
-                expected_remote_version: "remote-v1".to_string(),
-            }]
-        );
-    }
-
-    #[test]
-    fn file_003_tombstone_without_matching_baseline_is_conflict_not_delete() {
-        let att_uuid = "6ba7b810-9dad-11d1-80b4-00c04fd43005";
-        let obj_key = format!("objects/v1/{att_uuid}");
-        let mut remote_objects = HashMap::new();
-        remote_objects.insert(obj_key.clone(), "remote-v2".to_string());
-        // baseline 缺失
-        let snap = sample_snapshot_with_versions(att_uuid, true, false, "/tmp/missing.pdf", 4, 1);
-        let plans = plan_file_actions(
-            &[snap],
-            &HashMap::new(),
-            &remote_objects,
-            &std::collections::HashSet::new(),
-        );
-        assert_eq!(
-            plans,
-            vec![FileActionPlan::FileConflict {
-                attachment_id: att_uuid.to_string(),
-                object_key: obj_key.clone(),
-                remote_version: "remote-v2".to_string(),
-                local_sha256: String::new(),
-            }]
-        );
-
-        // baseline 版本落后于 list → 冲突，零删除
-        let mut baselines = HashMap::new();
-        baselines.insert(
-            att_uuid.to_string(),
-            AttachmentFileBaseline {
-                attachment_id: att_uuid.to_string(),
-                file_library_id: "flib-1".to_string(),
-                object_key: obj_key.clone(),
-                remote_version: "remote-v1".to_string(),
-                local_sha256: "old".to_string(),
-                local_presence: true,
-                last_success_at: 1,
-            },
-        );
-        let snap2 = sample_snapshot_with_versions(att_uuid, true, false, "/tmp/missing.pdf", 4, 1);
-        let plans = plan_file_actions(
-            &[snap2],
-            &baselines,
-            &remote_objects,
-            &std::collections::HashSet::new(),
-        );
-        assert_eq!(
-            plans,
-            vec![FileActionPlan::FileConflict {
-                attachment_id: att_uuid.to_string(),
-                object_key: obj_key,
-                remote_version: "remote-v2".to_string(),
-                local_sha256: "old".to_string(),
+                expected_remote_version: "remote-v2".to_string(),
             }]
         );
     }
 
     #[tokio::test]
-    async fn atomic_replace_file_replaces_existing_target() {
+    async fn exclusive_move_preserves_existing_target() {
         let temp = test_path("atomic-temp");
         let target = test_path("atomic-target");
 
@@ -2608,17 +2471,18 @@ mod tests {
         // 写入 temp（新内容）
         std::fs::write(&temp, b"new content").unwrap();
 
-        atomic_replace_file(&temp, &target).await.unwrap();
+        assert!(file::landing::move_without_overwrite(&temp, &target).is_err());
 
         let content = std::fs::read(&target).unwrap();
-        assert_eq!(content, b"new content");
-        assert!(!temp.exists(), "temp 应已被删除");
+        assert_eq!(content, b"old content");
+        assert!(temp.exists(), "source must be retained");
+        let _ = std::fs::remove_file(&temp);
 
         let _ = std::fs::remove_file(&target);
     }
 
     #[tokio::test]
-    async fn atomic_replace_file_rejects_different_parents() {
+    async fn exclusive_move_supports_same_filesystem_subdirectory() {
         let temp = test_path("atomic-temp-p1");
         let dir2 = std::env::temp_dir().join(format!("lumen-sub-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir2).unwrap();
@@ -2626,19 +2490,20 @@ mod tests {
 
         std::fs::write(&temp, b"test").unwrap();
 
-        let res = atomic_replace_file(&temp, &target).await;
-        assert!(res.is_err(), "跨目录替换必须拒绝以保证同卷原子性");
+        let res = file::landing::move_without_overwrite(&temp, &target);
+        assert!(res.is_ok());
+        assert!(!temp.exists());
 
         let _ = std::fs::remove_file(&temp);
         let _ = std::fs::remove_dir_all(&dir2);
     }
 
     #[tokio::test]
-    async fn atomic_replace_file_rejects_missing_temp() {
+    async fn exclusive_move_rejects_missing_source() {
         let temp = test_path("atomic-missing-temp");
         let target = test_path("atomic-target-missing");
 
-        let res = atomic_replace_file(&temp, &target).await;
+        let res = file::landing::move_without_overwrite(&temp, &target);
         assert!(res.is_err(), "源 temp 缺失必须报错");
     }
 
@@ -2707,7 +2572,7 @@ mod tests {
         let mut remote_objects = HashMap::new();
         remote_objects.insert(obj_key.clone(), "remote-v1".to_string());
 
-        let att = sample_snapshot(&att_uuid, false, false, &tmp_file.to_string_lossy(), 1);
+        let att = sample_snapshot(&att_uuid, false, &tmp_file.to_string_lossy());
         let plans = plan_file_actions(
             &[att],
             &HashMap::new(),
@@ -2721,6 +2586,7 @@ mod tests {
                 attachment_id: att_uuid,
                 object_key: obj_key,
                 target_file_name: "paper.pdf".to_string(),
+                expected_local_hash: Some(compute_file_hash(&tmp_file).unwrap()),
                 adopt_baseline: true,
             }]
         );
@@ -2742,7 +2608,7 @@ mod tests {
             att_uuid.clone(),
             AttachmentFileBaseline {
                 attachment_id: att_uuid.clone(),
-                file_library_id: "flib-1".to_string(),
+                target_fingerprint: "flib-1".to_string(),
                 object_key: obj_key.clone(),
                 remote_version: "v1".to_string(),
                 local_sha256: local_hash,
@@ -2753,7 +2619,7 @@ mod tests {
         let mut remote_objects = HashMap::new();
         remote_objects.insert(obj_key.clone(), "v2".to_string());
 
-        let att = sample_snapshot(&att_uuid, false, false, &tmp_file.to_string_lossy(), 1);
+        let att = sample_snapshot(&att_uuid, false, &tmp_file.to_string_lossy());
         let plans = plan_file_actions(
             &[att],
             &baselines,
@@ -2767,6 +2633,7 @@ mod tests {
                 attachment_id: att_uuid,
                 object_key: obj_key,
                 target_file_name: "paper.pdf".to_string(),
+                expected_local_hash: Some(compute_file_hash(&tmp_file).unwrap()),
                 adopt_baseline: false,
             }]
         );
@@ -2775,7 +2642,7 @@ mod tests {
     }
 
     #[test]
-    fn planner_records_unknown_divergence_for_non_regular_local_file_on_version_change() {
+    fn planner_reports_non_regular_local_file_on_version_change() {
         // 本地路径是目录（非普通文件）且 baseline 版本落后 → 未知分歧，不得 Download/Upload
         let att_uuid = uuid::Uuid::new_v4().to_string();
         let obj_key = format!("objects/v1/{att_uuid}");
@@ -2787,7 +2654,7 @@ mod tests {
             att_uuid.clone(),
             AttachmentFileBaseline {
                 attachment_id: att_uuid.clone(),
-                file_library_id: "flib-1".to_string(),
+                target_fingerprint: "flib-1".to_string(),
                 object_key: obj_key.clone(),
                 remote_version: "v1".to_string(),
                 local_sha256: "hash".to_string(),
@@ -2798,7 +2665,7 @@ mod tests {
         let mut remote_objects = HashMap::new();
         remote_objects.insert(obj_key, "v2".to_string());
 
-        let att = sample_snapshot(&att_uuid, false, false, &dir.to_string_lossy(), 1);
+        let att = sample_snapshot(&att_uuid, false, &dir.to_string_lossy());
         let plans = plan_file_actions(
             &[att],
             &baselines,
@@ -2806,17 +2673,7 @@ mod tests {
             &std::collections::HashSet::new(),
         );
 
-        match &plans[0] {
-            FileActionPlan::UnknownVersionDivergence {
-                remote_version,
-                local_sha256,
-                ..
-            } => {
-                assert_eq!(remote_version, "v2");
-                assert_eq!(local_sha256, "");
-            }
-            other => panic!("expected UnknownVersionDivergence, got {other:?}"),
-        }
+        assert!(matches!(&plans[0], FileActionPlan::LocalUnavailable { .. }));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2828,7 +2685,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lumen-planner-dir-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
 
-        let att = sample_snapshot(&att_uuid, false, false, &dir.to_string_lossy(), 1);
+        let att = sample_snapshot(&att_uuid, false, &dir.to_string_lossy());
         let plans = plan_file_actions(
             &[att],
             &HashMap::new(),
@@ -2836,12 +2693,7 @@ mod tests {
             &std::collections::HashSet::new(),
         );
 
-        match &plans[0] {
-            FileActionPlan::UnknownVersionDivergence { remote_version, .. } => {
-                assert_eq!(remote_version, "");
-            }
-            other => panic!("expected UnknownVersionDivergence, got {other:?}"),
-        }
+        assert!(matches!(&plans[0], FileActionPlan::LocalUnavailable { .. }));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2859,7 +2711,7 @@ mod tests {
         remote_objects.insert(obj_key.clone(), "v1".to_string());
 
         // a) 本地缺失、远端存在：恢复。
-        let att_missing = sample_snapshot(&att_uuid, false, false, "/non/existent/path.pdf", 1);
+        let att_missing = sample_snapshot(&att_uuid, false, "/non/existent/path.pdf");
         let plans = plan_file_actions(
             &[att_missing],
             &HashMap::new(),
@@ -2872,12 +2724,13 @@ mod tests {
                 attachment_id: att_uuid.clone(),
                 object_key: obj_key.clone(),
                 target_file_name: "paper.pdf".to_string(),
+                expected_local_hash: None,
                 adopt_baseline: false,
             }]
         );
 
         // b) 两端存在但无基线：先安全比较。
-        let att_present = sample_snapshot(&att_uuid, false, false, &path_str, 1);
+        let att_present = sample_snapshot(&att_uuid, false, &path_str);
         let plans = plan_file_actions(
             &[att_present],
             &HashMap::new(),
@@ -2890,6 +2743,7 @@ mod tests {
                 attachment_id: att_uuid.clone(),
                 object_key: obj_key.clone(),
                 target_file_name: "paper.pdf".to_string(),
+                expected_local_hash: Some(compute_file_hash(&tmp_file).unwrap()),
                 adopt_baseline: true,
             }]
         );
@@ -2900,7 +2754,7 @@ mod tests {
             att_uuid.clone(),
             AttachmentFileBaseline {
                 attachment_id: att_uuid.clone(),
-                file_library_id: "flib-1".to_string(),
+                target_fingerprint: "flib-1".to_string(),
                 object_key: obj_key.clone(),
                 remote_version: "v1".to_string(),
                 local_sha256: "h".to_string(),
@@ -2908,7 +2762,7 @@ mod tests {
                 last_success_at: 1,
             },
         );
-        let att_tomb = sample_snapshot(&att_uuid, true, false, &path_str, 1);
+        let att_tomb = sample_snapshot(&att_uuid, true, &path_str);
         let plans = plan_file_actions(
             &[att_tomb],
             &baselines,
@@ -2925,7 +2779,7 @@ mod tests {
         );
 
         // d) 本地存在、远端缺失：条件新建。
-        let att_active = sample_snapshot(&att_uuid, false, false, &path_str, 1);
+        let att_active = sample_snapshot(&att_uuid, false, &path_str);
         let plans = plan_file_actions(
             &[att_active],
             &HashMap::new(),
@@ -2946,7 +2800,7 @@ mod tests {
 
     // ---------- 首次见库安全比较：可控测试后端（仅存在于测试模块） ----------
 
-    const TEST_FILE_LIBRARY_ID: &str = "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b";
+    const TEST_TARGET_FINGERPRINT: &str = "test-fingerprint";
 
     struct TestRemoteObject {
         content: Vec<u8>,
@@ -3016,22 +2870,7 @@ mod tests {
             Box::pin(async { Ok(()) })
         }
 
-        fn inspect_library(
-            &self,
-        ) -> Pin<Box<dyn Future<Output = Result<LibraryInspection>> + Send>> {
-            Box::pin(async {
-                Ok(LibraryInspection::Present(FileLibraryIdentity {
-                    protocol_version: 1,
-                    file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
-                    created_at: 0,
-                }))
-            })
-        }
-
-        fn initialize_library(
-            &self,
-            _identity: FileLibraryIdentity,
-        ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+        fn prepare_target(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
             Box::pin(async { Ok(()) })
         }
 
@@ -3235,7 +3074,38 @@ mod tests {
     fn create_test_service(dir: &Path, backend: TestBackend) -> FileSyncService {
         // 默认使用内存数据库；需要模拟数据库写入失败的测试传入文件路径
         let db = Arc::new(Database::new(":memory:").unwrap());
+        db.insert_literature(&models::Literature {
+            id: "lit-1".into(),
+            title: "Paper".into(),
+            authors: Vec::new(),
+            year: None,
+            month: None,
+            day: None,
+            literature_type: models::LiteratureType::Article,
+            publication: None,
+            volume: None,
+            issue: None,
+            pages: None,
+            abstract_text: None,
+            doi: None,
+            arxiv_id: None,
+            url: None,
+            tags: Vec::new(),
+            rating: 0,
+            folder_ids: Vec::new(),
+            attachments: Vec::new(),
+            reading_status: models::ReadingStatus::Unread,
+            is_dirty: false,
+            is_deleted: false,
+            version: 1,
+            created_at: 0,
+            updated_at: 0,
+        })
+        .unwrap();
         db.set_sync_meta("database_sync_target", "test").unwrap();
+        db.confirm_file_target("test-fingerprint").unwrap();
+        db.set_sync_meta("active_file_target", "test-fingerprint")
+            .unwrap();
         let file_manager = LocalFileManager::new(dir).unwrap();
         let notify_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         FileSyncService::new(db, file_manager, Box::new(backend), notify_ui)
@@ -3260,7 +3130,38 @@ mod tests {
         backend: TestBackend,
     ) -> FileSyncService {
         let db = Arc::new(Database::new(db_path).unwrap());
+        db.insert_literature(&models::Literature {
+            id: "lit-1".into(),
+            title: "Paper".into(),
+            authors: Vec::new(),
+            year: None,
+            month: None,
+            day: None,
+            literature_type: models::LiteratureType::Article,
+            publication: None,
+            volume: None,
+            issue: None,
+            pages: None,
+            abstract_text: None,
+            doi: None,
+            arxiv_id: None,
+            url: None,
+            tags: Vec::new(),
+            rating: 0,
+            folder_ids: Vec::new(),
+            attachments: Vec::new(),
+            reading_status: models::ReadingStatus::Unread,
+            is_dirty: false,
+            is_deleted: false,
+            version: 1,
+            created_at: 0,
+            updated_at: 0,
+        })
+        .unwrap();
         db.set_sync_meta("database_sync_target", "test").unwrap();
+        db.confirm_file_target("test-fingerprint").unwrap();
+        db.set_sync_meta("active_file_target", "test-fingerprint")
+            .unwrap();
         let file_manager = LocalFileManager::new(dir).unwrap();
         let notify_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         FileSyncService::new(db, file_manager, Box::new(backend), notify_ui)
@@ -3320,7 +3221,7 @@ mod tests {
         assert!(!service.db.webdav_setup_pending().unwrap());
         let baseline = service
             .db
-            .get_attachment_file_baseline(&local_id, TEST_FILE_LIBRARY_ID)
+            .get_attachment_file_baseline(&local_id, TEST_TARGET_FINGERPRINT)
             .unwrap()
             .unwrap();
         assert_eq!(baseline.remote_version, "overwritten-v1");
@@ -3375,7 +3276,7 @@ mod tests {
             assert!(!service.db.webdav_setup_pending().unwrap());
             assert!(!service.db.get_attachment(&id).unwrap().unwrap().is_deleted);
 
-            let summary = service.sync_file_library_round().await.unwrap();
+            let summary = service.sync_file_round().await.unwrap();
             assert_eq!(summary.failed, 0);
             if on_demand {
                 assert_eq!(summary.pending_download, 1);
@@ -3384,7 +3285,7 @@ mod tests {
                 assert!(
                     service
                         .db
-                        .get_pending_download(&id, TEST_FILE_LIBRARY_ID)
+                        .get_pending_download(&id, TEST_TARGET_FINGERPRINT)
                         .unwrap()
                         .is_some()
                 );
@@ -3425,8 +3326,11 @@ mod tests {
                 .is_err()
         );
         assert!(service.db.webdav_setup_pending().unwrap());
-        let summary = service.sync_file_library_round().await.unwrap();
-        assert!(matches!(summary.preflight, FileLibraryPreflight::Error(_)));
+        let summary = service.sync_file_round().await.unwrap();
+        assert!(matches!(
+            summary.preflight,
+            FilePreflight::InitializationRequired
+        ));
         assert_eq!(summary.uploaded + summary.downloaded, 0);
         assert_eq!(downloads.load(Ordering::Relaxed), 0);
         assert_eq!(std::fs::read(&path).unwrap(), b"keep local");
@@ -3475,7 +3379,7 @@ mod tests {
             .db
             .upsert_file_conflict(&AttachmentFileConflict {
                 attachment_id: attachment_id.to_string(),
-                file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
+                target_fingerprint: TEST_TARGET_FINGERPRINT.to_string(),
                 object_key: object_key.to_string(),
                 remote_version: remote_version.to_string(),
                 local_sha256: compute_file_hash(path).unwrap(),
@@ -3489,7 +3393,7 @@ mod tests {
         assert!(
             service
                 .db
-                .get_attachment_file_conflicts(attachment_id, TEST_FILE_LIBRARY_ID)
+                .get_attachment_file_conflicts(attachment_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .iter()
                 .any(|conflict| conflict.reason == reason)
@@ -3525,13 +3429,13 @@ mod tests {
         );
 
         service
-            .resolve_conflict_keep_local(&attachment_id, TEST_FILE_LIBRARY_ID, "file_conflict")
+            .resolve_conflict_keep_local(&attachment_id, TEST_TARGET_FINGERPRINT, "file_conflict")
             .await
             .unwrap();
 
         let baseline = service
             .db
-            .get_attachment_file_baseline(&attachment_id, TEST_FILE_LIBRARY_ID)
+            .get_attachment_file_baseline(&attachment_id, TEST_TARGET_FINGERPRINT)
             .unwrap()
             .unwrap();
         assert_eq!(baseline.remote_version, "remote-v1+upd");
@@ -3539,7 +3443,7 @@ mod tests {
         assert!(
             service
                 .db
-                .get_attachment_file_conflicts(&attachment_id, TEST_FILE_LIBRARY_ID)
+                .get_attachment_file_conflicts(&attachment_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_empty()
         );
@@ -3578,7 +3482,11 @@ mod tests {
 
         assert!(
             service
-                .resolve_conflict_keep_local(&attachment_id, TEST_FILE_LIBRARY_ID, "file_conflict")
+                .resolve_conflict_keep_local(
+                    &attachment_id,
+                    TEST_TARGET_FINGERPRINT,
+                    "file_conflict"
+                )
                 .await
                 .is_err()
         );
@@ -3586,7 +3494,7 @@ mod tests {
         assert!(
             service
                 .db
-                .get_attachment_file_baseline(&attachment_id, TEST_FILE_LIBRARY_ID)
+                .get_attachment_file_baseline(&attachment_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_none()
         );
@@ -3622,21 +3530,21 @@ mod tests {
         );
 
         service
-            .resolve_conflict_take_remote(&attachment_id, TEST_FILE_LIBRARY_ID, "file_conflict")
+            .resolve_conflict_take_remote(&attachment_id, TEST_TARGET_FINGERPRINT, "file_conflict")
             .await
             .unwrap();
 
         assert_eq!(std::fs::read(&formal).unwrap(), b"remote choice");
         let baseline = service
             .db
-            .get_attachment_file_baseline(&attachment_id, TEST_FILE_LIBRARY_ID)
+            .get_attachment_file_baseline(&attachment_id, TEST_TARGET_FINGERPRINT)
             .unwrap()
             .unwrap();
         assert_eq!(baseline.remote_version, "remote-v1");
         assert!(
             service
                 .db
-                .get_attachment_file_conflicts(&attachment_id, TEST_FILE_LIBRARY_ID)
+                .get_attachment_file_conflicts(&attachment_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_empty()
         );
@@ -3675,7 +3583,11 @@ mod tests {
 
         assert!(
             service
-                .resolve_conflict_take_remote(&attachment_id, TEST_FILE_LIBRARY_ID, "file_conflict")
+                .resolve_conflict_take_remote(
+                    &attachment_id,
+                    TEST_TARGET_FINGERPRINT,
+                    "file_conflict"
+                )
                 .await
                 .is_err()
         );
@@ -3715,21 +3627,21 @@ mod tests {
 
         assert!(
             service
-                .recheck_conflict(&attachment_id, TEST_FILE_LIBRARY_ID, "file_conflict")
+                .recheck_conflict(&attachment_id, TEST_TARGET_FINGERPRINT, "file_conflict")
                 .await
                 .unwrap()
         );
         assert!(
             service
                 .db
-                .get_attachment_file_conflicts(&attachment_id, TEST_FILE_LIBRARY_ID)
+                .get_attachment_file_conflicts(&attachment_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_empty()
         );
         assert_eq!(
             service
                 .db
-                .get_attachment_file_baseline(&attachment_id, TEST_FILE_LIBRARY_ID)
+                .get_attachment_file_baseline(&attachment_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .unwrap()
                 .remote_version,
@@ -3747,13 +3659,13 @@ mod tests {
         );
         assert!(
             !service
-                .recheck_conflict(&attachment_id, TEST_FILE_LIBRARY_ID, "file_conflict")
+                .recheck_conflict(&attachment_id, TEST_TARGET_FINGERPRINT, "file_conflict")
                 .await
                 .unwrap()
         );
         let conflict = service
             .db
-            .get_attachment_file_conflicts(&attachment_id, TEST_FILE_LIBRARY_ID)
+            .get_attachment_file_conflicts(&attachment_id, TEST_TARGET_FINGERPRINT)
             .unwrap()
             .pop()
             .unwrap();
@@ -3794,7 +3706,7 @@ mod tests {
 
         assert!(
             service
-                .recheck_conflict(&attachment_id, TEST_FILE_LIBRARY_ID, "file_conflict")
+                .recheck_conflict(&attachment_id, TEST_TARGET_FINGERPRINT, "file_conflict")
                 .await
                 .is_err()
         );
@@ -3820,12 +3732,12 @@ mod tests {
         service.db.insert_attachment(&att).unwrap();
 
         // 策略禁止变更：既有对象的安全恢复（Download）不受上传/删除开关限制
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
 
         assert_eq!(
             summary.preflight,
-            FileLibraryPreflight::Ready {
-                file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
+            FilePreflight::Ready {
+                target_fingerprint: TEST_TARGET_FINGERPRINT.to_string(),
             }
         );
         assert_eq!(summary.skipped, 1, "两端一致仅建立 baseline，计入 skipped");
@@ -3837,7 +3749,7 @@ mod tests {
         // 当前库 baseline 建立，remote_version/hash 正确且非空
         let baseline = service
             .db
-            .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+            .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
             .unwrap()
             .expect("baseline 应已建立");
         assert_eq!(baseline.remote_version, "remote-v1");
@@ -3849,7 +3761,7 @@ mod tests {
         assert!(
             service
                 .db
-                .list_file_conflicts(TEST_FILE_LIBRARY_ID)
+                .list_file_conflicts(TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_empty()
         );
@@ -3874,7 +3786,7 @@ mod tests {
         let att = sample_attachment(&att_id, false, false, &formal.to_string_lossy());
         service.db.insert_attachment(&att).unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
 
         assert_eq!(summary.unknown_divergence, 1);
         assert_eq!(summary.downloaded, 0);
@@ -3885,14 +3797,14 @@ mod tests {
         assert!(
             service
                 .db
-                .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+                .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_none()
         );
         // 存在 unknown_divergence 记录，且保存了本地完整哈希与非空远端版本
         let conflicts = service
             .db
-            .list_file_conflicts(TEST_FILE_LIBRARY_ID)
+            .list_file_conflicts(TEST_TARGET_FINGERPRINT)
             .unwrap();
         assert_eq!(conflicts.len(), 1);
         assert_eq!(conflicts[0].reason, "unknown_divergence");
@@ -3923,7 +3835,7 @@ mod tests {
         let att = sample_attachment(&att_id, false, false, &formal.to_string_lossy());
         service.db.insert_attachment(&att).unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
 
         assert_eq!(summary.failed, 1);
         assert_eq!(summary.downloaded, 0);
@@ -3933,14 +3845,14 @@ mod tests {
         assert!(
             service
                 .db
-                .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+                .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_none()
         );
         assert!(
             service
                 .db
-                .list_file_conflicts(TEST_FILE_LIBRARY_ID)
+                .list_file_conflicts(TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_empty()
         );
@@ -3966,7 +3878,7 @@ mod tests {
         let att = sample_attachment(&att_id, false, false, &formal.to_string_lossy());
         service.db.insert_attachment(&att).unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
 
         assert_eq!(summary.failed, 1);
         assert_eq!(summary.downloaded, 0);
@@ -3975,14 +3887,14 @@ mod tests {
         assert!(
             service
                 .db
-                .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+                .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_none()
         );
         assert!(
             service
                 .db
-                .list_file_conflicts(TEST_FILE_LIBRARY_ID)
+                .list_file_conflicts(TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_empty()
         );
@@ -4009,7 +3921,7 @@ mod tests {
         let att = sample_attachment(&att_id, false, false, &formal.to_string_lossy());
         service.db.insert_attachment(&att).unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
 
         assert_eq!(summary.failed, 1);
         assert_eq!(summary.skipped, 0);
@@ -4021,7 +3933,7 @@ mod tests {
         assert!(
             service
                 .db
-                .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+                .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_none()
         );
@@ -4055,7 +3967,7 @@ mod tests {
         service.db.insert_attachment(&att).unwrap();
 
         let summary = service
-            .sync_file_library_round()
+            .sync_file_round()
             .await
             .expect("轮次本身应完成，单对象失败不阻断");
 
@@ -4069,7 +3981,7 @@ mod tests {
         assert!(
             service
                 .db
-                .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+                .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_none()
         );
@@ -4109,7 +4021,7 @@ mod tests {
         let att = sample_attachment(&att_id, false, false, &formal.to_string_lossy());
         service.db.insert_attachment(&att).unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
 
         // 空版本视为不确定：failed 加一，零覆盖、零 baseline
         assert_eq!(summary.failed, 1);
@@ -4119,14 +4031,14 @@ mod tests {
         assert!(
             service
                 .db
-                .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+                .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_none()
         );
         assert!(
             service
                 .db
-                .list_file_conflicts(TEST_FILE_LIBRARY_ID)
+                .list_file_conflicts(TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_empty()
         );
@@ -4156,7 +4068,7 @@ mod tests {
         // 篡改本地正式文件内容
         std::fs::write(&formal, b"modified content").unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
 
         // 由于本地文件内容已变，或在哈希阶段判定不匹配或复核阶段拒绝建立 baseline，
         // 最终均不得建立 baseline，临时文件必须清理
@@ -4165,7 +4077,7 @@ mod tests {
         assert!(
             service
                 .db
-                .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+                .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_none()
         );
@@ -4233,7 +4145,7 @@ mod tests {
         // 建立预先的 baseline
         let baseline = AttachmentFileBaseline {
             attachment_id: att_id.clone(),
-            file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
+            target_fingerprint: TEST_TARGET_FINGERPRINT.to_string(),
             object_key: object_key.clone(),
             remote_version: "v1".to_string(),
             local_sha256: file_hash.clone(),
@@ -4264,7 +4176,7 @@ mod tests {
     async fn prepare_attachment_prevents_overwrite_when_file_reappears_during_download() {
         let dir = temp_test_dir("prepare-concurrent-reappear");
         let att_id = uuid::Uuid::new_v4().to_string();
-        let target_path = dir.join("reappear.pdf");
+        let target_path = dir.join(&att_id).join("reappear.pdf");
         let object_key = format!("objects/v1/{att_id}");
 
         let backend = TestBackend::new();
@@ -4325,7 +4237,7 @@ mod tests {
         att2.literature_id = "lit-2".to_string();
         service.db.insert_attachment(&att2).unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
         assert_eq!(summary.pending_download, 1);
         assert_eq!(summary.unrecoverable_missing, 1);
         assert_eq!(summary.downloaded, 0);
@@ -4333,7 +4245,7 @@ mod tests {
         // 检查 pending 记录
         let pending = service
             .db
-            .get_pending_download(&att_id1, TEST_FILE_LIBRARY_ID)
+            .get_pending_download(&att_id1, TEST_TARGET_FINGERPRINT)
             .unwrap();
         assert!(pending.is_some());
         assert_eq!(pending.unwrap().remote_version, "v1");
@@ -4369,7 +4281,7 @@ mod tests {
             .db
             .upsert_attachment_file_baseline(&AttachmentFileBaseline {
                 attachment_id: att_id.clone(),
-                file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
+                target_fingerprint: TEST_TARGET_FINGERPRINT.to_string(),
                 object_key: object_key.clone(),
                 remote_version: "v1".to_string(),
                 local_sha256: candidate_hash,
@@ -4384,7 +4296,7 @@ mod tests {
 
         let baseline = service
             .db
-            .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+            .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
             .unwrap()
             .unwrap();
         assert_eq!(baseline.remote_version, "v2");
@@ -4426,17 +4338,20 @@ mod tests {
             .db
             .upsert_pending_download(&AttachmentPendingDownload {
                 attachment_id: wrong_owner.clone(),
-                file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
+                target_fingerprint: TEST_TARGET_FINGERPRINT.to_string(),
                 object_key: format!("objects/v1/{wrong_owner}"),
                 remote_version: "v1".to_string(),
                 created_at: 100,
             })
             .unwrap();
         // 失败注入留在测试内，不为它暴露生产数据库接口。
-        rusqlite::Connection::open(&db_path).unwrap().execute(
-            "UPDATE attachment_pending_downloads SET attachment_id = ?1 WHERE attachment_id = ?2",
-            [&att_id, &wrong_owner],
-        ).unwrap();
+        rusqlite::Connection::open(&db_path)
+            .unwrap()
+            .execute(
+                "UPDATE file_sync_downloads SET attachment_id = ?1 WHERE attachment_id = ?2",
+                [&att_id, &wrong_owner],
+            )
+            .unwrap();
 
         let res = service.prepare_attachment_for_open(&att_id).await;
         assert!(res.is_err());
@@ -4448,7 +4363,7 @@ mod tests {
         assert!(
             service
                 .db
-                .get_pending_download(&att_id, TEST_FILE_LIBRARY_ID)
+                .get_pending_download(&att_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_some()
         );
@@ -4479,7 +4394,7 @@ mod tests {
             .db
             .upsert_pending_download(&AttachmentPendingDownload {
                 attachment_id: att_id.clone(),
-                file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
+                target_fingerprint: TEST_TARGET_FINGERPRINT.to_string(),
                 object_key: object_key.clone(),
                 remote_version: "v1".to_string(),
                 created_at: 100,
@@ -4495,110 +4410,9 @@ mod tests {
         assert!(
             service
                 .db
-                .get_pending_download(&att_id, TEST_FILE_LIBRARY_ID)
+                .get_pending_download(&att_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_none()
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn current_backend_binding_is_chosen_by_backend_identity_not_confirmed_at() {
-        // A（当前 backend）confirmed_at 更早，B 更晚：仍必须选择当前 backend 绑定的 A。
-        let dir = temp_test_dir("binding-by-backend-identity");
-        let att_id = uuid::Uuid::new_v4().to_string();
-        let object_key = format!("objects/v1/{att_id}");
-
-        let backend = TestBackend::new();
-        let service = create_test_service(&dir, backend);
-        service
-            .db
-            .upsert_file_library_binding(&FileLibraryBinding {
-                file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
-                backend_kind: "test".to_string(),
-                backend_fingerprint: "test-fingerprint".to_string(),
-                protocol_version: 1,
-                confirmed_at: 100,
-            })
-            .unwrap();
-        service
-            .db
-            .upsert_file_library_binding(&FileLibraryBinding {
-                file_library_id: "flib-other-backend".to_string(),
-                backend_kind: "webdav".to_string(),
-                backend_fingerprint: "other-fingerprint".to_string(),
-                protocol_version: 1,
-                confirmed_at: 9_999,
-            })
-            .unwrap();
-
-        let binding = service.current_backend_binding().await.unwrap().unwrap();
-        assert_eq!(binding.file_library_id, TEST_FILE_LIBRARY_ID);
-
-        // A/B 隔离：B 库的 pending 不会出现在 A 库的诊断中
-        service
-            .db
-            .upsert_pending_download(&AttachmentPendingDownload {
-                attachment_id: att_id.clone(),
-                file_library_id: "flib-other-backend".to_string(),
-                object_key,
-                remote_version: "v1".to_string(),
-                created_at: 100,
-            })
-            .unwrap();
-        assert_eq!(
-            service
-                .sync_issue_in_library(&att_id, TEST_FILE_LIBRARY_ID)
-                .unwrap(),
-            None
-        );
-        assert_eq!(
-            service
-                .sync_issue_in_library(&att_id, "flib-other-backend")
-                .unwrap(),
-            Some(AttachmentSyncIssue::PendingDownload)
-        );
-        assert_eq!(
-            service.get_attachment_sync_issue(&att_id).await.unwrap(),
-            None
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn get_attachment_sync_issue_is_none_when_current_backend_has_no_binding() {
-        // fingerprint 不匹配时不猜测当前库，返回 None 而非别的库状态
-        let dir = temp_test_dir("binding-fingerprint-mismatch");
-        let att_id = uuid::Uuid::new_v4().to_string();
-        let object_key = format!("objects/v1/{att_id}");
-
-        let service = create_test_service(&dir, TestBackend::new());
-        service
-            .db
-            .upsert_pending_download(&AttachmentPendingDownload {
-                attachment_id: att_id.clone(),
-                file_library_id: "flib-stale".to_string(),
-                object_key,
-                remote_version: "v1".to_string(),
-                created_at: 100,
-            })
-            .unwrap();
-        service
-            .db
-            .upsert_file_library_binding(&FileLibraryBinding {
-                file_library_id: "flib-stale".to_string(),
-                backend_kind: "test".to_string(),
-                backend_fingerprint: "stale-fingerprint".to_string(),
-                protocol_version: 1,
-                confirmed_at: 9_999,
-            })
-            .unwrap();
-
-        assert_eq!(
-            service.get_attachment_sync_issue(&att_id).await.unwrap(),
-            None
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -4631,7 +4445,7 @@ mod tests {
             .db
             .upsert_attachment_file_baseline(&AttachmentFileBaseline {
                 attachment_id: att_id.clone(),
-                file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
+                target_fingerprint: TEST_TARGET_FINGERPRINT.to_string(),
                 object_key: object_key.clone(),
                 remote_version: "remote-v1".to_string(),
                 local_sha256: "stale-old-hash".to_string(),
@@ -4640,14 +4454,14 @@ mod tests {
             })
             .unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
 
         assert_eq!(summary.uploaded, 1, "条件更新应计入 uploaded");
         assert_eq!(summary.failed, 0);
         assert_eq!(summary.conflicts, 0);
         let baseline = service
             .db
-            .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+            .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
             .unwrap()
             .expect("baseline 应存在");
         assert_eq!(baseline.remote_version, "remote-v1+upd");
@@ -4683,7 +4497,7 @@ mod tests {
             .db
             .upsert_attachment_file_baseline(&AttachmentFileBaseline {
                 attachment_id: att_id.clone(),
-                file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
+                target_fingerprint: TEST_TARGET_FINGERPRINT.to_string(),
                 object_key: object_key.clone(),
                 remote_version: "remote-v1".to_string(),
                 local_sha256: "stale-old-hash".to_string(),
@@ -4692,12 +4506,12 @@ mod tests {
             })
             .unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
         assert_eq!(summary.conflicts, 1);
         assert_eq!(summary.uploaded, 0);
         let baseline = service
             .db
-            .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+            .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
             .unwrap()
             .unwrap();
         assert_eq!(baseline.remote_version, "remote-v1");
@@ -4733,7 +4547,7 @@ mod tests {
             .db
             .upsert_attachment_file_baseline(&AttachmentFileBaseline {
                 attachment_id: att_id.clone(),
-                file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
+                target_fingerprint: TEST_TARGET_FINGERPRINT.to_string(),
                 object_key: object_key.clone(),
                 remote_version: "remote-v1".to_string(),
                 local_sha256: "stale-old-hash".to_string(),
@@ -4742,12 +4556,12 @@ mod tests {
             })
             .unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
         assert_eq!(summary.failed, 1, "Unsupported 必须计为失败，零覆盖");
         assert_eq!(summary.uploaded, 0);
         let baseline = service
             .db
-            .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+            .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
             .unwrap()
             .unwrap();
         assert_eq!(baseline.remote_version, "remote-v1");
@@ -4783,13 +4597,13 @@ mod tests {
             )
             .unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
         assert_eq!(summary.downloaded, 1);
         assert_eq!(summary.failed, 0);
         assert_eq!(std::fs::read(&formal).unwrap(), b"remote bytes");
         let baseline = service
             .db
-            .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+            .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
             .unwrap()
             .unwrap();
         assert_eq!(baseline.remote_version, "remote-v1");
@@ -4823,14 +4637,14 @@ mod tests {
             )
             .unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
         assert_eq!(summary.failed, 1);
         assert_eq!(summary.downloaded, 0);
         assert!(!formal.exists(), "版本不一致不得写入正式文件");
         assert!(
             service
                 .db
-                .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+                .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_none()
         );
@@ -4863,7 +4677,7 @@ mod tests {
             )
             .unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
         assert_eq!(summary.conflicts + summary.unknown_divergence, 1);
         assert_eq!(summary.downloaded, 0);
         assert_eq!(
@@ -4900,7 +4714,7 @@ mod tests {
             )
             .unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
         assert_eq!(summary.skipped, 1, "相同内容竞态应采用现有文件");
         assert_eq!(summary.conflicts, 0);
         assert_eq!(summary.unknown_divergence, 0);
@@ -4908,7 +4722,7 @@ mod tests {
         assert_eq!(std::fs::read(&formal).unwrap(), b"same remote bytes");
         let baseline = service
             .db
-            .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+            .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
             .unwrap()
             .expect("相同内容应建立 baseline");
         assert_eq!(baseline.remote_version, "remote-v1");
@@ -4947,7 +4761,7 @@ mod tests {
             .db
             .upsert_attachment_file_baseline(&AttachmentFileBaseline {
                 attachment_id: att_id.clone(),
-                file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
+                target_fingerprint: TEST_TARGET_FINGERPRINT.to_string(),
                 object_key: object_key.clone(),
                 remote_version: "remote-v0".to_string(),
                 local_sha256: old_hash,
@@ -4956,7 +4770,7 @@ mod tests {
             })
             .unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
         // 目标变为目录：未知分歧，不覆盖
         assert_eq!(summary.unknown_divergence, 1);
         assert_eq!(summary.downloaded, 0);
@@ -4995,7 +4809,7 @@ mod tests {
             .db
             .upsert_attachment_file_baseline(&AttachmentFileBaseline {
                 attachment_id: att_id.clone(),
-                file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
+                target_fingerprint: TEST_TARGET_FINGERPRINT.to_string(),
                 object_key: object_key.clone(),
                 remote_version: "remote-v1".to_string(),
                 local_sha256: "h".to_string(),
@@ -5004,13 +4818,13 @@ mod tests {
             })
             .unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
+        let summary = service.sync_file_round().await.unwrap();
         assert_eq!(summary.deleted, 1);
         assert_eq!(summary.conflicts, 0);
         assert!(
             service
                 .db
-                .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+                .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
                 .is_none()
         );
@@ -5019,23 +4833,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn file_003_executor_version_conflict_keeps_remote_object() {
+    async fn file_003_executor_deletes_current_remote_despite_stale_baseline() {
         let dir = temp_test_dir("file003-del-conflict");
         let att_id = uuid::Uuid::new_v4().to_string();
         let object_key = format!("objects/v1/{att_id}");
 
         let backend = TestBackend::new();
         backend.put_object(&object_key, b"remote content", "remote-v2");
-        // planner 会看到 list=remote-v2，baseline=remote-v2 才会 Delete；
-        // 这里 baseline 匹配 list，但 TestBackend 在 CAS 时对象版本被改为不同
-        // → 直接用 update 无关：把对象版本设为与 baseline 不同则 planner 不会 Delete。
-        // 因此：baseline 与 list 一致（remote-v2），executor CAS 成功路径已测。
-        // 冲突路径：list 后版本变化用 download 无关，改用 baseline=remote-v2 且
-        // TestBackend 对象版本=remote-v3 → planner FileConflict（零 Delete）。
-        // 这里验证 executor：构造 Delete 计划等价场景——baseline=remote-v1，
-        // list 对象 remote-v2 → planner FileConflict。
-        backend.put_object(&object_key, b"remote content", "remote-v2");
-
+        // Explicit deletion uses the current list version, not the old baseline.
         let service = create_test_service(&dir, backend);
         let att = sample_attachment(
             &att_id,
@@ -5056,7 +4861,7 @@ mod tests {
             .db
             .upsert_attachment_file_baseline(&AttachmentFileBaseline {
                 attachment_id: att_id.clone(),
-                file_library_id: TEST_FILE_LIBRARY_ID.to_string(),
+                target_fingerprint: TEST_TARGET_FINGERPRINT.to_string(),
                 object_key: object_key.clone(),
                 remote_version: "remote-v1".to_string(),
                 local_sha256: "h".to_string(),
@@ -5065,16 +4870,16 @@ mod tests {
             })
             .unwrap();
 
-        let summary = service.sync_file_library_round().await.unwrap();
-        assert_eq!(summary.deleted, 0);
-        assert_eq!(summary.conflicts, 1);
-        // baseline 保留（冲突不清理）
+        let summary = service.sync_file_round().await.unwrap();
+        assert_eq!(summary.deleted, 1);
+        assert_eq!(summary.conflicts, 0);
+        // Completed deletion clears the old baseline.
         assert!(
             service
                 .db
-                .get_attachment_file_baseline(&att_id, TEST_FILE_LIBRARY_ID)
+                .get_attachment_file_baseline(&att_id, TEST_TARGET_FINGERPRINT)
                 .unwrap()
-                .is_some()
+                .is_none()
         );
 
         let _ = std::fs::remove_dir_all(&dir);

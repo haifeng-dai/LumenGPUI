@@ -37,6 +37,17 @@ impl super::PdfReaderView {
                                                 doc_id, page_count
                                             );
                                             this.total_pages = page_count;
+                                            this.current_page = usize::from(this.current_page)
+                                                .min(page_count.saturating_sub(1))
+                                                as u16;
+                                            let restored_page =
+                                                usize::from(this.initial_state.page_index)
+                                                    .min(page_count.saturating_sub(1))
+                                                    as u16;
+                                            if restored_page != this.initial_state.page_index {
+                                                this.initial_state.offset_y = 0.0;
+                                            }
+                                            this.initial_state.page_index = restored_page;
                                             this.page_sizes = page_sizes;
                                             this.worker_state = WorkerState::Running;
                                             this.link_navigation_history.clear();

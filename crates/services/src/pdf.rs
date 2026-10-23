@@ -523,6 +523,46 @@ pub trait PdfReaderDelegate: Send + Sync + 'static {
     }
 }
 
+// Held by the worker while physically opening/closing a document and by file landing.
+// UI requests remain nonblocking; pending opens wait in the worker queue.
+pub(crate) static OPEN_PDF_PATHS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<u32, PathBuf>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+pub(crate) fn pdf_path_key(path: &std::path::Path) -> std::io::Result<PathBuf> {
+    match path.canonicalize() {
+        Ok(path) => Ok(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let parent = path
+                .parent()
+                .ok_or_else(|| std::io::Error::other("PDF path has no parent"))?;
+            let name = path
+                .file_name()
+                .ok_or_else(|| std::io::Error::other("PDF path has no filename"))?;
+            Ok(parent.canonicalize()?.join(name))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub fn document_is_open(path: &std::path::Path) -> Result<bool> {
+    let key = pdf_path_key(path)?;
+    let paths = OPEN_PDF_PATHS
+        .lock()
+        .map_err(|_| anyhow::anyhow!(crate::sync::SyncError::DocumentOpen))?;
+    Ok(paths.values().any(|entry| entry == &key))
+}
+
+pub async fn wait_for_document_close(path: &std::path::Path) -> Result<()> {
+    for _ in 0..200 {
+        if !document_is_open(path)? {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    anyhow::bail!(crate::sync::SyncError::DocumentOpen)
+}
+
 static NEXT_SERVICE_DOC_ID: AtomicU32 = AtomicU32::new(1);
 
 pub struct PdfService {

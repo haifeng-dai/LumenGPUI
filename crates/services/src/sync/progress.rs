@@ -3,7 +3,7 @@
 //! 原定义于 `lumen` 的 `MainApp`，随同步编排一并下沉到 `services::sync`，
 //! 使 `MainApp` 只持有 `Arc<Mutex<SyncStateInner>>` 引用而不再定义该类型。
 
-use crate::sync::attachments::FileLibraryPreflight;
+use crate::sync::attachments::FilePreflight;
 
 /// 脱敏的文件同步错误类别。
 ///
@@ -41,8 +41,8 @@ impl FileSyncErrorKind {
 /// 文件同步独立状态。
 ///
 /// 与数据库状态分开保存与展示，禁止互相覆盖。
-/// `InitializationRequired` / `UnidentifiedRemote` /
-/// `NeedsRecheck` / `Disabled` 与 `FileLibraryPreflight` 一一对应，
+/// `InitializationRequired` /
+/// `NeedsRecheck` / `Disabled` 与 `FilePreflight` 一一对应，
 /// 由 `from_preflight` 固定映射（测试锁定）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileSyncStatus {
@@ -58,23 +58,21 @@ pub enum FileSyncStatus {
     Error(FileSyncErrorKind),
     NeedsRecheck,
     InitializationRequired,
-    UnidentifiedRemote,
 }
 
 impl FileSyncStatus {
-    /// `FileLibraryPreflight` → 文件状态的唯一映射。
+    /// `FilePreflight` → 文件状态的唯一映射。
     ///
     /// `Ready` 在探测成功但轮次尚未完成时仍是 `Syncing`；
     /// 最终 Complete/PartialFailure 由协调器按轮次结果收敛。
-    pub(crate) fn from_preflight(preflight: &FileLibraryPreflight) -> Self {
+    pub(crate) fn from_preflight(preflight: &FilePreflight) -> Self {
         match preflight {
-            FileLibraryPreflight::BackendDisabled => Self::Disabled,
-            FileLibraryPreflight::InitializationRequired => Self::InitializationRequired,
-            FileLibraryPreflight::UnidentifiedRemote => Self::UnidentifiedRemote,
+            FilePreflight::BackendDisabled => Self::Disabled,
+            FilePreflight::InitializationRequired => Self::InitializationRequired,
             // ID 只用于判定，不进入状态（脱敏）
-            FileLibraryPreflight::Ready { .. } => Self::Syncing,
+            FilePreflight::Ready { .. } => Self::Syncing,
             // 原始错误信息不进入状态（脱敏）
-            FileLibraryPreflight::Error(_) => Self::Error(FileSyncErrorKind::PreflightFailed),
+            FilePreflight::Error(_) => Self::Error(FileSyncErrorKind::PreflightFailed),
         }
     }
 
@@ -91,7 +89,6 @@ impl FileSyncStatus {
             Self::Error(_) => "error",
             Self::NeedsRecheck => "needs_recheck",
             Self::InitializationRequired => "initialization_required",
-            Self::UnidentifiedRemote => "unidentified_remote",
         }
     }
 
@@ -111,7 +108,7 @@ impl FileSyncStatus {
                 Self::NeedsRecheck
             }
             "initialization_required" => Self::InitializationRequired,
-            "unidentified_remote" => Self::UnidentifiedRemote,
+            "unidentified_remote" => Self::InitializationRequired,
             "identity_mismatch" => Self::NeedsRecheck,
             "error" => Self::Error(match reason {
                 Some("backend_disabled") => FileSyncErrorKind::BackendDisabled,
@@ -143,9 +140,9 @@ pub struct FileSyncSummaryView {
     pub conflicts: usize,
     pub unknown_divergence: usize,
     pub failures: usize,
+    pub problems: Vec<models::file_sync::AttachmentFileProblem>,
     pub state: FileSyncStatus,
     pub run_id: String,
-    pub file_library_id: Option<String>,
     pub updated_at: i64,
 }
 
@@ -157,6 +154,7 @@ impl FileSyncSummaryView {
         let state = FileSyncStatus::from_state_name(&summary.state, summary.reason.as_deref())
             .ok_or_else(|| anyhow::anyhow!("未知的文件同步状态类别，拒绝降级展示"))?;
         Ok(Self {
+            problems: summary.problems.clone(),
             uploaded: summary.uploaded,
             downloaded: summary.downloaded,
             deleted: summary.deleted,
@@ -169,7 +167,6 @@ impl FileSyncSummaryView {
             failures: summary.failures,
             state,
             run_id: summary.run_id.clone(),
-            file_library_id: summary.file_library_id.clone(),
             updated_at: summary.updated_at,
         })
     }
@@ -214,9 +211,7 @@ impl SyncCompositeFlags {
         let setup_blocked = matches!(db, DatabaseSyncStatus::NeedsSetup)
             || matches!(
                 file,
-                FileSyncStatus::NeedsRecheck
-                    | FileSyncStatus::InitializationRequired
-                    | FileSyncStatus::UnidentifiedRemote
+                FileSyncStatus::NeedsRecheck | FileSyncStatus::InitializationRequired
             );
         let running =
             matches!(db, DatabaseSyncStatus::Syncing) || matches!(file, FileSyncStatus::Syncing);
@@ -308,12 +303,12 @@ mod tests {
     use super::*;
     use models::file_sync::FileSyncSummary;
 
-    // ---------- FileLibraryPreflight → FileSyncStatus 一一映射 ----------
+    // ---------- FilePreflight → FileSyncStatus 一一映射 ----------
 
     #[test]
     fn file_sync_status_mapping_drops_sensitive_payloads() {
         // 原始错误信息不得进入状态
-        let errored = FileSyncStatus::from_preflight(&FileLibraryPreflight::Error(
+        let errored = FileSyncStatus::from_preflight(&FilePreflight::Error(
             "connection refused at /secret/path".to_string(),
         ));
         assert_eq!(
@@ -337,7 +332,6 @@ mod tests {
             FileSyncStatus::Waiting,
             FileSyncStatus::NeedsRecheck,
             FileSyncStatus::InitializationRequired,
-            FileSyncStatus::UnidentifiedRemote,
             FileSyncStatus::Error(FileSyncErrorKind::ListFailed),
             FileSyncStatus::Error(FileSyncErrorKind::SummaryPersistFailed),
         ];
@@ -389,6 +383,7 @@ mod tests {
 
     fn persisted(state: &str, reason: Option<&str>) -> FileSyncSummary {
         FileSyncSummary {
+            problems: Vec::new(),
             uploaded: 1,
             downloaded: 2,
             deleted: 3,
@@ -402,7 +397,7 @@ mod tests {
             state: state.to_string(),
             reason: reason.map(|r| r.to_string()),
             run_id: "run-abcd1234".to_string(),
-            file_library_id: Some("flib-A".to_string()),
+            target_fingerprint: Some("flib-A".to_string()),
             updated_at: 1700000000,
         }
     }
@@ -423,7 +418,6 @@ mod tests {
         assert_eq!(view.unknown_divergence, 9);
         assert_eq!(view.failures, 10);
         assert_eq!(view.run_id, "run-abcd1234");
-        assert_eq!(view.file_library_id.as_deref(), Some("flib-A"));
         assert_eq!(view.updated_at, 1700000000);
     }
 

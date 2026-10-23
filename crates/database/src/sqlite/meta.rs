@@ -1,4 +1,4 @@
-use rusqlite::Result;
+use rusqlite::{OptionalExtension, Result};
 
 use super::Database;
 
@@ -12,19 +12,32 @@ impl Database {
             }
             for table in [
                 "sync_conflicts",
-                "attachment_file_baselines",
-                "attachment_file_conflicts",
-                "attachment_pending_downloads",
-                "file_library_bindings",
+                "file_sync_baselines",
+                "file_sync_conflicts",
+                "file_sync_downloads",
             ] {
                 tx.execute(&format!("DELETE FROM {table}"), [])?;
             }
-            // 保留已完成的 schema 迁移标记，清除所有运行期同步状态。
+            // Explicit developer reset also clears optional archived auxiliary tables.
+            for table in ["file_library_bindings", "attachment_file_baselines", "attachment_file_conflicts", "attachment_pending_downloads"] {
+                let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [table], |row| row.get(0))?;
+                if exists { tx.execute(&format!("DELETE FROM {table}"), [])?; }
+            }
+            // Preserve recovery locations and upgrade markers; files remain on disk.
             tx.execute(
-                "DELETE FROM sync_meta WHERE key <> 'database_sync_state_migrated_v1'",
+                "DELETE FROM sync_meta WHERE key <> 'database_sync_state_migrated_v1' AND key <> 'attachment_file_recovery_index' AND key NOT LIKE 'legacy_file_target:%'",
                 [],
             )?;
             Self::insert_default_data(tx)
+        })
+    }
+
+    pub fn get_sync_meta(&self, key: &str) -> Result<Option<String>> {
+        self.with_conn(|conn| {
+            conn.query_row("SELECT value FROM sync_meta WHERE key=?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()
         })
     }
 

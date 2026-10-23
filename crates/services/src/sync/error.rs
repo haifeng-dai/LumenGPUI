@@ -2,6 +2,8 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyncError {
     Busy,
+    DocumentOpen,
+    RecoveryRequired,
     Cancelled,
     SetupRequired,
     TargetChanged,

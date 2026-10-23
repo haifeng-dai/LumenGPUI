@@ -1,40 +1,7 @@
 use anyhow::{Result, anyhow};
-use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-
-/// 远端文件资料库标识
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileLibraryIdentity {
-    pub protocol_version: u32,
-    pub file_library_id: String,
-    pub created_at: i64,
-}
-
-/// 严格解析并校验 FileLibraryIdentity JSON 字符串。
-///
-/// 要求：
-/// - JSON 包含 protocol_version、file_library_id、created_at；
-/// - 历史 database_library_id 等额外字段忽略，不再绑定数据库；
-/// - protocol_version 必须为 1；
-/// - file_library_id 必须为规范小写连字符 UUID；
-/// - created_at 必须为 JSON 整数。
-pub fn parse_file_library_identity_json(json_str: &str) -> anyhow::Result<FileLibraryIdentity> {
-    let identity: FileLibraryIdentity = serde_json::from_str(json_str)
-        .map_err(|e| anyhow::anyhow!("invalid file library identity JSON format: {e}"))?;
-
-    if identity.protocol_version != 1 {
-        return Err(anyhow::anyhow!(
-            "unsupported protocol version {}, expected 1",
-            identity.protocol_version
-        ));
-    }
-
-    validate_canonical_uuid(&identity.file_library_id, "file_library_id")?;
-
-    Ok(identity)
-}
 
 /// 校验字符串是否为规范小写 UUID
 pub fn validate_canonical_uuid(s: &str, field_name: &str) -> anyhow::Result<()> {
@@ -55,14 +22,6 @@ pub fn validate_canonical_uuid(s: &str, field_name: &str) -> anyhow::Result<()> 
         ));
     }
     Ok(())
-}
-
-/// 文件资料库探测结果
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LibraryInspection {
-    MissingEmpty,
-    MissingNonEmpty,
-    Present(FileLibraryIdentity),
 }
 
 /// 远端对象条目
@@ -130,14 +89,18 @@ pub trait AttachmentBackend: Send + Sync {
     /// 测试连接是否可用
     fn test_connection(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 
-    /// 探测文件资料库身份
-    fn inspect_library(&self) -> Pin<Box<dyn Future<Output = Result<LibraryInspection>> + Send>>;
+    /// Create/verify object directories only after an explicit target confirmation.
+    fn prepare_target(&self) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+        Box::pin(async { anyhow::bail!("Unsupported target preparation") })
+    }
 
-    /// 初始化文件资料库（创建 identity 与 objects 目录）
-    fn initialize_library(
+    /// Read-only compatibility fingerprint for importing local legacy records.
+    fn legacy_configuration_fingerprint(
         &self,
-        identity: FileLibraryIdentity,
-    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send>>;
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>>> + Send>> {
+        let fingerprint = self.configuration_fingerprint();
+        Box::pin(async move { fingerprint.await.map(Some) })
+    }
 
     /// 列出所有对象
     fn list_objects(&self) -> Pin<Box<dyn Future<Output = Result<Vec<RemoteObjectEntry>>> + Send>>;
@@ -200,129 +163,6 @@ pub trait AttachmentBackend: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn file_library_identity_accepts_valid_v1_shape() {
-        let valid_json = r#"{
-            "protocol_version": 1,
-            "file_library_id": "550e8400-e29b-41d4-a716-446655440000",
-            "database_library_id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
-            "created_at": 1700000000
-        }"#;
-        let identity = parse_file_library_identity_json(valid_json).unwrap();
-        assert_eq!(identity.protocol_version, 1);
-        assert_eq!(
-            identity.file_library_id,
-            "550e8400-e29b-41d4-a716-446655440000"
-        );
-        assert_eq!(identity.created_at, 1700000000);
-    }
-
-    #[test]
-    fn file_library_identity_rejects_missing_fields() {
-        // Missing created_at
-        let json = r#"{
-            "protocol_version": 1,
-            "file_library_id": "550e8400-e29b-41d4-a716-446655440000",
-            "database_library_id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
-        }"#;
-        assert!(parse_file_library_identity_json(json).is_err());
-    }
-
-    #[test]
-    fn file_library_identity_accepts_legacy_database_binding() {
-        let json = r#"{
-            "protocol_version": 1,
-            "file_library_id": "550e8400-e29b-41d4-a716-446655440000",
-            "database_library_id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
-            "created_at": 1700000000,
-            "extra_field": "disallowed"
-        }"#;
-        assert!(parse_file_library_identity_json(json).is_ok());
-    }
-
-    #[test]
-    fn file_library_identity_rejects_unsupported_version() {
-        let json = r#"{
-            "protocol_version": 2,
-            "file_library_id": "550e8400-e29b-41d4-a716-446655440000",
-            "database_library_id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
-            "created_at": 1700000000
-        }"#;
-        assert!(parse_file_library_identity_json(json).is_err());
-    }
-
-    #[test]
-    fn file_library_identity_rejects_non_canonical_uuid() {
-        // Uppercase
-        let json_upper = r#"{
-            "protocol_version": 1,
-            "file_library_id": "550E8400-E29B-41D4-A716-446655440000",
-            "database_library_id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
-            "created_at": 1700000000
-        }"#;
-        assert!(parse_file_library_identity_json(json_upper).is_err());
-
-        // Non-UUID string
-        let json_invalid = r#"{
-            "protocol_version": 1,
-            "file_library_id": "not-a-uuid",
-            "database_library_id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
-            "created_at": 1700000000
-        }"#;
-        assert!(parse_file_library_identity_json(json_invalid).is_err());
-
-        // With whitespace
-        let json_ws = r#"{
-            "protocol_version": 1,
-            "file_library_id": " 550e8400-e29b-41d4-a716-446655440000 ",
-            "database_library_id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
-            "created_at": 1700000000
-        }"#;
-        assert!(parse_file_library_identity_json(json_ws).is_err());
-    }
-
-    #[test]
-    fn file_library_identity_rejects_invalid_types() {
-        // created_at as string
-        let json_str_time = r#"{
-            "protocol_version": 1,
-            "file_library_id": "550e8400-e29b-41d4-a716-446655440000",
-            "database_library_id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
-            "created_at": "1700000000"
-        }"#;
-        assert!(parse_file_library_identity_json(json_str_time).is_err());
-
-        // created_at as float
-        let json_float_time = r#"{
-            "protocol_version": 1,
-            "file_library_id": "550e8400-e29b-41d4-a716-446655440000",
-            "database_library_id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
-            "created_at": 1700000000.5
-        }"#;
-        assert!(parse_file_library_identity_json(json_float_time).is_err());
-    }
-
-    #[test]
-    fn file_library_identity_and_remote_object_entry_have_clean_structures() {
-        let identity = FileLibraryIdentity {
-            protocol_version: 1,
-            file_library_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
-            created_at: 1700000000,
-        };
-        let json = serde_json::to_string(&identity).unwrap();
-        let decoded: FileLibraryIdentity = parse_file_library_identity_json(&json).unwrap();
-        assert_eq!(identity, decoded);
-
-        let entry = RemoteObjectEntry {
-            object_key: "objects/v1/a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11".to_string(),
-            remote_version: "etag-abc".to_string(),
-        };
-        assert_eq!(
-            entry.object_key,
-            "objects/v1/a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"
-        );
-    }
 
     #[test]
     fn validate_canonical_object_key_validations() {
