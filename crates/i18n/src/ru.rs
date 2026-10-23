@@ -32,6 +32,18 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncRecheckRequired => "Необходимо повторно проверить синхронизацию вложений",
         I18nKey::SyncCancelled => "Ожидание отменено",
 
+        I18nKey::SyncReplaceLocalWithRemote => "Заменить локальные данные удалёнными",
+        I18nKey::SyncReplaceRemoteWithLocal => "Заменить удалённые данные локальными",
+        I18nKey::SyncConfirmReplacement => "Подтвердить замену данных",
+        I18nKey::SyncReplacementSavedTarget => {
+            "Используется сохранённое хранилище. Сначала включите и сохраните соответствующие настройки синхронизации."
+        }
+        I18nKey::SyncSaveBeforeReplacement => {
+            "Сохраните и включите настройки синхронизации и дождитесь их применения."
+        }
+        I18nKey::WebDavAttachmentsOnly => {
+            "WebDAV синхронизирует только файлы вложений. На новом устройстве сначала подключите базу метаданных или импортируйте резервную копию библиотеки."
+        }
         I18nKey::SyncQueued => "Ожидание завершения предыдущей синхронизации",
         I18nKey::SyncCancelWaiting => "Отменить ожидание",
         I18nKey::SyncChooseDirection => "Выбрать направление",

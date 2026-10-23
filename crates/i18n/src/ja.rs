@@ -30,6 +30,18 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncRecheckRequired => "添付ファイルの同期状態を再確認してください",
         I18nKey::SyncCancelled => "待機をキャンセルしました",
 
+        I18nKey::SyncReplaceLocalWithRemote => "リモートでローカルを置換",
+        I18nKey::SyncReplaceRemoteWithLocal => "ローカルでリモートを置換",
+        I18nKey::SyncConfirmReplacement => "同期の置換を確認",
+        I18nKey::SyncReplacementSavedTarget => {
+            "保存済みの同期先を使用します。先に該当する設定を有効にして保存してください。"
+        }
+        I18nKey::SyncSaveBeforeReplacement => {
+            "同期設定を保存して有効にし、適用されるまでお待ちください。"
+        }
+        I18nKey::WebDavAttachmentsOnly => {
+            "WebDAV は添付ファイルのみ同期します。新しい端末では、先にメタデータベースに接続するか文献庫のバックアップをインポートしてください。"
+        }
         I18nKey::SyncQueued => "先行する同期処理の完了を待機中",
         I18nKey::SyncCancelWaiting => "待機をキャンセル",
         I18nKey::SyncChooseDirection => "同期方向を選択",

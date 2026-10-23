@@ -30,6 +30,18 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncRecheckRequired => "첨부 파일 동기화 상태를 다시 확인하세요",
         I18nKey::SyncCancelled => "대기가 취소되었습니다",
 
+        I18nKey::SyncReplaceLocalWithRemote => "원격으로 로컬 교체",
+        I18nKey::SyncReplaceRemoteWithLocal => "로컬로 원격 교체",
+        I18nKey::SyncConfirmReplacement => "동기화 교체 확인",
+        I18nKey::SyncReplacementSavedTarget => {
+            "저장된 동기화 대상을 사용합니다. 먼저 해당 설정을 활성화하고 저장하세요."
+        }
+        I18nKey::SyncSaveBeforeReplacement => {
+            "해당 동기화 설정을 저장하고 활성화한 후 적용될 때까지 기다리세요."
+        }
+        I18nKey::WebDavAttachmentsOnly => {
+            "WebDAV는 첨부 파일만 동기화합니다. 새 기기에서는 먼저 메타데이터 데이터베이스에 연결하거나 문헌 라이브러리 백업을 가져오세요."
+        }
         I18nKey::SyncQueued => "이전 동기화 작업 완료 대기 중",
         I18nKey::SyncCancelWaiting => "대기 취소",
         I18nKey::SyncChooseDirection => "동기화 방향 선택",

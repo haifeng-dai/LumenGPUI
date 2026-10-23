@@ -129,12 +129,12 @@ impl Database {
                  LEFT JOIN literature_tags lt ON t.id = lt.tag_id AND lt.is_deleted = 0
                  WHERE t.is_deleted = 0
                    AND (lt.literature_id IS NULL OR lt.literature_id NOT IN (
-                       SELECT literature_id FROM literature_folders WHERE folder_id = 'trash' AND is_deleted = 0
+                       SELECT literature_id FROM literature_folders WHERE folder_id = ?1 AND is_deleted = 0
                    ))
                  GROUP BY t.id
                  ORDER BY count DESC, t.name ASC",
             )?;
-            let tag_iter = stmt.query_map([], |row| {
+            let tag_iter = stmt.query_map([models::ids::FOLDER_TRASH], |row| {
                 let tag = Tag {
                     id: row.get(0)?,
                     name: row.get(1)?,

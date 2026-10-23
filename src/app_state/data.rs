@@ -90,8 +90,8 @@ impl DataStore {
 
         let mut all_items: Vec<Arc<FeedItem>> = Vec::new();
         for feed in &self.feeds {
-            if feed.id != "all_subs"
-                && feed.id != "unread"
+            if feed.id != models::ids::FEED_ALL
+                && feed.id != models::ids::FEED_UNREAD
                 && let Ok(items) = self.db.get_feed_items_by_feed(&feed.id)
             {
                 all_items.extend(items.into_iter().map(Arc::new));
@@ -119,9 +119,15 @@ impl DataStore {
 
     /// 遍历 `literatures` 统计每个文件夹的文献数量
     fn update_folder_counts(&mut self) {
-        let has_all = self.folders.iter().any(|f| f.id == "all");
-        let has_uncat = self.folders.iter().any(|f| f.id == "uncategorized");
-        let has_trash = self.folders.iter().any(|f| f.id == "trash");
+        let has_all = self.folders.iter().any(|f| f.id == models::ids::FOLDER_ALL);
+        let has_uncat = self
+            .folders
+            .iter()
+            .any(|f| f.id == models::ids::FOLDER_UNCATEGORIZED);
+        let has_trash = self
+            .folders
+            .iter()
+            .any(|f| f.id == models::ids::FOLDER_TRASH);
         debug!(
             "[DataStore::update_folder_counts] 开始计数: literatures={}, folders={}, has_all={}, has_uncat={}, has_trash={}",
             self.literatures.len(),
@@ -140,8 +146,13 @@ impl DataStore {
         let mut uncategorized_count: usize = 0;
 
         for lit in &self.literatures {
-            if lit.folder_ids.contains(&"trash".to_string()) {
-                *counts.entry("trash".to_string()).or_insert(0) += 1;
+            if lit
+                .folder_ids
+                .contains(&models::ids::FOLDER_TRASH.to_string())
+            {
+                *counts
+                    .entry(models::ids::FOLDER_TRASH.to_string())
+                    .or_insert(0) += 1;
                 continue;
             }
             all_count += 1;
@@ -160,10 +171,18 @@ impl DataStore {
             }
         }
 
-        if let Some(all) = self.folders.iter_mut().find(|f| f.id == "all") {
+        if let Some(all) = self
+            .folders
+            .iter_mut()
+            .find(|f| f.id == models::ids::FOLDER_ALL)
+        {
             Arc::make_mut(all).literature_count = all_count;
         }
-        if let Some(uncat) = self.folders.iter_mut().find(|f| f.id == "uncategorized") {
+        if let Some(uncat) = self
+            .folders
+            .iter_mut()
+            .find(|f| f.id == models::ids::FOLDER_UNCATEGORIZED)
+        {
             Arc::make_mut(uncat).literature_count = uncategorized_count;
         }
 
@@ -199,10 +218,10 @@ impl DataStore {
 
         for feed in &mut self.feeds {
             let f = Arc::make_mut(feed);
-            if f.id == "all_subs" {
+            if f.id == models::ids::FEED_ALL {
                 f.total_count = all_total;
                 f.unread_count = all_unread;
-            } else if f.id == "unread" {
+            } else if f.id == models::ids::FEED_UNREAD {
                 f.total_count = all_unread;
                 f.unread_count = all_unread;
             } else {

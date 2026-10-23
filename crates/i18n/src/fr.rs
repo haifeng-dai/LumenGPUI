@@ -34,6 +34,18 @@ pub fn translate(key: I18nKey) -> &'static str {
         }
         I18nKey::SyncCancelled => "Attente annulée",
 
+        I18nKey::SyncReplaceLocalWithRemote => "Remplacer le local par le distant",
+        I18nKey::SyncReplaceRemoteWithLocal => "Remplacer le distant par le local",
+        I18nKey::SyncConfirmReplacement => "Confirmer le remplacement",
+        I18nKey::SyncReplacementSavedTarget => {
+            "Utilise la destination enregistrée. Activez et enregistrez les paramètres correspondants avant tout remplacement."
+        }
+        I18nKey::SyncSaveBeforeReplacement => {
+            "Enregistrez et activez les paramètres de synchronisation, puis attendez leur application."
+        }
+        I18nKey::WebDavAttachmentsOnly => {
+            "WebDAV synchronise uniquement les fichiers joints. Sur un nouvel appareil, connectez la base de métadonnées ou importez une sauvegarde de bibliothèque au préalable."
+        }
         I18nKey::SyncQueued => "En attente de la synchronisation précédente",
         I18nKey::SyncCancelWaiting => "Annuler l’attente",
         I18nKey::SyncChooseDirection => "Choisir le sens",

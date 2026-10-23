@@ -432,29 +432,29 @@ impl Database {
         conn.execute(
                 "INSERT OR IGNORE INTO folders (id, name, folder_type, parent_id, is_dirty, is_deleted, version, created_at, updated_at)
                  VALUES (?1, ?2, ?3, NULL, 1, 0, 1, ?4, ?4)",
-                params!["all", "All Literature", "all", now],
+                params![models::ids::FOLDER_ALL, "All Literature", "all", now],
             )?;
         conn.execute(
                 "INSERT OR IGNORE INTO folders (id, name, folder_type, parent_id, is_dirty, is_deleted, version, created_at, updated_at)
                  VALUES (?1, ?2, ?3, NULL, 1, 0, 1, ?4, ?4)",
-                params!["uncategorized", "Uncategorized", "uncategorized", now],
+                params![models::ids::FOLDER_UNCATEGORIZED, "Uncategorized", "uncategorized", now],
             )?;
         conn.execute(
                 "INSERT OR IGNORE INTO folders (id, name, folder_type, parent_id, is_dirty, is_deleted, version, created_at, updated_at)
                  VALUES (?1, ?2, ?3, NULL, 1, 0, 1, ?4, ?4)",
-                params!["trash", "Trash", "trash", now],
+                params![models::ids::FOLDER_TRASH, "Trash", "trash", now],
             )?;
 
         // 内置订阅源
         conn.execute(
                 "INSERT OR IGNORE INTO feeds (id, name, feed_type, url, update_interval, is_dirty, is_deleted, version, created_at, updated_at)
                  VALUES (?1, ?2, ?3, NULL, 24, 1, 0, 1, ?4, ?4)",
-                params!["all_subs", "All Subscriptions", "rss", now],
+                params![models::ids::FEED_ALL, "All Subscriptions", "rss", now],
             )?;
         conn.execute(
                 "INSERT OR IGNORE INTO feeds (id, name, feed_type, url, update_interval, is_dirty, is_deleted, version, created_at, updated_at)
                  VALUES (?1, ?2, ?3, NULL, 24, 1, 0, 1, ?4, ?4)",
-                params!["unread", "Unread", "rss", now],
+                params![models::ids::FEED_UNREAD, "Unread", "rss", now],
             )?;
 
         debug!("默认数据初始化完成");

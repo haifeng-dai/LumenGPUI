@@ -145,6 +145,7 @@ impl SettingsWindow {
         let content = sync_setup_content(
             target,
             pending.error.clone(),
+            None,
             self.app.current_language(),
             move |use_local, window, cx| {
                 if let Some(settings) = settings.upgrade() {

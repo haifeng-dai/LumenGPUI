@@ -120,12 +120,15 @@ pub fn get_folder_literatures<'a>(
             Vec::new()
         }
     } else if let Some(folder_id) = selected_folder_id.as_ref() {
-        let v: Vec<&Arc<Literature>> = if folder_id == "all" {
+        let v: Vec<&Arc<Literature>> = if folder_id == models::ids::FOLDER_ALL {
             literatures
                 .iter()
-                .filter(|lit| !lit.folder_ids.contains(&"trash".to_string()))
+                .filter(|lit| {
+                    !lit.folder_ids
+                        .contains(&models::ids::FOLDER_TRASH.to_string())
+                })
                 .collect()
-        } else if folder_id == "uncategorized" {
+        } else if folder_id == models::ids::FOLDER_UNCATEGORIZED {
             literatures
                 .iter()
                 .filter(|lit| lit.folder_ids.is_empty())
@@ -154,9 +157,9 @@ pub fn get_feed_items<'a>(
     selected_feed_id: &Option<String>,
 ) -> Vec<&'a Arc<FeedItem>> {
     let result = if let Some(feed_id) = selected_feed_id.as_ref() {
-        if feed_id == "all_subs" {
+        if feed_id == models::ids::FEED_ALL {
             feed_items.iter().collect()
-        } else if feed_id == "unread" {
+        } else if feed_id == models::ids::FEED_UNREAD {
             feed_items.iter().filter(|s| !s.is_read).collect()
         } else {
             feed_items

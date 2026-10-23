@@ -71,7 +71,7 @@ impl SubscriptionPanel {
                     cx.stop_propagation();
                     this.select_feed(id_str_right.clone(), cx);
                     // 仅「所有订阅」行弹右键菜单（更新所有订阅）；「未读」行只选中
-                    if id_str_right == "all_subs"
+                    if id_str_right == models::ids::FEED_ALL
                         && let Some(mw) = this.parent_view.upgrade()
                     {
                         let pos = event.position;
@@ -238,9 +238,9 @@ impl Render for SubscriptionPanel {
         feeds.sort_by(|a, b| {
             // 将 static items (all_subs, unread) 保持在原位或通过 loop logic 处理，
             // 这里的 feeds 包含所有 feeds，所以我们需要对非 static items 排序
-            if a.id == "all_subs" || a.id == "unread" {
+            if a.id == models::ids::FEED_ALL || a.id == models::ids::FEED_UNREAD {
                 std::cmp::Ordering::Less
-            } else if b.id == "all_subs" || b.id == "unread" {
+            } else if b.id == models::ids::FEED_ALL || b.id == models::ids::FEED_UNREAD {
                 std::cmp::Ordering::Greater
             } else {
                 feed_display_name(a)
@@ -265,8 +265,8 @@ impl Render for SubscriptionPanel {
             .border_color(cx.theme().sidebar_border)
             .relative()
             .child({
-                let all_subs_feed = feeds.iter().find(|f| f.id == "all_subs");
-                let unread_feed = feeds.iter().find(|f| f.id == "unread");
+                let all_subs_feed = feeds.iter().find(|f| f.id == models::ids::FEED_ALL);
+                let unread_feed = feeds.iter().find(|f| f.id == models::ids::FEED_UNREAD);
 
                 let all_total = all_subs_feed.map_or(0, |f| f.total_count);
                 let unread_total = unread_feed.map_or(0, |f| f.unread_count);
@@ -286,8 +286,9 @@ impl Render for SubscriptionPanel {
                             }),
                             text: t(I18nKey::AllSubscription, lang).to_string(),
                             count: all_total.to_string(),
-                            is_selected: selected_feed_id.as_ref() == Some(&"all_subs".to_string()),
-                            id: "all_subs".to_string(),
+                            is_selected: selected_feed_id.as_ref()
+                                == Some(&models::ids::FEED_ALL.to_string()),
+                            id: models::ids::FEED_ALL.to_string(),
                             theme: theme.clone(),
                         },
                         cx,
@@ -302,8 +303,9 @@ impl Render for SubscriptionPanel {
                             }),
                             text: t(I18nKey::Unread, lang).to_string(),
                             count: unread_total.to_string(),
-                            is_selected: selected_feed_id.as_ref() == Some(&"unread".to_string()),
-                            id: "unread".to_string(),
+                            is_selected: selected_feed_id.as_ref()
+                                == Some(&models::ids::FEED_UNREAD.to_string()),
+                            id: models::ids::FEED_UNREAD.to_string(),
                             theme: theme.clone(),
                         },
                         cx,
@@ -320,7 +322,10 @@ impl Render for SubscriptionPanel {
                             .children(
                                 feeds
                                     .into_iter()
-                                    .filter(|f| f.id != "all_subs" && f.id != "unread")
+                                    .filter(|f| {
+                                        f.id != models::ids::FEED_ALL
+                                            && f.id != models::ids::FEED_UNREAD
+                                    })
                                     .map(|feed| {
                                         self.render_feed_item(
                                             feed,

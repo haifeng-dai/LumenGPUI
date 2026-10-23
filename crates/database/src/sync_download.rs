@@ -785,12 +785,78 @@ fn canonical_remote_payload(
     })
 }
 
+/// Shared structural UUID contract for SQLite and MySQL write boundaries.
+/// Returns a field name only, never payload contents or credentials.
+pub fn invalid_uuid_field(payload: &JsonValue) -> Option<&'static str> {
+    for field in [
+        "id",
+        "literature_id",
+        "publication_id",
+        "author_id",
+        "folder_id",
+        "tag_id",
+        "feed_id",
+        "parent_id",
+        "source_id",
+        "target_id",
+    ] {
+        if let Some(value) = payload.get(field).filter(|v| field == "id" || !v.is_null())
+            && value
+                .as_str()
+                .is_none_or(|id| uuid::Uuid::parse_str(id).is_err())
+        {
+            return Some(field);
+        }
+    }
+    if let Some(value) = payload.get("document_id")
+        && value.as_str().is_none_or(|doc| {
+            doc.split("::").count() > 2
+                || doc
+                    .split("::")
+                    .any(|part| uuid::Uuid::parse_str(part).is_err())
+        })
+    {
+        return Some("document_id");
+    }
+    if let Some(value) = payload.get("authors").filter(|v| !v.is_null()) {
+        let parsed = if let Some(text) = value.as_str() {
+            match serde_json::from_str::<JsonValue>(text) {
+                Ok(v) => v,
+                Err(_) => return Some("authors"),
+            }
+        } else {
+            value.clone()
+        };
+        if parsed.as_array().is_none_or(|list| {
+            list.iter().any(|a| {
+                a.get("id")
+                    .and_then(JsonValue::as_str)
+                    .is_none_or(|id| uuid::Uuid::parse_str(id).is_err())
+            })
+        }) {
+            return Some("authors");
+        }
+    }
+    None
+}
+
 fn validate_remote_columns(
     record: &RemoteRecord,
     batch_index: usize,
     canon_obj: &serde_json::Map<String, JsonValue>,
 ) -> rusqlite::Result<()> {
     let entity = record.entity_type;
+    if let Some(field) = invalid_uuid_field(&JsonValue::Object(canon_obj.clone())) {
+        return Err(RemoteRecordValidationError {
+            entity_type: entity,
+            batch_index,
+            reason: "invalid_uuid",
+            kind_encoding: None,
+            rect_presence: None,
+            field: Some(field),
+        }
+        .into());
+    }
     let (_, _, columns) = columns(entity);
     for column in columns {
         if !canon_obj.contains_key(*column) {
@@ -1403,8 +1469,8 @@ mod tests {
             entity_type: SyncEntityType::Annotation,
             version: 2,
             payload: serde_json::json!({
-                "id": "ann-1",
-                "document_id": "doc-1",
+                "id": "306fb20b-2283-4729-b25b-57307e8ea6e4",
+                "document_id": "6bd5192b-22ef-464d-a14c-7d8683a71083",
                 "page": 1,
                 "kind": "Rectangle",
                 "color": "Yellow",
@@ -1424,8 +1490,8 @@ mod tests {
             entity_type: SyncEntityType::Annotation,
             version: 3,
             payload: serde_json::json!({
-                "id": "ann-2",
-                "document_id": "doc-1",
+                "id": "f839487e-f079-4ba2-b28b-1fd1b02d04bb",
+                "document_id": "6bd5192b-22ef-464d-a14c-7d8683a71083",
                 "page": 2,
                 "kind": {"Rectangle": {"x": 5.0, "y": 6.0, "w": 7.0, "h": 8.0}},
                 "color": "Blue",
@@ -1453,7 +1519,7 @@ mod tests {
     fn annotation_validation_errors_give_descriptive_reasons() {
         let missing_rect = serde_json::json!({
             "id": "ann-bad-1",
-            "document_id": "doc-1",
+            "document_id": "6bd5192b-22ef-464d-a14c-7d8683a71083",
             "page": 1,
             "kind": "Rectangle",
             "color": "Red",
@@ -1473,7 +1539,7 @@ mod tests {
 
         let highlight_with_rect = serde_json::json!({
             "id": "ann-bad-2",
-            "document_id": "doc-1",
+            "document_id": "6bd5192b-22ef-464d-a14c-7d8683a71083",
             "page": 1,
             "kind": "Highlight",
             "color": "Green",
@@ -1493,7 +1559,7 @@ mod tests {
 
         let mismatch_rect = serde_json::json!({
             "id": "ann-bad-3",
-            "document_id": "doc-1",
+            "document_id": "6bd5192b-22ef-464d-a14c-7d8683a71083",
             "page": 1,
             "kind": {"Rectangle": {"x": 1.0, "y": 2.0, "w": 3.0, "h": 4.0}},
             "color": "Purple",
@@ -1520,7 +1586,7 @@ mod tests {
             entity_type: SyncEntityType::Tag,
             version: 1,
             payload: serde_json::json!({
-                "id": "tag-good",
+                "id": "a78a3f31-37f5-45ab-9cea-a2e63d1f8b2b",
                 "name": "Rust",
                 "color": "#fff",
                 "is_deleted": false,
@@ -1534,7 +1600,7 @@ mod tests {
             version: 1,
             payload: serde_json::json!({
                 "id": "ann-bad",
-                "document_id": "doc-1",
+                "document_id": "6bd5192b-22ef-464d-a14c-7d8683a71083",
                 "page": 1,
                 "kind": "UnknownKind",
                 "color": "Yellow",
@@ -1560,8 +1626,12 @@ mod tests {
         assert!(err_msg.contains("reason=unknown_annotation_kind"));
         let tag_exists = db
             .with_conn(|conn| {
-                conn.query_row("SELECT id FROM tags WHERE id='tag-good'", [], |_| Ok(()))
-                    .optional()
+                conn.query_row(
+                    "SELECT id FROM tags WHERE id='a78a3f31-37f5-45ab-9cea-a2e63d1f8b2b'",
+                    [],
+                    |_| Ok(()),
+                )
+                .optional()
             })
             .unwrap();
         assert!(tag_exists.is_none());
@@ -1571,7 +1641,7 @@ mod tests {
     fn invalid_field_types_and_overflows_are_rejected_without_silent_truncation() {
         let page_overflow = serde_json::json!({
             "id": "ann-overflow-1",
-            "document_id": "doc-1",
+            "document_id": "6bd5192b-22ef-464d-a14c-7d8683a71083",
             "page": 70000,
             "kind": "Highlight",
             "color": "Yellow",
@@ -1592,7 +1662,7 @@ mod tests {
 
         let version_overflow = serde_json::json!({
             "id": "ann-overflow-2",
-            "document_id": "doc-1",
+            "document_id": "6bd5192b-22ef-464d-a14c-7d8683a71083",
             "page": 1,
             "kind": "Highlight",
             "color": "Yellow",
@@ -1613,7 +1683,7 @@ mod tests {
 
         let non_string_note = serde_json::json!({
             "id": "ann-bad-note",
-            "document_id": "doc-1",
+            "document_id": "6bd5192b-22ef-464d-a14c-7d8683a71083",
             "page": 1,
             "kind": "Highlight",
             "color": "Yellow",
@@ -1637,7 +1707,7 @@ mod tests {
     fn is_deleted_accepts_bool_and_zero_one_numbers_and_rejects_others() {
         let base = serde_json::json!({
             "id": "ann-del-test",
-            "document_id": "doc-1",
+            "document_id": "6bd5192b-22ef-464d-a14c-7d8683a71083",
             "page": 1,
             "kind": "Highlight",
             "color": "Yellow",
@@ -1730,17 +1800,25 @@ mod tests {
         let db = Database::new(":memory:").unwrap();
         let local = db.create_tag("local-only", None).unwrap();
         let revision = db.begin_database_setup().unwrap();
-        let batch = vec![tag_record("cloud", 3, "cloud-name")];
+        let batch = vec![tag_record(
+            "896dda52-1362-4192-ba82-e7830e9da4e9",
+            3,
+            "cloud-name",
+        )];
         db.replace_from_remote(&batch, "target", revision).unwrap();
         let tags = db.get_all_tags_with_counts().unwrap();
         assert!(!tags.iter().any(|(tag, _)| tag.id == local.id));
         assert!(
             tags.iter()
-                .any(|(tag, _)| tag.id == "cloud" && tag.name == "cloud-name")
+                .any(|(tag, _)| tag.id == "896dda52-1362-4192-ba82-e7830e9da4e9"
+                    && tag.name == "cloud-name")
         );
         assert_eq!(
-            db.get_download_state(SyncEntityType::Tag, &SyncEntityKey::Id("cloud".into()))
-                .unwrap(),
+            db.get_download_state(
+                SyncEntityType::Tag,
+                &SyncEntityKey::Id("896dda52-1362-4192-ba82-e7830e9da4e9".into())
+            )
+            .unwrap(),
             Some((3, false))
         );
         let state = db.get_local_sync_state().unwrap();

@@ -32,6 +32,18 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncRecheckRequired => "Es necesario revisar la sincronización de adjuntos",
         I18nKey::SyncCancelled => "Espera cancelada",
 
+        I18nKey::SyncReplaceLocalWithRemote => "Reemplazar local con remoto",
+        I18nKey::SyncReplaceRemoteWithLocal => "Reemplazar remoto con local",
+        I18nKey::SyncConfirmReplacement => "Confirmar reemplazo de sincronización",
+        I18nKey::SyncReplacementSavedTarget => {
+            "Usa el destino guardado. Active y guarde los ajustes correspondientes antes de reemplazar datos."
+        }
+        I18nKey::SyncSaveBeforeReplacement => {
+            "Guarde y active los ajustes de sincronización y espere a que se apliquen."
+        }
+        I18nKey::WebDavAttachmentsOnly => {
+            "WebDAV solo sincroniza archivos adjuntos. En un dispositivo nuevo, conecte la base de metadatos o importe una copia de la biblioteca primero."
+        }
         I18nKey::SyncQueued => "Esperando la sincronización anterior",
         I18nKey::SyncCancelWaiting => "Cancelar espera",
         I18nKey::SyncChooseDirection => "Elegir dirección",

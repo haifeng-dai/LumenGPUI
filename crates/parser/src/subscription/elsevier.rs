@@ -4,6 +4,7 @@ use log::{debug, error, info};
 use models::FeedItem;
 use models::constructors::*;
 use quick_xml::{events::Event, reader::Reader};
+use uuid::Uuid;
 
 /// Elsevier RSS 解析器
 ///
@@ -109,11 +110,8 @@ impl ElsevierSubscriptionParser {
                         let journal = source.as_ref().map(|(j, _)| j.as_str());
                         let volume = source.as_ref().map(|(_, v)| v.as_str());
 
-                        // 从 URL 中提取 PII 作为 ID
-                        let item_id = extract_pii_from_url(&url);
-
                         let mut item = create_feed_item(
-                            item_id,
+                            Uuid::new_v4().to_string(),
                             text::clean_title(&title),
                             feed_id.to_string(),
                         );
@@ -140,7 +138,7 @@ impl ElsevierSubscriptionParser {
                             }
                         }
 
-                        debug!("解析到 Elsevier 条目: {} (PII: {})", item.title, item.id);
+                        debug!("解析到 Elsevier 条目: {} (ID: {})", item.title, item.id);
                         items.push(item);
                     }
                     current_tag.clear();
@@ -211,23 +209,6 @@ fn extract_authors(description: &str) -> Option<Vec<String>> {
             .filter(|s| !s.is_empty())
             .collect(),
     )
-}
-
-/// 从 URL 中提取 PII ID
-fn extract_pii_from_url(url: &str) -> String {
-    // URL 格式: https://www.sciencedirect.com/science/article/pii/S0005109826000300
-    if let Some(start) = url.find("/pii/") {
-        let rest = &url[start + 5..]; // "/pii/" 的长度是 5
-        // 提取 PII ID (直到 ? 或路径结束)
-        if let Some(end) = rest.find('?') {
-            rest[..end].trim().to_string()
-        } else {
-            rest.trim().to_string()
-        }
-    } else {
-        // 如果没有 PII，使用 URL 作为 ID
-        url.trim().to_string()
-    }
 }
 
 /// 把 Text / CData 事件的文本按当前标签写入对应字段（两者逻辑完全一致）。

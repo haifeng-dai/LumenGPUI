@@ -85,28 +85,22 @@ impl Database {
     pub fn export_snapshot(&self) -> Result<LibraryExportSnapshot> {
         debug!("数据库: 构建导出快照");
         self.with_conn(|conn| {
-            let mut snap = LibraryExportSnapshot::default();
-            snap.literatures = read_literatures(conn)?;
-            snap.publications = read_publications(conn)?;
-            snap.authors = read_authors(conn)?;
-            snap.literature_authors = read_literature_authors(conn)?;
-            snap.folders = read_folders(conn)?;
-            snap.literature_folders = read_literature_folders(conn)?;
-            snap.tags = read_tags(conn)?;
-            snap.literature_tags = read_literature_tags(conn)?;
-            snap.attachments_raw = read_attachments(conn)?;
-            snap.annotations_raw = read_annotations(conn)?;
-            snap.literature_notes = read_notes(conn)?;
-            snap.citations = read_citations(conn)?;
-            snap.feeds = read_feeds(conn)?;
-            snap.feed_items = read_feed_items(conn)?;
-            debug!(
-                "数据库: 导出快照完成 lits={} atts={} anns={}",
-                snap.literatures.len(),
-                snap.attachments_raw.len(),
-                snap.annotations_raw.len()
-            );
-            Ok(snap)
+            Ok(LibraryExportSnapshot {
+                literatures: read_literatures(conn)?,
+                publications: read_publications(conn)?,
+                authors: read_authors(conn)?,
+                literature_authors: read_literature_authors(conn)?,
+                folders: read_folders(conn)?,
+                literature_folders: read_literature_folders(conn)?,
+                tags: read_tags(conn)?,
+                literature_tags: read_literature_tags(conn)?,
+                attachments_raw: read_attachments(conn)?,
+                annotations_raw: read_annotations(conn)?,
+                literature_notes: read_notes(conn)?,
+                citations: read_citations(conn)?,
+                feeds: read_feeds(conn)?,
+                feed_items: read_feed_items(conn)?,
+            })
         })
     }
 }
@@ -458,31 +452,11 @@ fn read_feed_items(conn: &Connection) -> Result<Vec<FeedItemExportRow>> {
     rows.collect()
 }
 
-/// 供测试与 services 使用：从快照汇总计数（未过滤前）
-#[allow(dead_code)]
-pub(crate) fn snapshot_raw_counts(snap: &LibraryExportSnapshot) -> models::ExportCounts {
-    models::ExportCounts {
-        literatures: snap.literatures.len(),
-        authors: snap.authors.len(),
-        publications: snap.publications.len(),
-        tags: snap.tags.len(),
-        folders: snap.folders.len(),
-        attachments: snap.attachments_raw.len(),
-        annotations: snap.annotations_raw.len(),
-        literature_notes: snap.literature_notes.len(),
-        citations: snap.citations.len(),
-        feeds: snap.feeds.len(),
-        feed_items: snap.feed_items.len(),
-        ..Default::default()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::Database;
     use models::constructors::create_literature;
     use models::{Annotation, AnnotationColor, AnnotationKind, LiteratureType};
-    use std::path::PathBuf;
 
     #[test]
     fn export_snapshot_excludes_soft_deleted() {
@@ -544,6 +518,5 @@ mod tests {
         let snap = db.export_snapshot().unwrap();
         assert_eq!(snap.annotations_raw.len(), 1);
         assert_eq!(snap.annotations_raw[0].document_id, "att-1");
-        let _ = PathBuf::new();
     }
 }

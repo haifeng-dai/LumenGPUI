@@ -3,12 +3,12 @@
 //! services 规划并重写外键后，调用 `import_prepared_library` 盲写。
 //! 词表匹配键：作者 last+first、出版源 name、文件夹 name、标签 name。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use log::{debug, info};
 use models::library_export::{ExportManifest, ImportLookupMaps, PreparedLibraryImport};
 use models::{AnnotationColor, AnnotationKind, Attachment, ImportCounts};
-use rusqlite::{OptionalExtension, Result, params};
+use rusqlite::{Result, params};
 
 use super::Database;
 
@@ -218,9 +218,8 @@ impl Database {
                 let authors: Vec<models::Author> = item
                     .authors
                     .iter()
-                    .enumerate()
-                    .map(|(i, a)| models::Author {
-                        id: format!("{}-a{}", item.id, i),
+                    .map(|a| models::Author {
+                        id: uuid::Uuid::new_v4().to_string(),
                         first_name: a.first_name.clone(),
                         last_name: a.last_name.clone(),
                         middle_name: a.middle_name.clone(),
@@ -412,7 +411,6 @@ impl Database {
             }
 
             debug!("数据库: 导入写入完成 {:?}", counts);
-            let _ = HashMap::<String, String>::new();
             Ok(counts)
         })
     }
@@ -429,18 +427,6 @@ impl Database {
             ));
         }
         Ok(())
-    }
-
-    /// 查找 active 作者（first + last，不比较 middle）
-    pub fn find_author_id_by_full_name(&self, first: &str, last: &str) -> Result<Option<String>> {
-        self.with_conn(|conn| {
-            conn.query_row(
-                "SELECT id FROM authors WHERE first_name = ?1 AND last_name = ?2 AND is_deleted = 0 LIMIT 1",
-                params![first, last],
-                |r| r.get(0),
-            )
-            .optional()
-        })
     }
 }
 
@@ -459,7 +445,7 @@ mod tests {
         assert!(maps.existing_literature_ids.contains("lit-x"));
         // 系统文件夹
         assert!(
-            maps.folders_by_name.contains_key("all")
+            maps.folders_by_name.contains_key(models::ids::FOLDER_ALL)
                 || maps.folders_by_name.contains_key("All Literature")
         );
     }

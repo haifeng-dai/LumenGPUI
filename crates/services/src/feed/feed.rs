@@ -7,9 +7,45 @@ use log::{debug, error, info, warn};
 use models::{Feed, FeedItem};
 use parser::{ElsevierSubscriptionParser, IeeeSubscriptionParser, NatureSubscriptionParser};
 use reqwest::Client;
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use crate::runtime::RUNTIME;
+
+// DOI and source URLs are refresh identities, never database primary keys.
+fn source_doi(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| {
+            v.trim_start_matches("https://doi.org/")
+                .trim_start_matches("http://doi.org/")
+                .trim_start_matches("doi:")
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .filter(|v| !v.is_empty())
+}
+
+fn source_url(value: Option<&str>) -> Option<String> {
+    let value = value?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    // ScienceDirect query parameters can change while the PII remains the same.
+    if let Ok(url) = reqwest::Url::parse(value)
+        && url
+            .host_str()
+            .is_some_and(|host| host == "sciencedirect.com" || host.ends_with(".sciencedirect.com"))
+        && let Some((_, pii)) = url.path().split_once("/pii/")
+        && !pii.is_empty()
+    {
+        return Some(format!("sciencedirect:pii:{}", pii.trim_end_matches('/')));
+    }
+    Some(value.to_string())
+}
 
 /// 单个订阅刷新完成后的结果，用于驱动 UI 逐条通知。
 ///
@@ -89,39 +125,92 @@ impl FeedService {
         Ok(())
     }
 
-    pub fn add_feed_item(&self, db: &Database, mut item: FeedItem) -> Result<()> {
-        let Some(existing) = db.get_feed_item(&item.id)? else {
-            db.insert_feed_item(&item)?;
-            return Ok(());
-        };
-        if existing.feed_id != item.feed_id {
-            return Ok(());
+    fn save_feed_items(db: &Database, feed_id: &str, items: Vec<FeedItem>) -> Result<()> {
+        let (revision, existing) = db.read_feed_refresh(feed_id)?;
+        let mut sources: HashMap<(bool, String), Vec<usize>> = HashMap::new();
+        for (index, item) in existing.iter().enumerate() {
+            for key in source_doi(item.doi.as_deref())
+                .map(|v| (true, v))
+                .into_iter()
+                .chain(source_url(item.url.as_deref()).map(|v| (false, v)))
+            {
+                sources.entry(key).or_default().push(index);
+            }
         }
-        // Parser-created author IDs and timestamps do not indicate a source change.
-        let same_authors = existing
-            .authors
-            .iter()
-            .map(|a| (&a.first_name, &a.middle_name, &a.last_name))
-            .eq(item
+        let mut inserted = Vec::new();
+        let mut updated = Vec::new();
+        let mut seen = HashSet::new();
+        for mut item in items {
+            anyhow::ensure!(
+                item.feed_id == feed_id,
+                "Subscription item belongs to another feed"
+            );
+            let doi = source_doi(item.doi.as_deref());
+            let url = source_url(item.url.as_deref());
+            anyhow::ensure!(
+                doi.is_some() || url.is_some(),
+                "Subscription item has no DOI or URL: feed={feed_id}, title={}",
+                item.title
+            );
+            let keys: Vec<_> = doi
+                .clone()
+                .map(|v| (true, v))
+                .into_iter()
+                .chain(url.clone().map(|v| (false, v)))
+                .collect();
+            anyhow::ensure!(
+                keys.iter().all(|key| !seen.contains(key)),
+                "Duplicate source in subscription response: feed={feed_id}, doi={doi:?}, url={url:?}"
+            );
+            seen.extend(keys.iter().cloned());
+            let matches: HashSet<_> = keys
+                .iter()
+                .filter_map(|key| sources.get(key))
+                .flatten()
+                .copied()
+                .filter(|index| {
+                    let old_doi = source_doi(existing[*index].doi.as_deref());
+                    doi.is_none() || old_doi.is_none() || doi == old_doi
+                })
+                .collect();
+            anyhow::ensure!(
+                matches.len() <= 1,
+                "Ambiguous subscription source: feed={feed_id}, doi={doi:?}, url={url:?}"
+            );
+            let Some(index) = matches.into_iter().next() else {
+                inserted.push(item);
+                continue;
+            };
+            let old = &existing[index];
+            if old.is_deleted {
+                continue;
+            }
+            item.id.clone_from(&old.id);
+            // Parser-created author IDs do not indicate a source metadata change.
+            if old
                 .authors
                 .iter()
-                .map(|a| (&a.first_name, &a.middle_name, &a.last_name)));
-        if same_authors {
-            item.authors = existing.authors.clone();
+                .map(|a| (&a.first_name, &a.middle_name, &a.last_name))
+                .eq(item
+                    .authors
+                    .iter()
+                    .map(|a| (&a.first_name, &a.middle_name, &a.last_name)))
+            {
+                item.authors = old.authors.clone();
+            }
+            let metadata = |v: &FeedItem| {
+                serde_json::json!({
+                    "title":v.title,"authors":v.authors,"year":v.year,"type":v.literature_type,
+                    "journal":v.journal,"publisher":v.publisher,"abstract":v.abstract_text,
+                    "doi":v.doi,"url":v.url,"volume":v.volume,"issue":v.issue,
+                    "pages":v.pages,"published_at":v.published_at
+                })
+            };
+            if metadata(old) != metadata(&item) {
+                updated.push((item, old.version));
+            }
         }
-        let metadata = |v: &FeedItem| {
-            serde_json::json!({
-                "title":v.title,"authors":v.authors,"year":v.year,"type":v.literature_type,
-                "journal":v.journal,"publisher":v.publisher,"abstract":v.abstract_text,
-                "doi":v.doi,"url":v.url,"volume":v.volume,"issue":v.issue,
-                "pages":v.pages,"published_at":v.published_at
-            })
-        };
-        if metadata(&existing) != metadata(&item)
-            && !db.update_feed_item_metadata(&item, existing.version)?
-        {
-            return Err(anyhow!("订阅条目已发生变化，请重新刷新"));
-        }
+        db.apply_feed_refresh(revision, &inserted, &updated)?;
         Ok(())
     }
 }
@@ -211,22 +300,7 @@ impl FeedService {
                         debug!("订阅管理: 解析示例 [{}]: title={}, doi={:?}", i, item.title, item.doi);
                     }
 
-                    // 将项目存入数据库
-                    let mut processed_count = 0;
-                    let mut failed_count = 0;
-                    for item in items {
-                        match FeedService::new().add_feed_item(&db, item) {
-                            Ok(()) => processed_count += 1,
-                            Err(e) => {
-                                warn!("订阅管理: 保存订阅项失败: {e}");
-                                failed_count += 1;
-                            }
-                        }
-                    }
-                    if failed_count > 0 {
-                        return Err(anyhow!("订阅源[{name}]保存失败 {failed_count} 条，成功 {processed_count} 条"));
-                    }
-                    debug!("订阅管理: 已处理 {processed_count} 条订阅项目");
+                    Self::save_feed_items(&db, &feed_id, items)?;
 
                     // 更新 Feed 的最后更新时间与频道标题
                     if let Some(new_time) = source_update_time {
@@ -263,7 +337,7 @@ impl FeedService {
             .get_all_feeds()
             .unwrap_or_default()
             .into_iter()
-            .filter(|f| f.id != "all_subs" && f.id != "unread")
+            .filter(|f| f.id != models::ids::FEED_ALL && f.id != models::ids::FEED_UNREAD)
             .map(|f| f.id)
             .collect();
 
@@ -323,7 +397,7 @@ impl FeedService {
 
                 for feed in feeds {
                     // 跳过内置的虚拟节点
-                    if feed.id == "all_subs" || feed.id == "unread" {
+                    if feed.id == models::ids::FEED_ALL || feed.id == models::ids::FEED_UNREAD {
                         continue;
                     }
 

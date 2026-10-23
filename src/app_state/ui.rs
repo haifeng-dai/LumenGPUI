@@ -26,13 +26,13 @@ pub struct UiState {
 impl UiState {
     pub fn new() -> Self {
         Self {
-            selected_folder_id: Some("all".to_string()),
+            selected_folder_id: Some(models::ids::FOLDER_ALL.to_string()),
             selected_tag_id: None,
             selected_literature_ids: HashSet::new(),
             view_mode: AppViewMode::Library,
             sort_field: SortField::default(),
             sort_order: SortOrder::default(),
-            selected_feed_id: Some("all_subs".to_string()),
+            selected_feed_id: Some(models::ids::FEED_ALL.to_string()),
             selected_feed_item_ids: HashSet::new(),
             menu_folder_expanded: HashSet::new(),
             advanced_search_query: AdvancedSearchQuery::default(),

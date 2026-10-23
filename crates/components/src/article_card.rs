@@ -5,6 +5,8 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 
+type EventHandler<E> = Box<dyn Fn(&E, &mut Window, &mut gpui::App) + 'static>;
+
 /// 文献/订阅条目通用 3 行卡片组件
 #[derive(IntoElement)]
 pub struct ArticleCard {
@@ -17,9 +19,8 @@ pub struct ArticleCard {
     pub is_bold: bool,
     pub top_right: Option<AnyElement>,
     pub bottom_right: Option<AnyElement>,
-    pub on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static>>,
-    pub on_right_mouse_down:
-        Option<Box<dyn Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static>>,
+    pub on_click: Option<EventHandler<ClickEvent>>,
+    pub on_right_mouse_down: Option<EventHandler<MouseDownEvent>>,
 }
 
 impl ArticleCard {

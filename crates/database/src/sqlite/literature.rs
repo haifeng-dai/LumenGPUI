@@ -12,47 +12,6 @@ use uuid::Uuid;
 type AuthorRelationTuple = (String, String, Option<i32>, bool, i32);
 type CommonRelationTuple = (String, String, bool, i32);
 
-#[cfg(test)]
-mod generation_tests {
-    use super::*;
-    use models::Author;
-
-    #[test]
-    fn author_sort_change_advances_relation_generation_only_when_changed() {
-        let db = Database::new(":memory:").unwrap();
-        let author = Author {
-            id: "a".into(),
-            first_name: "A".into(),
-            last_name: "B".into(),
-            middle_name: None,
-            is_dirty: true,
-            is_deleted: false,
-            version: 1,
-            created_at: 0,
-            updated_at: 0,
-        };
-        db.with_conn(|c| { c.execute("INSERT INTO literature_authors (literature_id,author_id,sort_order,is_dirty,is_deleted,version,updated_at) VALUES ('l','a',0,0,0,1,0)", [])?; Database::set_authors(c, "l", &[author.clone()])?; let v: i32 = c.query_row("SELECT version FROM literature_authors", [], |r| r.get(0))?; assert_eq!(v, 1); Database::set_authors(c, "l", &[author])?; c.execute("UPDATE literature_authors SET sort_order=1,is_dirty=0 WHERE literature_id='l'", [])?; Ok(()) }).unwrap();
-        db.with_conn(|c| {
-            let author = Author {
-                id: "a".into(),
-                first_name: "A".into(),
-                last_name: "B".into(),
-                middle_name: None,
-                is_dirty: true,
-                is_deleted: false,
-                version: 1,
-                created_at: 0,
-                updated_at: 0,
-            };
-            Database::set_authors(c, "l", &[author])?;
-            let v: i32 = c.query_row("SELECT version FROM literature_authors", [], |r| r.get(0))?;
-            assert_eq!(v, 2);
-            Ok(())
-        })
-        .unwrap();
-    }
-}
-
 impl Database {
     /// 插入或全量更新文献及其关联关系
     pub fn insert_literature(&self, lit: &Literature) -> Result<()> {
@@ -91,52 +50,6 @@ impl Database {
             Self::set_attachments(tx, &lit.id, &lit.attachments)?;
 
             info!("数据库: 文献 {} 及其关联关系写入成功", lit.id);
-            Ok(())
-        })
-    }
-
-    /// 仅更新 `literatures` 表行 + publication（不碰 authors/tags/folders/attachments 等关联表）。
-    /// 要完整保存文献请用 `insert_literature`。
-    /// 这是 database 层暴露的底层操作，供 services 层统一包装后由上层调用。
-    pub fn update_literature_row(&self, lit: &Literature) -> Result<()> {
-        debug!("数据库: 正在更新文献元数据 (ID: {})", lit.id);
-        self.with_conn(|conn| {
-            // 处理出版源
-            let publication_id = Self::set_publication(conn, lit.publication.as_ref())?;
-
-            let rows = conn.execute(
-                "UPDATE literatures SET
-                    title = ?1, year = ?2, month = ?3, day = ?4, type = ?5, publication_id = ?6,
-                    volume = ?7, issue = ?8, pages = ?9,
-                    abstract_text = ?10, doi = ?11, arxiv_id = ?12, url = ?13,
-                    rating = ?14, updated_at = ?15, is_dirty = 1, version = version + 1
-                WHERE id = ?16",
-                params![
-                    lit.title,
-                    lit.year,
-                    lit.month,
-                    lit.day,
-                    serde_json::to_string(&lit.literature_type)
-                        .unwrap_or_else(|_| "\"article\"".to_string())
-                        .trim_matches('"'),
-                    publication_id,
-                    lit.volume,
-                    lit.issue,
-                    lit.pages,
-                    lit.abstract_text,
-                    lit.doi,
-                    lit.arxiv_id,
-                    lit.url,
-                    lit.rating,
-                    Local::now().timestamp(),
-                    lit.id,
-                ],
-            )?;
-            if rows == 0 {
-                warn!("数据库: 更新文献元数据失败，未找到 ID 为 {} 的记录", lit.id);
-            } else {
-                debug!("数据库: 文献元数据更新完成 (ID: {})", lit.id);
-            }
             Ok(())
         })
     }
@@ -1122,5 +1035,46 @@ impl Database {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::*;
+    use models::Author;
+
+    #[test]
+    fn author_sort_change_advances_relation_generation_only_when_changed() {
+        let db = Database::new(":memory:").unwrap();
+        let author = Author {
+            id: "a".into(),
+            first_name: "A".into(),
+            last_name: "B".into(),
+            middle_name: None,
+            is_dirty: true,
+            is_deleted: false,
+            version: 1,
+            created_at: 0,
+            updated_at: 0,
+        };
+        db.with_conn(|c| { c.execute("INSERT INTO literature_authors (literature_id,author_id,sort_order,is_dirty,is_deleted,version,updated_at) VALUES ('l','a',0,0,0,1,0)", [])?; Database::set_authors(c, "l", std::slice::from_ref(&author))?; let v: i32 = c.query_row("SELECT version FROM literature_authors", [], |r| r.get(0))?; assert_eq!(v, 1); Database::set_authors(c, "l", &[author])?; c.execute("UPDATE literature_authors SET sort_order=1,is_dirty=0 WHERE literature_id='l'", [])?; Ok(()) }).unwrap();
+        db.with_conn(|c| {
+            let author = Author {
+                id: "a".into(),
+                first_name: "A".into(),
+                last_name: "B".into(),
+                middle_name: None,
+                is_dirty: true,
+                is_deleted: false,
+                version: 1,
+                created_at: 0,
+                updated_at: 0,
+            };
+            Database::set_authors(c, "l", &[author])?;
+            let v: i32 = c.query_row("SELECT version FROM literature_authors", [], |r| r.get(0))?;
+            assert_eq!(v, 2);
+            Ok(())
+        })
+        .unwrap();
     }
 }

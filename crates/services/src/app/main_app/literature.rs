@@ -65,10 +65,10 @@ impl MainApp {
 
     /// 内部删除实现，不触发 notify（供批量方法复用）
     fn delete_literature_inner(&self, id: &str) -> Result<()> {
-        let in_trash = self
-            .db
-            .get_literature(id)?
-            .is_some_and(|lit| lit.folder_ids.contains(&"trash".to_string()));
+        let in_trash = self.db.get_literature(id)?.is_some_and(|lit| {
+            lit.folder_ids
+                .contains(&models::ids::FOLDER_TRASH.to_string())
+        });
         if in_trash {
             info!("MainApp: 物理删除文献 (id={id})");
             self.literature_service.delete_literature(
@@ -82,7 +82,7 @@ impl MainApp {
             self.literature_service.set_literature_folders(
                 &self.db,
                 id,
-                vec!["trash".to_string()],
+                vec![models::ids::FOLDER_TRASH.to_string()],
             )?;
         }
         Ok(())
@@ -109,7 +109,7 @@ impl MainApp {
     pub fn empty_trash(&self) -> Result<()> {
         let ids: Vec<String> = self
             .db
-            .get_literatures_by_folder("trash")?
+            .get_literatures_by_folder(models::ids::FOLDER_TRASH)?
             .iter()
             .map(|l| l.id.clone())
             .collect();
@@ -166,8 +166,11 @@ impl MainApp {
     pub fn restore_literature(&self, lit_id: &str, target: Option<&str>) -> Result<()> {
         debug!("MainApp: 恢复文献 lit={lit_id}, target={target:?}");
         self.op_notify(|| {
-            self.literature_service
-                .remove_literature_from_folder(&self.db, lit_id, "trash")?;
+            self.literature_service.remove_literature_from_folder(
+                &self.db,
+                lit_id,
+                models::ids::FOLDER_TRASH,
+            )?;
             if let Some(f) = target {
                 self.literature_service
                     .add_literature_to_folder(&self.db, lit_id, f)?;

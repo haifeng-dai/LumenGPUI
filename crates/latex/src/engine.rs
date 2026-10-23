@@ -164,13 +164,13 @@ impl MathEngine {
                         if chars[i] == '\\' {
                             let sub: String = chars[i..].iter().collect();
                             if sub.starts_with("\\left")
-                                && sub.chars().nth(5).map_or(true, |c| !c.is_alphabetic())
+                                && sub.chars().nth(5).is_none_or(|c| !c.is_alphabetic())
                             {
                                 depth += 1;
                                 i += 5;
                                 continue;
                             } else if sub.starts_with("\\right")
-                                && sub.chars().nth(6).map_or(true, |c| !c.is_alphabetic())
+                                && sub.chars().nth(6).is_none_or(|c| !c.is_alphabetic())
                             {
                                 depth -= 1;
                                 if depth == 0 {
@@ -573,11 +573,22 @@ impl MathEngine {
                 }
 
                 // 大算子解析（\sum, \prod, \int, \iint, \oint, \bigcup, \bigcap 等，支持上下限对齐）
-                let is_large_op = match cmd.as_str() {
-                    "sum" | "prod" | "coprod" | "int" | "iint" | "iiint" | "oint" | "bigcup"
-                    | "bigcap" | "bigoplus" | "bigotimes" | "bigvee" | "bigwedge" => true,
-                    _ => false,
-                };
+                let is_large_op = matches!(
+                    cmd.as_str(),
+                    "sum"
+                        | "prod"
+                        | "coprod"
+                        | "int"
+                        | "iint"
+                        | "iiint"
+                        | "oint"
+                        | "bigcup"
+                        | "bigcap"
+                        | "bigoplus"
+                        | "bigotimes"
+                        | "bigvee"
+                        | "bigwedge"
+                );
 
                 if is_large_op {
                     let op_symbol = match cmd.as_str() {
@@ -1558,63 +1569,63 @@ impl MathEngine {
                 let mut max_script_width = px(0.0);
 
                 // 上标排版
-                if let Some(ref sup) = sup_text {
-                    if let Ok(sup_layout) = Self::layout(sup, sub_size, false) {
-                        let sup_y = px(7.0 * scale);
-                        for node in sup_layout.nodes {
-                            if let MathNode::Text {
+                if let Some(ref sup) = sup_text
+                    && let Ok(sup_layout) = Self::layout(sup, sub_size, false)
+                {
+                    let sup_y = px(7.0 * scale);
+                    for node in sup_layout.nodes {
+                        if let MathNode::Text {
+                            text,
+                            font_size,
+                            position,
+                            font_family,
+                            is_italic,
+                        } = node
+                        {
+                            nodes.push(MathNode::Text {
                                 text,
                                 font_size,
-                                position,
+                                position: Point {
+                                    x: cursor_x + position.x,
+                                    y: sup_y + position.y,
+                                },
                                 font_family,
                                 is_italic,
-                            } = node
-                            {
-                                nodes.push(MathNode::Text {
-                                    text,
-                                    font_size,
-                                    position: Point {
-                                        x: cursor_x + position.x,
-                                        y: sup_y + position.y,
-                                    },
-                                    font_family,
-                                    is_italic,
-                                });
-                            }
+                            });
                         }
-                        max_script_width = max_script_width.max(sup_layout.width);
-                        max_y = max_y.max(sup_y + sup_layout.height);
                     }
+                    max_script_width = max_script_width.max(sup_layout.width);
+                    max_y = max_y.max(sup_y + sup_layout.height);
                 }
 
                 // 下标排版（与上标同 X 轴起点对齐）
-                if let Some(ref sub) = sub_text {
-                    if let Ok(sub_layout) = Self::layout(sub, sub_size, false) {
-                        let sub_y = -px(4.0 * scale);
-                        for node in sub_layout.nodes {
-                            if let MathNode::Text {
+                if let Some(ref sub) = sub_text
+                    && let Ok(sub_layout) = Self::layout(sub, sub_size, false)
+                {
+                    let sub_y = -px(4.0 * scale);
+                    for node in sub_layout.nodes {
+                        if let MathNode::Text {
+                            text,
+                            font_size,
+                            position,
+                            font_family,
+                            is_italic,
+                        } = node
+                        {
+                            nodes.push(MathNode::Text {
                                 text,
                                 font_size,
-                                position,
+                                position: Point {
+                                    x: cursor_x + position.x,
+                                    y: sub_y + position.y,
+                                },
                                 font_family,
                                 is_italic,
-                            } = node
-                            {
-                                nodes.push(MathNode::Text {
-                                    text,
-                                    font_size,
-                                    position: Point {
-                                        x: cursor_x + position.x,
-                                        y: sub_y + position.y,
-                                    },
-                                    font_family,
-                                    is_italic,
-                                });
-                            }
+                            });
                         }
-                        max_script_width = max_script_width.max(sub_layout.width);
-                        min_y = min_y.min(sub_y - sub_layout.depth);
                     }
+                    max_script_width = max_script_width.max(sub_layout.width);
+                    min_y = min_y.min(sub_y - sub_layout.depth);
                 }
 
                 cursor_x += max_script_width + px(1.5 * scale);

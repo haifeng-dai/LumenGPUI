@@ -41,27 +41,23 @@ impl PdfReaderView {
     }
 
     pub(crate) fn handle_pin_mouse_up(&mut self, _cx: &mut Context<Self>) {
-        if let Some(resize) = self.resizing_pin.take() {
-            if let Some(pin) = self.pins.iter_mut().find(|p| p.id == resize.pin_id) {
-                let bbox_w = (pin.bbox.2 - pin.bbox.0).max(1.0);
-                let current_w = f32::from(pin.size.width);
-                // 基础缩放倍率 = 当前宽度 / bbox 原始宽度
-                let raw_zoom = current_w / bbox_w;
-                // 使用主界面的量化桶 quantize_render_zoom
-                let quantized_zoom = crate::pdf::types::quantize_render_zoom(raw_zoom);
-                let target_scale = quantized_zoom * self.window_scale_factor * 1.2;
+        if let Some(resize) = self.resizing_pin.take()
+            && let Some(pin) = self.pins.iter_mut().find(|p| p.id == resize.pin_id)
+        {
+            let bbox_w = (pin.bbox.2 - pin.bbox.0).max(1.0);
+            let current_w = f32::from(pin.size.width);
+            // 基础缩放倍率 = 当前宽度 / bbox 原始宽度
+            let raw_zoom = current_w / bbox_w;
+            // 使用主界面的量化桶 quantize_render_zoom
+            let quantized_zoom = crate::pdf::types::quantize_render_zoom(raw_zoom);
+            let target_scale = quantized_zoom * self.window_scale_factor * 1.2;
 
-                // 只有当跨越了量化桶（即 target_scale 与当前 rendered_scale 不一致）时才触发重绘
-                if (target_scale - pin.rendered_scale).abs() > f32::EPSILON {
-                    pin.pending_scale = target_scale;
-                    pin.render_pending = true;
-                    self.pdf_service.send_render_pin(
-                        pin.page,
-                        pin.id.clone(),
-                        pin.bbox,
-                        target_scale,
-                    );
-                }
+            // 只有当跨越了量化桶（即 target_scale 与当前 rendered_scale 不一致）时才触发重绘
+            if (target_scale - pin.rendered_scale).abs() > f32::EPSILON {
+                pin.pending_scale = target_scale;
+                pin.render_pending = true;
+                self.pdf_service
+                    .send_render_pin(pin.page, pin.id.clone(), pin.bbox, target_scale);
             }
         }
         self.dragging_pin = None;

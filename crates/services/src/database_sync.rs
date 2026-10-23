@@ -1,6 +1,7 @@
 //! 数据库同步：用户选择首次覆盖方向，之后按记录版本增量同步。
 
 mod conflict;
+mod validation;
 
 use crate::sync::SyncError;
 use crate::sync::progress::{DatabaseSyncStatus, SyncStateInner};
@@ -413,6 +414,7 @@ impl DatabaseSyncService {
                 DatabaseSetupDirection::UseLocal => {
                     context.event(phase, "start", "");
                     let mut records = self.db.read_sync_snapshot()?;
+                    validation::validate_snapshot(&records)?;
                     for record in &mut records {
                         clear_upload_local_fields(record);
                     }
@@ -435,6 +437,7 @@ impl DatabaseSyncService {
                     phase = "read_remote_snapshot";
                     context.event(phase, "start", "");
                     let batch = mysql.read_sync_snapshot(Some(&context.run_id)).await?;
+                    validation::validate_snapshot(&batch)?;
                     context.event(phase, "complete", &format!("rows={}", batch.len()));
                     phase = "replace_local_snapshot";
                     context.event(phase, "start", "");
@@ -618,6 +621,17 @@ impl DatabaseSyncService {
             self.mysql.read_sync_index(Some(&context.run_id)).await
         })
         .await?;
+        for entry in &remote {
+            let valid = match &entry.key {
+                models::sync::SyncEntityKey::Id(id) => uuid::Uuid::parse_str(id).is_ok(),
+                models::sync::SyncEntityKey::Relation { left, right } => {
+                    uuid::Uuid::parse_str(left).is_ok() && uuid::Uuid::parse_str(right).is_ok()
+                }
+            };
+            if !valid {
+                anyhow::bail!(SyncError::RemoteChanged);
+            }
+        }
         let local = self.db.read_local_sync_index()?;
         let remote_keys: HashSet<_> = remote
             .iter()
@@ -766,6 +780,7 @@ impl DatabaseSyncService {
     }
 
     fn apply_download(&self, records: &[RemoteRecord]) -> Result<DownloadResult> {
+        validation::validate_rows(records)?;
         let outcome = self
             .db
             .apply_remote_download_atomically(records, decide_download)?;
@@ -1311,7 +1326,7 @@ mod tests {
         let db = Arc::new(Database::new(":memory:").unwrap());
 
         let service = test_service(db.clone());
-        let batch = vec![record("tag-1", 1)];
+        let batch = vec![record(&uuid::Uuid::new_v4().to_string(), 1)];
         assert_eq!(
             service.apply_download(&batch).unwrap(),
             DownloadResult::Applied {
@@ -1659,9 +1674,12 @@ mod tests {
     fn cloud_replacement_keeps_known_local_paths_and_discards_foreign_absolute_paths() {
         let service = test_service(Arc::new(Database::new(":memory:").unwrap()));
         let db = &service.db;
+        let same_id = uuid::Uuid::new_v4().to_string();
+        let foreign_id = uuid::Uuid::new_v4().to_string();
+        let literature_id = uuid::Uuid::new_v4().to_string();
         let attachment = models::constructors::create_attachment(
-            "same-id".into(),
-            "lit".into(),
+            same_id.clone(),
+            literature_id,
             "/local/paper.pdf".into(),
             "paper.pdf".into(),
             3,
@@ -1674,16 +1692,16 @@ mod tests {
             .unwrap();
         known.payload["file_path"] = serde_json::Value::String("/another-device/paper.pdf".into());
         let mut foreign = known.clone();
-        foreign.payload["id"] = serde_json::Value::String("foreign-id".into());
+        foreign.payload["id"] = serde_json::Value::String(foreign_id.clone());
         let revision = db.begin_database_setup().unwrap();
         let batch = vec![known, foreign];
         db.replace_from_remote(&batch, "target", revision).unwrap();
         assert_eq!(
-            db.get_attachment("same-id").unwrap().unwrap().file_path,
+            db.get_attachment(&same_id).unwrap().unwrap().file_path,
             "/local/paper.pdf"
         );
         assert_eq!(
-            db.get_attachment("foreign-id").unwrap().unwrap().file_path,
+            db.get_attachment(&foreign_id).unwrap().unwrap().file_path,
             ""
         );
     }

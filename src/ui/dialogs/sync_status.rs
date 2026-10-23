@@ -311,69 +311,6 @@ pub(crate) fn format_file_sync_summary(view: &FileSyncSummaryView, lang: i18n::L
     parts.join(" · ")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use i18n::Language;
-
-    fn summary_view(
-        uploaded: usize,
-        downloaded: usize,
-        deleted: usize,
-        failures: usize,
-        waiting: usize,
-        pending_download: usize,
-        conflicts: usize,
-        unknown_divergence: usize,
-        unrecoverable_missing: usize,
-        updated_at: i64,
-    ) -> FileSyncSummaryView {
-        FileSyncSummaryView {
-            problems: Vec::new(),
-            uploaded,
-            downloaded,
-            deleted,
-            skipped: 0,
-            waiting,
-            pending_download,
-            unrecoverable_missing,
-            conflicts,
-            unknown_divergence,
-            failures,
-            state: FileSyncStatus::Complete,
-            run_id: "run-1".to_string(),
-            updated_at,
-        }
-    }
-
-    #[test]
-    fn file_sync_summary_always_shows_primary_counts() {
-        let view = summary_view(2, 1, 0, 1, 0, 0, 0, 0, 0, 1_700_000_000);
-        let out = format_file_sync_summary(&view, Language::En);
-        assert!(out.starts_with("Last file sync"), "got: {out}");
-        assert!(out.contains("Uploaded 2"), "got: {out}");
-        assert!(out.contains("Downloaded 1"), "got: {out}");
-        assert!(out.contains("Deleted 0"), "got: {out}");
-        assert!(out.contains("Failed 1"), "got: {out}");
-        assert!(!out.contains("Waiting"), "got: {out}");
-        assert!(!out.contains("Pending download"), "got: {out}");
-        assert!(!out.contains("Version Conflicts"), "got: {out}");
-        assert!(!out.contains("Divergence"), "got: {out}");
-        assert!(!out.contains("Unrecoverable"), "got: {out}");
-    }
-
-    #[test]
-    fn file_sync_summary_shows_extended_counts_only_when_nonzero() {
-        let view = summary_view(1, 0, 0, 0, 1, 2, 3, 4, 5, 1_700_000_000);
-        let out = format_file_sync_summary(&view, Language::En);
-        assert!(out.contains("Waiting 1"), "got: {out}");
-        assert!(out.contains("Pending download 2"), "got: {out}");
-        assert!(out.contains("Version Conflicts 3"), "got: {out}");
-        assert!(out.contains("Divergence 4"), "got: {out}");
-        assert!(out.contains("Unrecoverable 5"), "got: {out}");
-    }
-}
-
 pub(crate) fn sync_error_text(error: services::sync::SyncError, lang: Language) -> &'static str {
     use services::sync::SyncError;
     let key = match error {
@@ -418,4 +355,69 @@ pub(crate) fn file_error_text(
         },
         lang,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use i18n::Language;
+
+    fn summary_view() -> FileSyncSummaryView {
+        FileSyncSummaryView {
+            problems: Vec::new(),
+            uploaded: 0,
+            downloaded: 0,
+            deleted: 0,
+            failures: 0,
+            skipped: 0,
+            waiting: 0,
+            pending_download: 0,
+            conflicts: 0,
+            unknown_divergence: 0,
+            unrecoverable_missing: 0,
+            state: FileSyncStatus::Complete,
+            run_id: "run-1".to_string(),
+            updated_at: 1_700_000_000,
+        }
+    }
+
+    #[test]
+    fn file_sync_summary_always_shows_primary_counts() {
+        let view = FileSyncSummaryView {
+            uploaded: 2,
+            downloaded: 1,
+            failures: 1,
+            ..summary_view()
+        };
+        let out = format_file_sync_summary(&view, Language::En);
+        assert!(out.starts_with("Last file sync"), "got: {out}");
+        assert!(out.contains("Uploaded 2"), "got: {out}");
+        assert!(out.contains("Downloaded 1"), "got: {out}");
+        assert!(out.contains("Deleted 0"), "got: {out}");
+        assert!(out.contains("Failed 1"), "got: {out}");
+        assert!(!out.contains("Waiting"), "got: {out}");
+        assert!(!out.contains("Pending download"), "got: {out}");
+        assert!(!out.contains("Version Conflicts"), "got: {out}");
+        assert!(!out.contains("Divergence"), "got: {out}");
+        assert!(!out.contains("Unrecoverable"), "got: {out}");
+    }
+
+    #[test]
+    fn file_sync_summary_shows_extended_counts_only_when_nonzero() {
+        let view = FileSyncSummaryView {
+            uploaded: 1,
+            waiting: 1,
+            pending_download: 2,
+            conflicts: 3,
+            unknown_divergence: 4,
+            unrecoverable_missing: 5,
+            ..summary_view()
+        };
+        let out = format_file_sync_summary(&view, Language::En);
+        assert!(out.contains("Waiting 1"), "got: {out}");
+        assert!(out.contains("Pending download 2"), "got: {out}");
+        assert!(out.contains("Version Conflicts 3"), "got: {out}");
+        assert!(out.contains("Divergence 4"), "got: {out}");
+        assert!(out.contains("Unrecoverable 5"), "got: {out}");
+    }
 }

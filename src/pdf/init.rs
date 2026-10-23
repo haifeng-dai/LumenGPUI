@@ -347,13 +347,6 @@ impl super::PdfReaderView {
         self.document_title = title;
     }
 
-    pub fn set_simple_mode(&mut self, simple: bool) {
-        self.hide_toolbar = simple;
-        self.hide_sidebars = simple;
-        self.is_left_sidebar_open = false;
-        self.is_right_sidebar_open = false;
-    }
-
     pub(crate) fn set_page_color_mode(&mut self, mode: PageColorMode, cx: &mut Context<Self>) {
         if self.page_color_mode == mode {
             return;

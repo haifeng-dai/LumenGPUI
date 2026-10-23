@@ -47,15 +47,15 @@ impl Render for LiteraturePanel {
             "[LiteraturePanel::render] 从 DataStore 读取的计数: all={}, uncategorized={}, trash={}",
             folders
                 .iter()
-                .find(|f| f.id == "all")
+                .find(|f| f.id == models::ids::FOLDER_ALL)
                 .map_or(0, |f| f.literature_count),
             folders
                 .iter()
-                .find(|f| f.id == "uncategorized")
+                .find(|f| f.id == models::ids::FOLDER_UNCATEGORIZED)
                 .map_or(0, |f| f.literature_count),
             folders
                 .iter()
-                .find(|f| f.id == "trash")
+                .find(|f| f.id == models::ids::FOLDER_TRASH)
                 .map_or(0, |f| f.literature_count)
         );
         let (selected_folder_id, selected_tag_id) =
@@ -141,15 +141,15 @@ impl Render for LiteraturePanel {
             .child({
                 let all_count = folders
                     .iter()
-                    .find(|f| f.id == "all")
+                    .find(|f| f.id == models::ids::FOLDER_ALL)
                     .map_or(0, |f| f.literature_count);
                 let uncategorized_count = folders
                     .iter()
-                    .find(|f| f.id == "uncategorized")
+                    .find(|f| f.id == models::ids::FOLDER_UNCATEGORIZED)
                     .map_or(0, |f| f.literature_count);
                 let trash_count = folders
                     .iter()
-                    .find(|f| f.id == "trash")
+                    .find(|f| f.id == models::ids::FOLDER_TRASH)
                     .map_or(0, |f| f.literature_count);
 
                 div()
@@ -167,8 +167,8 @@ impl Render for LiteraturePanel {
                             }),
                             text: t(I18nKey::AllLiterature, lang).to_string(),
                             count: all_count.to_string(),
-                            is_selected: selected_folder_id.as_ref() == Some(&"all".to_string()),
-                            id: "all".to_string(),
+                            is_selected: selected_folder_id.as_ref() == Some(&models::ids::FOLDER_ALL.to_string()),
+                            id: models::ids::FOLDER_ALL.to_string(),
                             theme: theme.clone(),
                         },
                         cx,
@@ -184,8 +184,8 @@ impl Render for LiteraturePanel {
                             text: t(I18nKey::Uncategorized, lang).to_string(),
                             count: uncategorized_count.to_string(),
                             is_selected: selected_folder_id.as_ref()
-                                == Some(&"uncategorized".to_string()),
-                            id: "uncategorized".to_string(),
+                                == Some(&models::ids::FOLDER_UNCATEGORIZED.to_string()),
+                            id: models::ids::FOLDER_UNCATEGORIZED.to_string(),
                             theme: theme.clone(),
                         },
                         cx,
@@ -200,8 +200,8 @@ impl Render for LiteraturePanel {
                             }),
                             text: t(I18nKey::Trash, lang).to_string(),
                             count: trash_count.to_string(),
-                            is_selected: selected_folder_id.as_ref() == Some(&"trash".to_string()),
-                            id: "trash".to_string(),
+                            is_selected: selected_folder_id.as_ref() == Some(&models::ids::FOLDER_TRASH.to_string()),
+                            id: models::ids::FOLDER_TRASH.to_string(),
                             theme: theme.clone(),
                         },
                         cx,

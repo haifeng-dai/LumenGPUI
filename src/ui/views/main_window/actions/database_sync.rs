@@ -64,6 +64,7 @@ impl super::super::MainWindow {
                 content.child(sync_setup_content(
                     SyncSetupTarget::WebDav(label.clone()),
                     None,
+                    None,
                     app.current_language(),
                     move |use_local, window, cx| {
                         let app = app.clone();
@@ -148,6 +149,7 @@ impl super::super::MainWindow {
                 let owner = owner.clone();
                 content.child(sync_setup_content(
                     SyncSetupTarget::Database(target.label.clone()),
+                    None,
                     None,
                     app.current_language(),
                     move |use_local, window, cx| {

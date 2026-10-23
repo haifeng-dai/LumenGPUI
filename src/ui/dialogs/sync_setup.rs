@@ -9,6 +9,7 @@ use gpui_component::{
 use i18n::{I18nKey, Language, t};
 use std::rc::Rc;
 
+#[derive(Clone)]
 pub(crate) enum SyncSetupTarget {
     Database(String),
     WebDav(String),
@@ -26,11 +27,12 @@ pub(crate) fn sync_setup_dialog(dialog: Dialog) -> Dialog {
 pub(crate) fn sync_setup_content(
     target: SyncSetupTarget,
     error: Option<String>,
+    direction: Option<bool>,
     lang: Language,
     on_confirm: impl Fn(bool, &mut Window, &mut App) + 'static,
     cx: &mut App,
 ) -> AnyElement {
-    let (label, title, description, local, remote) = match target {
+    let (label, mut title, description, mut local, mut remote) = match target {
         SyncSetupTarget::Database(label) => (
             label,
             I18nKey::DatabaseSyncNeedsSetup,
@@ -46,6 +48,11 @@ pub(crate) fn sync_setup_content(
             I18nKey::WebDavSwitchUseRemote,
         ),
     };
+    if direction.is_some() {
+        title = I18nKey::SyncConfirmReplacement;
+        local = I18nKey::SyncReplaceRemoteWithLocal;
+        remote = I18nKey::SyncReplaceLocalWithRemote;
+    }
     let theme = cx.theme().clone();
     let failed = error.is_some();
     let use_local = Rc::new(on_confirm);
@@ -92,16 +99,20 @@ pub(crate) fn sync_setup_content(
                         }),
                 )
                 .when(!failed, |el| {
-                    el.child(
-                        Button::new("sync-setup-local")
-                            .label(t(local, lang))
-                            .on_click(move |_, window, cx| use_local(true, window, cx)),
-                    )
-                    .child(
-                        Button::new("sync-setup-remote")
-                            .label(t(remote, lang))
-                            .on_click(move |_, window, cx| use_remote(false, window, cx)),
-                    )
+                    el.when(direction != Some(false), |el| {
+                        el.child(
+                            Button::new("sync-setup-local")
+                                .label(t(local, lang))
+                                .on_click(move |_, window, cx| use_local(true, window, cx)),
+                        )
+                    })
+                    .when(direction != Some(true), |el| {
+                        el.child(
+                            Button::new("sync-setup-remote")
+                                .label(t(remote, lang))
+                                .on_click(move |_, window, cx| use_remote(false, window, cx)),
+                        )
+                    })
                 }),
         )
         .into_any_element()

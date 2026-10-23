@@ -13,6 +13,7 @@ pub mod feed;
 pub mod fetch;
 pub mod file_sync;
 pub mod folder;
+pub mod ids;
 pub mod library_export;
 pub mod literature;
 pub mod literature_note;

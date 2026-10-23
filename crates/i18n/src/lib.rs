@@ -361,6 +361,12 @@ pub enum I18nKey {
     SyncNo,
 
     SyncReady,
+    SyncReplaceLocalWithRemote,
+    SyncReplaceRemoteWithLocal,
+    SyncConfirmReplacement,
+    SyncReplacementSavedTarget,
+    SyncSaveBeforeReplacement,
+    WebDavAttachmentsOnly,
     SyncQueued,
     SyncDocumentOpen,
     SyncFileMissing,

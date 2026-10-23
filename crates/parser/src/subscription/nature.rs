@@ -128,7 +128,7 @@ impl NatureSubscriptionParser {
                     if name == "item" {
                         in_item = false;
 
-                        // ID：DOI > link > uuid
+                        // DOI 是来源标识，条目主键独立生成。
                         let mut doi = String::new();
                         if !prism_doi.is_empty() {
                             doi = prism_doi.trim_start_matches("doi:").to_string();
@@ -140,16 +140,8 @@ impl NatureSubscriptionParser {
                             }
                         }
 
-                        let item_id = if !doi.is_empty() {
-                            doi.clone()
-                        } else if !link.is_empty() {
-                            link.clone()
-                        } else {
-                            Uuid::new_v4().to_string()
-                        };
-
                         let mut item = create_feed_item(
-                            item_id,
+                            Uuid::new_v4().to_string(),
                             text::clean_title(&title),
                             feed_id.to_string(),
                         );

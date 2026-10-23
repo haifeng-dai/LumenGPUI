@@ -1,11 +1,12 @@
 use crate::app_state::config::ConfigStore;
-use crate::ui::dialogs::sync_status::sync_error_message;
+use crate::ui::dialogs::sync_setup::{SyncSetupTarget, sync_setup_content, sync_setup_dialog};
+use crate::ui::dialogs::sync_status::{sync_error_message, sync_error_text};
 use crate::ui::notification::{NotificationType, show_notification};
 use components::{IconName, password_input};
 use gpui::prelude::*;
-use gpui::{AppContext, AsyncApp, Entity, PathPromptOptions, SharedString, div, rems};
+use gpui::{App, AppContext, AsyncApp, Entity, PathPromptOptions, SharedString, Window, div, rems};
 use gpui_component::{
-    ActiveTheme, Icon, Sizable,
+    ActiveTheme, Disableable, Icon, Sizable, WindowExt,
     button::Button,
     h_flex,
     input::{InputEvent, InputState},
@@ -14,7 +15,9 @@ use gpui_component::{
 };
 use i18n::{I18nKey, t, tf};
 use log::error;
+use models::file_sync::WebDavSetupDirection;
 use services::app::MainApp;
+use services::database_sync::DatabaseSetupDirection;
 use std::sync::Arc;
 
 use super::{
@@ -23,11 +26,216 @@ use super::{
 };
 
 impl SettingsWindow {
+    fn can_replace_sync_target(&self, files: bool, cx: &App) -> bool {
+        if self.pending_sync_setup.is_some() || self.app.sync_service.configuration_pending() {
+            return false;
+        }
+        let state = self.app.sync_state.lock().unwrap();
+        let pending = if files {
+            state.file_queued
+                || matches!(
+                    state.file_sync_status,
+                    services::sync::FileSyncStatus::Syncing
+                )
+        } else {
+            state.database_queued
+                || matches!(
+                    state.database_sync_status,
+                    services::sync::DatabaseSyncStatus::Syncing
+                )
+        };
+        if pending {
+            return false;
+        }
+        drop(state);
+        let draft = &cx.global::<ConfigStore>().inner;
+        let saved = self.app.config.lock().unwrap().clone();
+        if files {
+            let password = self.app.local_state.read().unwrap().webdav_password.clone();
+            saved.webdav.enabled
+                && !password.is_empty()
+                && draft.webdav == saved.webdav
+                && *self.webdav_password_draft.read().unwrap() == password
+        } else {
+            saved.database.use_remote && draft.database == saved.database
+        }
+    }
+
+    fn sync_replacement_actions(&self, files: bool, cx: &mut Context<Self>) -> SettingItem {
+        let settings = cx.entity().downgrade();
+        SettingItem::render(move |_, _, cx| {
+            let ready = settings
+                .upgrade()
+                .is_some_and(|settings| settings.read(cx).can_replace_sync_target(files, cx));
+            let language = lang(cx);
+            v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t(I18nKey::SyncReplacementSavedTarget, language)),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .children([false, true].into_iter().map(|use_local| {
+                            let settings = settings.clone();
+                            Button::new(SharedString::from(format!(
+                                "replace-{}-{}",
+                                files, use_local
+                            )))
+                            .label(t(
+                                if use_local {
+                                    I18nKey::SyncReplaceRemoteWithLocal
+                                } else {
+                                    I18nKey::SyncReplaceLocalWithRemote
+                                },
+                                language,
+                            ))
+                            .small()
+                            .disabled(!ready)
+                            .on_click(move |_, window, cx| {
+                                if let Some(settings) = settings.upgrade() {
+                                    settings.update(cx, |this, cx| {
+                                        this.open_sync_replacement(files, use_local, window, cx)
+                                    });
+                                }
+                            })
+                        })),
+                )
+                .into_any_element()
+        })
+    }
+
+    fn open_sync_replacement(
+        &self,
+        files: bool,
+        use_local: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let app = self.app.clone();
+        let language = app.current_language();
+        if !self.can_replace_sync_target(files, cx) {
+            show_notification(
+                NotificationType::Error,
+                t(I18nKey::SyncSaveBeforeReplacement, language),
+                cx,
+            );
+            return;
+        }
+        let database_target = if files {
+            None
+        } else {
+            match app.database_sync_target() {
+                Ok(target) => Some(target),
+                Err(error) => {
+                    show_notification(
+                        NotificationType::Error,
+                        sync_error_message(&error, language),
+                        cx,
+                    );
+                    return;
+                }
+            }
+        };
+        let target = if let Some(target) = database_target.as_ref() {
+            SyncSetupTarget::Database(target.label.clone())
+        } else {
+            let config = app.config.lock().unwrap();
+            let path = if config.webdav.remote_path.is_empty() {
+                "Lumen"
+            } else {
+                &config.webdav.remote_path
+            };
+            SyncSetupTarget::WebDav(format!(
+                "{}/{} [{}]",
+                config.webdav.endpoint.trim_end_matches('/'),
+                path.trim_matches('/'),
+                config.webdav.username
+            ))
+        };
+        let generation = app.sync_service.configuration_generation();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let app = app.clone();
+            let target = target.clone();
+            let database_target = database_target.clone();
+            sync_setup_dialog(dialog).content(move |content, _, cx| {
+                let app = app.clone();
+                let database_target = database_target.clone();
+                content.child(sync_setup_content(
+                    target.clone(),
+                    None,
+                    Some(use_local),
+                    language,
+                    move |use_local, window, cx| {
+                        if app.sync_service.configuration_generation() != generation {
+                            show_notification(
+                                NotificationType::Error,
+                                sync_error_text(services::sync::SyncError::TargetChanged, language),
+                                cx,
+                            );
+                            window.close_dialog(cx);
+                            return;
+                        }
+                        let completion = if let Some(target) = database_target.clone() {
+                            app.confirm_database_setup(
+                                target,
+                                if use_local {
+                                    DatabaseSetupDirection::UseLocal
+                                } else {
+                                    DatabaseSetupDirection::UseRemote
+                                },
+                            )
+                        } else {
+                            app.sync_service.confirm_attachment_setup(
+                                generation,
+                                if use_local {
+                                    WebDavSetupDirection::UseLocal
+                                } else {
+                                    WebDavSetupDirection::UseRemote
+                                },
+                            )
+                        };
+                        show_notification(
+                            NotificationType::Info,
+                            t(I18nKey::SyncQueued, language),
+                            cx,
+                        );
+                        cx.spawn(async move |cx| {
+                            let result = completion
+                                .await
+                                .unwrap_or(Err(services::sync::SyncError::SetupInterrupted));
+                            cx.update(|cx| match result {
+                                Ok(()) => show_notification(
+                                    NotificationType::Success,
+                                    t(I18nKey::SyncSetupComplete, language),
+                                    cx,
+                                ),
+                                Err(services::sync::SyncError::Cancelled) => {}
+                                Err(error) => show_notification(
+                                    NotificationType::Error,
+                                    sync_error_text(error, language),
+                                    cx,
+                                ),
+                            });
+                        })
+                        .detach();
+                        window.close_dialog(cx);
+                    },
+                    cx,
+                ))
+            })
+        });
+    }
+
     pub(super) fn sync_page(&self, app: Arc<MainApp>, cx: &mut Context<Self>) -> SettingPage {
         let weak = cx.entity().downgrade();
         let l = lang(cx);
         let webdav_password_draft = self.webdav_password_draft.clone();
-        let google_drive_refresh_token_draft = self.google_drive_refresh_token_draft.clone();
+        // let google_drive_refresh_token_draft = self.google_drive_refresh_token_draft.clone();
 
         // ── WebDAV group ───────────────────────────────────────────
         let webdav_group = {
@@ -200,8 +408,12 @@ impl SettingsWindow {
                             .into_any_element()
                     }
                 }))
+                .item(SettingItem::render(|_,_,cx| div().text_xs().text_color(cx.theme().muted_foreground)
+                    .child(t(I18nKey::WebDavAttachmentsOnly,lang(cx))).into_any_element()))
+                .item(self.sync_replacement_actions(true,cx))
         };
 
+        /* Google Drive 设置 UI 暂时隐藏；恢复时一并启用草稿变量和 group 调用。
         // ── Google Drive group ─────────────────────────────────────
         let gdrive_group = {
             let google_drive_refresh_token_draft = google_drive_refresh_token_draft.clone();
@@ -372,6 +584,7 @@ impl SettingsWindow {
                     }
                 }))
         };
+        */
 
         // ── Database Sync group ────────────────────────────────────
         let db_group = {
@@ -540,6 +753,7 @@ impl SettingsWindow {
                             .into_any_element()
                     }
                 }))
+                .item(self.sync_replacement_actions(false,cx))
         };
 
         // ── Data Management group ──────────────────────────────────
@@ -908,7 +1122,7 @@ impl SettingsWindow {
         SettingPage::new(t(I18nKey::Sync, l))
             .icon(Icon::new(IconName::Cloud))
             .group(webdav_group)
-            .group(gdrive_group)
+            // .group(gdrive_group)
             .group(db_group)
             .group(data_mgmt_group)
     }

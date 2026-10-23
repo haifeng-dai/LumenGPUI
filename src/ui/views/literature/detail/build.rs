@@ -182,9 +182,9 @@ impl super::LiteratureDetailView {
                         current_id = folder.parent_id.clone();
                     } else {
                         let name = match id.as_str() {
-                            "all" => t(I18nKey::AllLiterature, lang),
-                            "uncategorized" => t(I18nKey::Uncategorized, lang),
-                            "trash" => t(I18nKey::Trash, lang),
+                            models::ids::FOLDER_ALL => t(I18nKey::AllLiterature, lang),
+                            models::ids::FOLDER_UNCATEGORIZED => t(I18nKey::Uncategorized, lang),
+                            models::ids::FOLDER_TRASH => t(I18nKey::Trash, lang),
                             _ => &id,
                         };
                         path.push(name.to_string());

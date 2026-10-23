@@ -24,6 +24,16 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncRecheckRequired => "需要重新检查附件同步状态",
         I18nKey::SyncCancelled => "已取消等待",
 
+        I18nKey::SyncReplaceLocalWithRemote => "用远程替换本地",
+        I18nKey::SyncReplaceRemoteWithLocal => "用本地替换远程",
+        I18nKey::SyncConfirmReplacement => "确认同步替换操作",
+        I18nKey::SyncReplacementSavedTarget => {
+            "使用已保存的同步目标。请先启用并保存对应设置，再执行替换。"
+        }
+        I18nKey::SyncSaveBeforeReplacement => "请先保存并启用对应同步设置，等待配置应用完成。",
+        I18nKey::WebDavAttachmentsOnly => {
+            "WebDAV 仅同步附件文件。新设备请先连接元数据库或导入文献库备份，再同步附件。"
+        }
         I18nKey::SyncQueued => "等待前序同步操作完成",
         I18nKey::SyncCancelWaiting => "取消等待",
         I18nKey::SyncChooseDirection => "选择方向",

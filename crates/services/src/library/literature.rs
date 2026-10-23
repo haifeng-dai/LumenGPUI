@@ -232,7 +232,7 @@ impl LiteratureService {
             .get_all_literatures()
             .unwrap_or_default()
             .into_iter()
-            .filter(|l| !l.folder_ids.iter().any(|s| s == "trash"))
+            .filter(|l| !l.folder_ids.iter().any(|s| s == models::ids::FOLDER_TRASH))
             .collect::<Vec<_>>();
 
         debug!("查重: 扫描 {} 篇非回收站文献", literatures.len());

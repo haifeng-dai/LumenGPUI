@@ -420,11 +420,7 @@ fn is_known_proceedings_journal(text: &str) -> bool {
     static RE_IEEE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^proceedings of the ieee(\s*\([^()]*\))?[\s,;]*(\d{4})?[\s,;]*$").unwrap()
     });
-    if RE_IEEE.is_match(&lower) {
-        return true;
-    }
-
-    false
+    RE_IEEE.is_match(&lower)
 }
 
 #[must_use]

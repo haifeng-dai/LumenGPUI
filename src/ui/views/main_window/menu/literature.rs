@@ -343,9 +343,9 @@ pub(super) fn build_literature_menu(
 
         // 6. 从文件夹中移除
         if let Some(folder_id) = &current_selected_folder
-            && folder_id != "all"
-            && folder_id != "uncategorized"
-            && folder_id != "trash"
+            && folder_id != models::ids::FOLDER_ALL
+            && folder_id != models::ids::FOLDER_UNCATEGORIZED
+            && folder_id != models::ids::FOLDER_TRASH
         {
             let this_weak_clone = this_weak.clone();
             let lit_id_remove = lit_id.clone();

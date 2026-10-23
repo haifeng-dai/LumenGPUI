@@ -3,11 +3,6 @@ use anyhow::Result;
 use super::MainApp;
 
 impl MainApp {
-    pub fn refresh_all_data(&self) -> Result<()> {
-        self.notify_data_changed();
-        Ok(())
-    }
-
     pub fn check_local_files(&self) -> Result<(usize, Vec<String>)> {
         self.attachment_service.check_local_files(&self.db)
     }

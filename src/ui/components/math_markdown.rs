@@ -545,21 +545,19 @@ pub fn render_math_markdown(
     let segments = parse_markdown_segments(content);
 
     // 如果只有一个普通文本段落，直接高效直出
-    if segments.len() == 1 {
-        if let Some(MarkdownSegment::Text(txt)) = segments.first() {
-            let mut tv = TextView::markdown(
-                SharedString::from(base_id_str),
-                SharedString::from(txt.clone()),
-            )
-            .selectable(true)
-            .text_size(font_size)
-            .text_color(text_color);
+    if let [MarkdownSegment::Text(txt)] = segments.as_slice() {
+        let mut tv = TextView::markdown(
+            SharedString::from(base_id_str),
+            SharedString::from(txt.clone()),
+        )
+        .selectable(true)
+        .text_size(font_size)
+        .text_color(text_color);
 
-            if let Some(style) = heading_style {
-                tv = tv.style(style);
-            }
-            return div().w_full().child(tv);
+        if let Some(style) = heading_style {
+            tv = tv.style(style);
         }
+        return div().w_full().child(tv);
     }
 
     let mut container = v_flex().w_full().gap_1();

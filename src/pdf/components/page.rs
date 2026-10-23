@@ -18,26 +18,6 @@ fn thumbnail_response_in_keep_range(
     total_pages == 0 || (page >= keep_range.0 && page <= keep_range.1)
 }
 
-#[cfg(test)]
-mod thumbnail_response_tests {
-    use super::thumbnail_response_in_keep_range;
-
-    #[test]
-    fn layout_union_keeps_old_in_flight_response() {
-        assert!(thumbnail_response_in_keep_range(15, (9, 16), 30));
-    }
-
-    #[test]
-    fn stable_eviction_drops_response_outside_keep_range() {
-        assert!(!thumbnail_response_in_keep_range(15, (9, 13), 30));
-    }
-
-    #[test]
-    fn empty_document_has_no_invalid_response() {
-        assert!(thumbnail_response_in_keep_range(99, (0, 0), 0));
-    }
-}
-
 impl PdfReaderView {
     /// 缓存主页面渲染图。raw_image 存入 raw_page_images 供选区和 Pin 裁剪用，
     /// 同时转为 ImageSource 存入 page_images 供 GPUI 渲染。
@@ -1381,5 +1361,25 @@ impl PdfReaderView {
                     .occlude()
                     .child(self.render_page_capsule(cx)),
             )
+    }
+}
+
+#[cfg(test)]
+mod thumbnail_response_tests {
+    use super::thumbnail_response_in_keep_range;
+
+    #[test]
+    fn layout_union_keeps_old_in_flight_response() {
+        assert!(thumbnail_response_in_keep_range(15, (9, 16), 30));
+    }
+
+    #[test]
+    fn stable_eviction_drops_response_outside_keep_range() {
+        assert!(!thumbnail_response_in_keep_range(15, (9, 13), 30));
+    }
+
+    #[test]
+    fn empty_document_has_no_invalid_response() {
+        assert!(thumbnail_response_in_keep_range(99, (0, 0), 0));
     }
 }

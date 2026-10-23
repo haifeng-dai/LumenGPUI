@@ -20,7 +20,7 @@ use models::library_export::{
 };
 use uuid::Uuid;
 
-const SYSTEM_FOLDER_IDS: &[&str] = &["all", "uncategorized", "trash"];
+use models::ids::SYSTEM_FOLDERS;
 
 pub fn resolve_package_root(selected: &Path) -> Result<PathBuf> {
     if selected.join("MANIFEST.json").is_file() {
@@ -113,8 +113,8 @@ fn unique_file_name(dir: &Path, file_name: &str) -> String {
     }
 }
 
-fn new_id_if_taken(old: &str, taken: &HashSet<String>) -> String {
-    if taken.contains(old) {
+fn import_id(old: &str, taken: &HashSet<String>) -> String {
+    if taken.contains(old) || Uuid::parse_str(old).is_err() {
         Uuid::new_v4().to_string()
     } else {
         old.to_string()
@@ -144,7 +144,7 @@ fn resolve_author_id(
         counts.authors_reused += 1;
         local.clone()
     } else {
-        let nid = new_id_if_taken(&a.id, &taken);
+        let nid = import_id(&a.id, &taken);
         plan.authors.push(AuthorExportRow {
             id: nid.clone(),
             first_name: a.first_name.clone(),
@@ -177,7 +177,7 @@ fn resolve_publication_id(
         counts.publications_reused += 1;
         local.clone()
     } else {
-        let nid = new_id_if_taken(&p.id, &taken);
+        let nid = import_id(&p.id, &taken);
         plan.publications.push(PublicationExportRow {
             id: nid.clone(),
             name: p.name.clone(),
@@ -209,13 +209,21 @@ fn resolve_folder_id(
     if let Some(id) = folder_map.get(&f.id) {
         return id.clone();
     }
-    let id = if SYSTEM_FOLDER_IDS.contains(&f.id.as_str()) {
+    let id = if SYSTEM_FOLDERS.contains(&f.id.as_str())
+        || matches!(f.id.as_str(), "all" | "uncategorized" | "trash")
+    {
+        let canonical = match f.id.as_str() {
+            "all" => models::ids::FOLDER_ALL,
+            "uncategorized" => models::ids::FOLDER_UNCATEGORIZED,
+            "trash" => models::ids::FOLDER_TRASH,
+            _ => &f.id,
+        };
         let local = maps
             .folders_by_name
-            .get(&f.id)
+            .get(canonical)
             .or_else(|| maps.folders_by_name.get(&f.name))
             .cloned()
-            .unwrap_or_else(|| f.id.clone());
+            .unwrap_or_else(|| canonical.to_string());
         counts.folders_reused += 1;
         local
     } else if let Some(local) = maps
@@ -227,7 +235,7 @@ fn resolve_folder_id(
         local.clone()
     } else {
         let taken = values_set(&maps.folders_by_name);
-        let nid = new_id_if_taken(&f.id, &taken);
+        let nid = import_id(&f.id, &taken);
         plan.folders.push(FolderExportRow {
             id: nid.clone(),
             name: f.name.clone(),
@@ -260,7 +268,7 @@ fn resolve_tag_id(
         local.clone()
     } else {
         let taken = values_set(&maps.tags_by_name);
-        let nid = new_id_if_taken(&t.id, &taken);
+        let nid = import_id(&t.id, &taken);
         plan.tags.push(TagExportRow {
             id: nid.clone(),
             name: t.name.clone(),
@@ -307,7 +315,16 @@ pub fn plan_import(
 
     // feeds：不合并，id 冲突则新建
     for f in &bundle.feeds {
-        let new_id = new_id_if_taken(&f.id, &maps.existing_feed_ids);
+        let system = match f.id.as_str() {
+            "all_subs" | models::ids::FEED_ALL => Some(models::ids::FEED_ALL),
+            "unread" | models::ids::FEED_UNREAD => Some(models::ids::FEED_UNREAD),
+            _ => None,
+        };
+        if let Some(id) = system {
+            feed_map.insert(f.id.clone(), id.to_string());
+            continue;
+        }
+        let new_id = import_id(&f.id, &maps.existing_feed_ids);
         if !maps.existing_feed_ids.contains(&f.id) || new_id != f.id {
             plan.feeds.push(FeedExportRow {
                 id: new_id.clone(),
@@ -332,7 +349,7 @@ pub fn plan_import(
             .get(&item.feed_id)
             .cloned()
             .unwrap_or_else(|| item.feed_id.clone());
-        let new_id = new_id_if_taken(&item.id, &maps.existing_feed_item_ids);
+        let new_id = import_id(&item.id, &maps.existing_feed_item_ids);
         plan.feed_items.push(FeedItemExportRow {
             id: new_id,
             title: item.title.clone(),
@@ -378,7 +395,9 @@ pub fn plan_import(
 
     // literatures：id 冲突一律新建
     for lit in &bundle.literatures {
-        let new_id = if maps.existing_literature_ids.contains(&lit.id) {
+        let new_id = if maps.existing_literature_ids.contains(&lit.id)
+            || Uuid::parse_str(&lit.id).is_err()
+        {
             counts.literatures_new_id += 1;
             Uuid::new_v4().to_string()
         } else {
@@ -406,7 +425,7 @@ pub fn plan_import(
             arxiv_id: lit.arxiv_id.clone(),
             url: lit.url.clone(),
             rating: lit.rating,
-            reading_status: lit.reading_status.clone(),
+            reading_status: lit.reading_status,
             is_dirty: true,
             version: lit.version,
             created_at: lit.created_at,
@@ -477,7 +496,7 @@ pub fn plan_import(
         let Some(new_lit) = lit_map.get(&att.literature_id) else {
             continue;
         };
-        let new_att_id = new_id_if_taken(&att.id, &maps.existing_attachment_ids);
+        let new_att_id = import_id(&att.id, &maps.existing_attachment_ids);
         att_map.insert(att.id.clone(), new_att_id.clone());
         plan.attachments.push(PreparedAttachmentInsert {
             source_package_id: att.id.clone(),
@@ -500,7 +519,7 @@ pub fn plan_import(
         let Some(new_lit) = lit_map.get(&n.literature_id) else {
             continue;
         };
-        let new_id = new_id_if_taken(&n.id, &maps.existing_note_ids);
+        let new_id = import_id(&n.id, &maps.existing_note_ids);
         plan.literature_notes.push(LiteratureNoteExportRow {
             id: new_id,
             literature_id: new_lit.clone(),
@@ -533,13 +552,13 @@ pub fn plan_import(
             counts.annotations_skipped += 1;
             continue;
         };
-        let new_id = new_id_if_taken(&ann.id, &maps.existing_annotation_ids);
+        let new_id = import_id(&ann.id, &maps.existing_annotation_ids);
         plan.annotations.push(AnnotationExportRow {
             id: new_id,
             document_id: format!("{new_lit}::{new_att}"),
             page: ann.page,
             kind: ann.kind.clone(),
-            color: ann.color.clone(),
+            color: ann.color,
             range: ann.range.clone(),
             note: ann.note.clone(),
             created_at: ann.created_at,
@@ -976,8 +995,19 @@ mod tests {
             .first()
             .cloned()
             .expect("imported lit");
+        let imported_attachment = dest
+            .get_literature(&imported_lit_id)
+            .unwrap()
+            .unwrap()
+            .attachments
+            .into_iter()
+            .next()
+            .expect("imported attachment");
+        assert!(Uuid::parse_str(&imported_lit_id).is_ok());
+        assert!(Uuid::parse_str(&imported_attachment.id).is_ok());
+        let imported_att_id = imported_attachment.id;
         let anns = dest
-            .load_annotations(&format!("{imported_lit_id}::att-a"))
+            .load_annotations(&format!("{imported_lit_id}::{imported_att_id}"))
             .unwrap();
         // att id may be remapped if conflict; search by note
         let notes = dest.list_notes(&imported_lit_id).unwrap();
@@ -987,9 +1017,9 @@ mod tests {
 
         // Multi-key load should find annotation even if stored as composite
         let persistence = crate::library::PdfPersistence::new();
-        let all_att = persistence.load_annotations(&dest, "att-a");
+        let all_att = persistence.load_annotations(&dest, &imported_att_id);
         let all_composite =
-            persistence.load_annotations(&dest, &format!("{imported_lit_id}::att-a"));
+            persistence.load_annotations(&dest, &format!("{imported_lit_id}::{imported_att_id}"));
         assert!(
             !all_att.is_empty() || !all_composite.is_empty(),
             "annotation must be loadable via viewer key or att id; composite={all_composite:?} att={all_att:?} anns_db={anns:?}"

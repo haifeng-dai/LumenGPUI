@@ -40,28 +40,6 @@ pub fn copy_bgra_to_clipboard(img: &image::RgbaImage) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::bgra_to_rgba;
-    use image::ImageBuffer;
-
-    #[test]
-    fn bgra_to_rgba_swaps_red_and_blue() {
-        let input = ImageBuffer::from_raw(1, 1, vec![10, 20, 30, 40]).unwrap();
-        let output = bgra_to_rgba(&input);
-        assert_eq!(output.as_raw(), &[30, 20, 10, 40]);
-        assert_eq!(input.as_raw(), &[10, 20, 30, 40]);
-    }
-
-    #[test]
-    fn bgra_to_rgba_converts_each_pixel_without_reordering() {
-        let input = ImageBuffer::from_raw(2, 1, vec![1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
-        let output = bgra_to_rgba(&input);
-        assert_eq!(output.as_raw(), &[3, 2, 1, 4, 7, 6, 5, 8]);
-        assert_eq!(input.as_raw(), &[1, 2, 3, 4, 5, 6, 7, 8]);
-    }
-}
-
 /// 计算页面的显示尺寸（逻辑像素）。
 /// `page_sizes` 存储 PDF 物理宽高，`page_index` 取值索引。
 /// `rem_size` 为当前窗口 rem 像素值。
@@ -89,4 +67,26 @@ pub fn page_height(
         .copied()
         .unwrap_or((612.0, 792.0));
     (PAGE_BASE_WIDTH_REMS * zoom_level * rem_size) * (pdf_h / pdf_w)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bgra_to_rgba;
+    use image::ImageBuffer;
+
+    #[test]
+    fn bgra_to_rgba_swaps_red_and_blue() {
+        let input = ImageBuffer::from_raw(1, 1, vec![10, 20, 30, 40]).unwrap();
+        let output = bgra_to_rgba(&input);
+        assert_eq!(output.as_raw(), &[30, 20, 10, 40]);
+        assert_eq!(input.as_raw(), &[10, 20, 30, 40]);
+    }
+
+    #[test]
+    fn bgra_to_rgba_converts_each_pixel_without_reordering() {
+        let input = ImageBuffer::from_raw(2, 1, vec![1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        let output = bgra_to_rgba(&input);
+        assert_eq!(output.as_raw(), &[3, 2, 1, 4, 7, 6, 5, 8]);
+        assert_eq!(input.as_raw(), &[1, 2, 3, 4, 5, 6, 7, 8]);
+    }
 }

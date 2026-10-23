@@ -18,7 +18,7 @@ pub(super) fn build_folder_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let mut menu = menu;
-    if target_id.as_deref() == Some("trash") {
+    if target_id.as_deref() == Some(models::ids::FOLDER_TRASH) {
         let this_weak_clone = this_weak.clone();
         menu = menu.item(
             danger_menu_item(
@@ -56,7 +56,9 @@ pub(super) fn build_folder_menu(
 
         // 2. 文件夹重命名与删除 (仅限非系统默认文件夹)
         if let Some(fid) = target_id {
-            let is_system = fid == "all" || fid == "uncategorized" || fid == "trash";
+            let is_system = fid == models::ids::FOLDER_ALL
+                || fid == models::ids::FOLDER_UNCATEGORIZED
+                || fid == models::ids::FOLDER_TRASH;
             if !is_system {
                 let this_weak_clone = this_weak.clone();
                 let fid_rename = fid.clone();

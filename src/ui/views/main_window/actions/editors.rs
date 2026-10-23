@@ -21,9 +21,9 @@ impl super::super::MainWindow {
             .selected_folder_id
             .clone();
         if let Some(folder_id) = &ui_folder
-            && folder_id != "all"
-            && folder_id != "uncategorized"
-            && folder_id != "trash"
+            && folder_id != models::ids::FOLDER_ALL
+            && folder_id != models::ids::FOLDER_UNCATEGORIZED
+            && folder_id != models::ids::FOLDER_TRASH
         {
             lit.folder_ids.push(folder_id.clone());
         }
@@ -368,17 +368,15 @@ impl super::super::MainWindow {
                 });
                 // 如果当前选中的是某个自定义文件夹，自动将新文献加入此文件夹
                 let state = cx.global::<crate::app_state::ui::UiState>();
-                if let Some(ref folder_id) = state.selected_folder_id {
-                    let virtual_folders =
-                        ["all", "trash", "unread", "reading", "read", "favorites"];
-                    if !virtual_folders.contains(&folder_id.as_str()) {
-                        info!(
-                            "业务: 自动将新文献[{}]加入当前选中文件夹[{}]",
-                            lit_id, folder_id
-                        );
-                        if let Err(e) = self.app.add_literature_to_folder(&lit_id, folder_id) {
-                            error!("自动关联文件夹失败: {e}");
-                        }
+                if let Some(ref folder_id) = state.selected_folder_id
+                    && !models::ids::SYSTEM_FOLDERS.contains(&folder_id.as_str())
+                {
+                    info!(
+                        "业务: 自动将新文献[{}]加入当前选中文件夹[{}]",
+                        lit_id, folder_id
+                    );
+                    if let Err(e) = self.app.add_literature_to_folder(&lit_id, folder_id) {
+                        error!("自动关联文件夹失败: {e}");
                     }
                 }
             }

@@ -1403,6 +1403,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let db = Arc::new(Database::new(":memory:").unwrap());
         let att_id = "00000000-0000-0000-0000-000000000001";
+        db.set_sync_meta("active_file_target", "flib-1").unwrap();
         db.upsert_file_conflict(&models::file_sync::AttachmentFileConflict {
             attachment_id: att_id.into(),
             target_fingerprint: "flib-1".into(),
@@ -1640,16 +1641,14 @@ mod tests {
     // ---------- D：日志阶段与 run_id ----------
 
     #[test]
-    fn run_log_events_share_run_id_and_cover_all_stages() {
+    fn run_log_events_share_run_id_across_attachment_stages() {
         let (log, recorder) = SyncRunLog::with_recorder();
-        log.event("coordinator", "start", "mode=Full");
-        log.event("database", "complete", "downloaded=1 failures=0");
         log.event("file", "complete", "uploaded=1 failed=0");
         log.event("summary_persist", "failed", "error_category=read_only");
         log.event("overall", "failed", "file_state=error");
 
         let entries = recorder.lock().unwrap().clone();
-        assert_eq!(entries.len(), 5);
+        assert_eq!(entries.len(), 3);
         let stages: Vec<&str> = entries
             .iter()
             .filter_map(|line| {
@@ -1658,16 +1657,7 @@ mod tests {
                 Some(rest.split(']').next().unwrap())
             })
             .collect();
-        assert_eq!(
-            stages,
-            vec![
-                "coordinator",
-                "database",
-                "file",
-                "summary_persist",
-                "overall"
-            ]
-        );
+        assert_eq!(stages, vec!["file", "summary_persist", "overall"]);
         // 同一 run_id 贯穿全部阶段
         for line in &entries {
             assert!(line.contains(&format!("[run={}]", log.run_id)));

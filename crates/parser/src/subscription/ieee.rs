@@ -97,13 +97,7 @@ impl IeeeSubscriptionParser {
                 continue;
             }
 
-            // 使用 URL 或 DOI 作为基础 ID
-            let mut item_id = item.doi.clone().unwrap_or_else(|| item.link.clone());
-            if item_id.is_empty() {
-                item_id = Uuid::new_v4().to_string();
-            }
-
-            let mut feed_item = create_feed_item(item_id, title, feed_id);
+            let mut feed_item = create_feed_item(Uuid::new_v4().to_string(), title, feed_id);
 
             feed_item.url = Some(item.link.clone());
             feed_item.journal = Some(journal_name.clone());

@@ -3292,7 +3292,8 @@ mod tests {
             } else {
                 assert_eq!(summary.downloaded, 1);
                 assert_eq!(downloads.load(Ordering::Relaxed), 1);
-                assert_eq!(std::fs::read(&path).unwrap(), b"remote authoritative");
+                let restored = service.db.get_attachment(&id).unwrap().unwrap().file_path;
+                assert_eq!(std::fs::read(restored).unwrap(), b"remote authoritative");
             }
             std::fs::remove_dir_all(dir).unwrap();
         }
@@ -3923,7 +3924,7 @@ mod tests {
 
         let summary = service.sync_file_round().await.unwrap();
 
-        assert_eq!(summary.failed, 1);
+        assert_eq!(summary.unknown_divergence, 1);
         assert_eq!(summary.skipped, 0);
         assert_eq!(summary.downloaded, 0);
         // 正式路径未被写入任何远端字节：仍是测试注入的空目录
@@ -3985,8 +3986,18 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        // 临时文件已清理
-        assert!(no_temp_leftovers(&dir.join("attach")));
+        // A failed metadata commit retains downloaded bytes for recovery.
+        let retained: Vec<_> = std::fs::read_dir(dir.join("attach"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp."))
+            .collect();
+        assert!(!retained.is_empty());
+        assert!(
+            retained
+                .iter()
+                .all(|e| std::fs::read(e.path()).unwrap() == b"same content")
+        );
 
         // 恢复目录权限以便清理
         #[cfg(unix)]
@@ -4227,6 +4238,14 @@ mod tests {
         att1.literature_id = "lit-1".to_string();
         service.db.insert_attachment(&att1).unwrap();
 
+        service
+            .db
+            .insert_literature(&models::create_literature(
+                "lit-2",
+                "Second paper",
+                models::LiteratureType::Article,
+            ))
+            .unwrap();
         // att2: 本地缺失、远端缺失 -> UnrecoverableMissing
         let mut att2 = sample_attachment(
             &att_id2,
@@ -4579,7 +4598,8 @@ mod tests {
         let dir = temp_test_dir("file002-missing-ok");
         let att_id = uuid::Uuid::new_v4().to_string();
         let object_key = format!("objects/v1/{att_id}");
-        let formal = dir.join("paper.pdf");
+        let formal = dir.join(&att_id).join("paper.pdf");
+        std::fs::create_dir_all(formal.parent().unwrap()).unwrap();
 
         let backend = TestBackend::new();
         backend.put_object(&object_key, b"remote bytes", "remote-v1");
@@ -4657,7 +4677,8 @@ mod tests {
         let dir = temp_test_dir("file002-reappear-diff");
         let att_id = uuid::Uuid::new_v4().to_string();
         let object_key = format!("objects/v1/{att_id}");
-        let formal = dir.join("paper.pdf");
+        let formal = dir.join(&att_id).join("paper.pdf");
+        std::fs::create_dir_all(formal.parent().unwrap()).unwrap();
 
         let backend = TestBackend::new();
         backend.put_object(&object_key, b"remote bytes", "remote-v1");
@@ -4694,7 +4715,8 @@ mod tests {
         let dir = temp_test_dir("file002-same-content");
         let att_id = uuid::Uuid::new_v4().to_string();
         let object_key = format!("objects/v1/{att_id}");
-        let formal = dir.join("paper.pdf");
+        let formal = dir.join(&att_id).join("paper.pdf");
+        std::fs::create_dir_all(formal.parent().unwrap()).unwrap();
 
         let backend = TestBackend::new();
         backend.put_object(&object_key, b"same remote bytes", "remote-v1");

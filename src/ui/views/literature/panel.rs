@@ -270,13 +270,15 @@ impl LiteraturePanel {
                         // 1. 先选中
                         this.select_folder(id.clone(), cx);
                         // 2. 如果是回收站，显示菜单
-                        if id == "trash"
+                        if id == models::ids::FOLDER_TRASH
                             && let Some(mw) = parent.upgrade()
                         {
                             mw.update(cx, |mw, cx| {
                                 mw.show_context_menu(
                                     event.position,
-                                    ContextMenuType::Folder(Some("trash".to_string())),
+                                    ContextMenuType::Folder(Some(
+                                        models::ids::FOLDER_TRASH.to_string(),
+                                    )),
                                     window,
                                     cx,
                                 );
@@ -329,9 +331,9 @@ impl LiteraturePanel {
         let mut children: Vec<_> = folders
             .iter()
             .filter(|f| {
-                f.id != "all"
-                    && f.id != "uncategorized"
-                    && f.id != "trash"
+                f.id != models::ids::FOLDER_ALL
+                    && f.id != models::ids::FOLDER_UNCATEGORIZED
+                    && f.id != models::ids::FOLDER_TRASH
                     && f.parent_id == parent_id
             })
             .collect();

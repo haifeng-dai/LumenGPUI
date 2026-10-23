@@ -305,9 +305,10 @@ impl MainWindow {
                     .iter()
                     .find(|l| l.id == *lit_id)
                     .map(|l| (**l).clone());
-                let in_trash = lit
-                    .as_ref()
-                    .is_some_and(|l| l.folder_ids.contains(&"trash".to_string()));
+                let in_trash = lit.as_ref().is_some_and(|l| {
+                    l.folder_ids
+                        .contains(&models::ids::FOLDER_TRASH.to_string())
+                });
 
                 // 自定义文件夹层级映射
                 let (custom_name_map, custom_children_map) = build_folder_maps(&data.folders);

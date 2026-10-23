@@ -3,6 +3,8 @@ use log::debug;
 use models::Author;
 use rusqlite::{Connection, OptionalExtension, Result, params};
 
+type StoredAuthorRow = (String, String, Option<String>, bool, bool, i64, i64, i64);
+
 impl Database {
     /// 在事务内根据姓名查找作者 ID
     pub fn find_author_id_by_name(
@@ -22,17 +24,17 @@ impl Database {
 
     /// 在事务内插入或替换作者行
     pub fn upsert_author(conn: &Connection, author: &Author) -> Result<()> {
-        let existing: Option<(String, String, Option<String>, bool, bool, i64, i64, i64)> = conn
+        let existing: Option<StoredAuthorRow> = conn
             .query_row("SELECT first_name,last_name,middle_name,is_dirty,is_deleted,version,created_at,updated_at FROM authors WHERE id=?1", [&author.id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?,row.get(7)?)))
             .optional()?;
-        if let Some((first, last, middle, dirty, deleted, version, created_at, _updated_at)) =
+        if let Some((first, last, middle, dirty, deleted, version, created_at, updated_at)) =
             existing
         {
             let changed = first != author.first_name
                 || last != author.last_name
                 || middle != author.middle_name
                 || deleted != author.is_deleted;
-            conn.execute("UPDATE authors SET first_name=?1,last_name=?2,middle_name=?3,is_deleted=?4,is_dirty=?5,version=?6,created_at=?7,updated_at=?8 WHERE id=?9", params![author.first_name,author.last_name,author.middle_name,author.is_deleted, dirty || changed, if changed { version + 1 } else { version }, created_at, if changed { author.updated_at } else { _updated_at }, author.id])?;
+            conn.execute("UPDATE authors SET first_name=?1,last_name=?2,middle_name=?3,is_deleted=?4,is_dirty=?5,version=?6,created_at=?7,updated_at=?8 WHERE id=?9", params![author.first_name,author.last_name,author.middle_name,author.is_deleted, dirty || changed, if changed { version + 1 } else { version }, created_at, if changed { author.updated_at } else { updated_at }, author.id])?;
         } else {
             conn.execute("INSERT INTO authors (id, first_name, last_name, middle_name, is_dirty, is_deleted, version, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)", params![author.id, author.first_name, author.last_name, author.middle_name, author.is_dirty, author.is_deleted, author.version.max(1), author.created_at, author.updated_at])?;
         }

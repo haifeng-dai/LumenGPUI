@@ -923,6 +923,9 @@ fn next_remote_version(expected_version: i32) -> Result<i32> {
 }
 
 pub(super) fn validate_fields(value: &JsonValue, columns: &[&str]) -> Result<()> {
+    if let Some(field) = crate::sync_download::invalid_uuid_field(value) {
+        anyhow::bail!("invalid_remote_record reason=invalid_uuid field={field}");
+    }
     for column in columns {
         if value.get(*column).is_none() {
             return Err(anyhow!("sync payload is missing required field: {column}"));
@@ -1109,6 +1112,18 @@ mod tests {
             if entity == SyncEntityType::Annotation {
                 object.insert("kind".into(), JsonValue::String("Highlight".into()));
             }
+            if columns.contains(&"id") {
+                object.insert(
+                    "id".into(),
+                    JsonValue::String(uuid::Uuid::new_v4().to_string()),
+                );
+            }
+            if columns.contains(&"document_id") {
+                object.insert(
+                    "document_id".into(),
+                    JsonValue::String(uuid::Uuid::new_v4().to_string()),
+                );
+            }
             let normalized = normalized_fields(entity, JsonValue::Object(object));
             validate_fields(&normalized, columns).unwrap();
         }
@@ -1135,8 +1150,8 @@ mod tests {
     #[test]
     fn annotation_dto_is_flat_and_preserves_rectangle_nullability() {
         let annotation = Annotation {
-            id: "a".into(),
-            document_id: "d".into(),
+            id: uuid::Uuid::new_v4().to_string(),
+            document_id: uuid::Uuid::new_v4().to_string(),
             page: 2,
             kind: AnnotationKind::Rectangle {
                 x: 1.25,

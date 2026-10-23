@@ -471,7 +471,7 @@ impl SettingsWindow {
             cx.spawn(async move |_, cx| {
                 let result = completion
                     .await
-                    .unwrap_or_else(|_| Err(services::sync::SyncError::SetupInterrupted));
+                    .unwrap_or(Err(services::sync::SyncError::SetupInterrupted));
                 cx.update(|cx| {
                     use crate::ui::notification::{NotificationType, show_notification};
                     match result {
