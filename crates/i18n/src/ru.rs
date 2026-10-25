@@ -20,6 +20,12 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncLocalPathLabel => "Локальный путь",
         I18nKey::SyncRemoteTargetLabel => "Удалённое хранилище",
         I18nKey::SyncObjectPathLabel => "Путь объекта",
+        I18nKey::SyncAttentionBreakdown => {
+            "Требуют внимания: конфликты базы {database} · конфликты вложений {files} · отсутствующие вложения {missing}"
+        }
+        I18nKey::SyncAttentionCountNote => {
+            "Число отсутствующих вложений взято из последней проверки. Итог — число проблем, а не уникальных документов."
+        }
         I18nKey::SyncRunLabel => "Сеанс синхронизации",
         I18nKey::SyncRecoveryRequired => {
             "Обновление не завершено. Исходный и загруженный файлы сохранены; проверьте папку восстановления."
@@ -256,6 +262,9 @@ pub fn translate(key: I18nKey) -> &'static str {
             "Ожидаемые записи отсутствуют на сервере. Локальные данные сохранены. Проверьте место синхронизации и при необходимости подтвердите направление заново."
         }
         I18nKey::SyncRemoteMissing => "Удалённый файл отсутствует. Локальные данные сохранены.",
+        I18nKey::SyncConflictChanged => {
+            "Запись или конфликт изменились. Проверьте обновлённые данные и подтвердите снова."
+        }
         I18nKey::SyncConflictMissing => "Конфликт больше не существует. Обновите состояние.",
         I18nKey::SyncSetupInterrupted => {
             "Смена места синхронизации прервана или заменена новыми настройками. Подтвердите снова."
@@ -273,6 +282,19 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncErrorTransfer => {
             "Передача не завершена. Проверьте подключение или разрешения."
         }
+        I18nKey::SyncStageDownload => "Скачивание",
+        I18nKey::SyncStageUpload => "Загрузка",
+        I18nKey::SyncStageFiles => "Обработка вложений",
+        I18nKey::SyncStageSetup => "Настройка подключения",
+        I18nKey::SyncErrorNetwork => "Ошибка сети или истекло время ожидания",
+        I18nKey::SyncErrorAuthentication => "Ошибка аутентификации или отказ в доступе",
+        I18nKey::SyncErrorPermission => "Нет разрешения на запись",
+        I18nKey::SyncErrorDiskFull => "Недостаточно места на диске",
+        I18nKey::SyncErrorData => "Несовместимый формат данных или схема базы",
+        I18nKey::SyncStateReadFailed => {
+            "Не удалось прочитать состояние синхронизации. Проверьте журнал и повторите попытку."
+        }
+        I18nKey::SyncNoHistory => "Истории синхронизации пока нет.",
         I18nKey::SyncErrorSummary => {
             "Не удалось сохранить результат. Проверьте локальное хранилище."
         }
@@ -325,9 +347,6 @@ pub fn translate(key: I18nKey) -> &'static str {
             "Custom renaming rules for attachments. Available variables: {title}, {author}, {year}, {publication}, {firstname}, {lastname}, {firstchartitle}. Supports using '/' for folder hierarchy."
         }
         I18nKey::GeneralOptions => "Общие параметры",
-        I18nKey::CloudSyncDesc => {
-            "Облачная синхронизация находится в разработке. В будущем мы поддержим WebDAV, S3 и синхронизацию между устройствами."
-        }
         I18nKey::AboutDesc => {
             "Высокопроизводительное приложение для управления литературой на базе GPUI. Чистый и мощный опыт чтения и исследований."
         }
@@ -379,7 +398,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncPendingDownload => "Ожидают загрузки",
         I18nKey::SyncUnknownDivergence => "Расхождения",
         I18nKey::SyncUnrecoverable => "Неустранимые",
-        I18nKey::DatabaseSyncInProgress => "Synchronizing database…",
         I18nKey::DatabaseSyncNeedsSetup => "Выберите направление синхронизации",
         I18nKey::DatabaseSyncSetupDescription => {
             "Выбранная копия заменит все данные Lumen в месте назначения, включая уникальные записи. Файлы вложений сохраняются; отсутствующие загружаются согласно настройкам. Перед заменой облака остановите синхронизацию на других устройствах, затем подключите их заново с облачной копией. Отмена сохраняет данные."
@@ -569,7 +587,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SearchInPdf => "Поиск в PDF",
         I18nKey::SearchInputPlaceholder => "Введите поисковый запрос...",
         I18nKey::SyncMetadataTab => "Синхронизация метаданных",
-        I18nKey::SyncAttachmentTab => "Синхронизация вложений",
         I18nKey::EnableGoogleDrive => "Включить Google Drive",
         I18nKey::GoogleDriveDesc => "Синхронизация вложений с Google Drive",
         I18nKey::ClientId => "ID клиента",

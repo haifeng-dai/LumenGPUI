@@ -9,7 +9,7 @@ use gpui_component::{
     h_flex, v_flex,
 };
 use i18n::{I18nKey, t};
-use models::sync::SyncConflict;
+use models::sync::SyncConflictConfirmation;
 use services::{
     app::MainApp,
     database_sync::{DatabaseSetupDirection, DatabaseSyncTarget},
@@ -83,6 +83,7 @@ impl super::super::MainWindow {
                             cx.update(|cx| {
                                 if let Err(error) = result
                                     && error != services::sync::SyncError::Cancelled
+                                    && error != services::sync::SyncError::FileSyncIncomplete
                                 {
                                     show_notification(
                                         NotificationType::Error,
@@ -235,12 +236,23 @@ impl super::super::MainWindow {
     }
 
     fn open_database_sync_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let summary = self
-            .app
-            .database_sync_summary()
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        let lang = self.app.current_language();
+        let summary = match self.app.database_sync_summary() {
+            Ok(Some(summary)) => summary,
+            Ok(None) => {
+                show_notification(NotificationType::Info, t(I18nKey::SyncNoHistory, lang), cx);
+                return;
+            }
+            Err(error) => {
+                log::error!("Database sync summary read failed: {error:#}");
+                show_notification(
+                    NotificationType::Error,
+                    t(I18nKey::SyncStateReadFailed, lang),
+                    cx,
+                );
+                return;
+            }
+        };
         let app = self.app.clone();
         let lang = app.current_language();
         let title = if summary.version_regressions > 0 && summary.failures == 0 {
@@ -284,6 +296,15 @@ impl super::super::MainWindow {
                                     .child(count.to_string()),
                             );
                         }
+                    }
+                    if let Some(failure) = &summary.failure {
+                        stats = stats.child(div().child(
+                            crate::ui::dialogs::sync_status::format_sync_failure(
+                                failure,
+                                &summary.run_id,
+                                lang,
+                            ),
+                        ));
                     }
                     if summary.remote_missing {
                         stats = stats.child(
@@ -665,12 +686,12 @@ impl Render for FileSyncConflictDialog {
 
 struct DatabaseSyncConflictDialog {
     app: Arc<MainApp>,
-    conflicts: Vec<SyncConflict>,
+    conflicts: Vec<SyncConflictConfirmation>,
     pending: std::collections::HashSet<String>,
 }
 
 impl DatabaseSyncConflictDialog {
-    fn new(app: Arc<MainApp>, conflicts: Vec<SyncConflict>) -> Self {
+    fn new(app: Arc<MainApp>, conflicts: Vec<SyncConflictConfirmation>) -> Self {
         Self {
             app,
             conflicts,
@@ -688,12 +709,21 @@ impl DatabaseSyncConflictDialog {
         if !self.pending.insert(key.clone()) {
             return;
         }
+        let Some(expected) = self
+            .conflicts
+            .iter()
+            .find(|entry| {
+                entry.conflict.entity_type == entity_type && entry.conflict.entity_id == entity_id
+            })
+            .cloned()
+        else {
+            self.pending.remove(&key);
+            return;
+        };
         let completion = if use_remote {
-            self.app
-                .choose_remote_database_conflict(&entity_type, &entity_id)
+            self.app.choose_remote_database_conflict(expected)
         } else {
-            self.app
-                .keep_local_database_conflict(&entity_type, &entity_id)
+            self.app.keep_local_database_conflict(expected)
         };
         let lang = self.app.current_language();
         cx.notify();
@@ -705,13 +735,24 @@ impl DatabaseSyncConflictDialog {
                 dialog.pending.remove(&key);
                 match result {
                     Ok(()) => dialog.conflicts.retain(|entry| {
-                        entry.entity_type != entity_type || entry.entity_id != entity_id
+                        entry.conflict.entity_type != entity_type
+                            || entry.conflict.entity_id != entity_id
                     }),
-                    Err(error) => show_notification(
-                        NotificationType::Error,
-                        crate::ui::dialogs::sync_status::sync_error_text(error, lang),
-                        cx,
-                    ),
+                    Err(error) => {
+                        if error == services::sync::SyncError::ConflictChanged {
+                            match dialog.app.list_database_sync_conflicts() {
+                                Ok(conflicts) => dialog.conflicts = conflicts,
+                                Err(refresh_error) => {
+                                    log::error!("Conflict refresh failed: {refresh_error:#}")
+                                }
+                            }
+                        }
+                        show_notification(
+                            NotificationType::Error,
+                            crate::ui::dialogs::sync_status::sync_error_text(error, lang),
+                            cx,
+                        );
+                    }
                 }
                 cx.notify();
             });
@@ -731,7 +772,8 @@ impl Render for DatabaseSyncConflictDialog {
             .max_h(px(480.))
             .overflow_y_scroll()
             .gap_3()
-            .children(self.conflicts.iter().map(|conflict| {
+            .children(self.conflicts.iter().map(|confirmation| {
+                let conflict = &confirmation.conflict;
                 let entity_type = conflict.entity_type.clone();
                 let entity_id = conflict.entity_id.clone();
                 let local_entity_type = entity_type.clone();
@@ -741,7 +783,8 @@ impl Render for DatabaseSyncConflictDialog {
                 let key = format!("{}-{}", conflict.entity_type, conflict.entity_id);
                 // UI-001: 知情展示 — 可识别名称、时间、两侧关键字段
                 let local_val: serde_json::Value =
-                    serde_json::from_str(&conflict.local_record).unwrap_or_default();
+                    serde_json::from_str(confirmation.local_record.as_deref().unwrap_or("null"))
+                        .unwrap_or_default();
                 let remote_val: serde_json::Value =
                     serde_json::from_str(&conflict.remote_record).unwrap_or_default();
                 let display_name = local_val
@@ -854,6 +897,9 @@ impl Render for DatabaseSyncConflictDialog {
                             conflict.remote_version
                         )),
                     ))
+                    .when(confirmation.local_record.is_none(), |card| {
+                        card.child(div().child(t(I18nKey::SyncLocalUnavailable, lang)))
+                    })
                     .child(div().mt_2().text_sm().child(SharedString::from(field_diff)))
                     .child(
                         h_flex()
@@ -863,7 +909,10 @@ impl Render for DatabaseSyncConflictDialog {
                                 Button::new(SharedString::from(format!("remote-{key}")))
                                     .label(t(I18nKey::UseRemoteDatabase, lang))
                                     .primary()
-                                    .disabled(self.pending.contains(&key))
+                                    .disabled(
+                                        self.pending.contains(&key)
+                                            || confirmation.local_record.is_none(),
+                                    )
                                     .on_click(move |_, _, cx| {
                                         if let Some(dialog) = remote_this.upgrade() {
                                             dialog.update(cx, |dialog, cx| {
@@ -881,7 +930,10 @@ impl Render for DatabaseSyncConflictDialog {
                                 Button::new(SharedString::from(format!("local-{key}")))
                                     .label(t(I18nKey::LocalData, lang))
                                     .ghost()
-                                    .disabled(self.pending.contains(&key))
+                                    .disabled(
+                                        self.pending.contains(&key)
+                                            || confirmation.local_record.is_none(),
+                                    )
                                     .on_click(move |_, _, cx| {
                                         if let Some(dialog) = local_this.upgrade() {
                                             dialog.update(cx, |dialog, cx| {

@@ -18,6 +18,12 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncLocalPathLabel => "Local path",
         I18nKey::SyncRemoteTargetLabel => "Remote target",
         I18nKey::SyncObjectPathLabel => "Object path",
+        I18nKey::SyncAttentionBreakdown => {
+            "Items requiring attention: database conflicts {database} · attachment conflicts {files} · missing attachments {missing}"
+        }
+        I18nKey::SyncAttentionCountNote => {
+            "Missing attachment counts come from the last sync check. The total counts issues, not unique documents."
+        }
         I18nKey::SyncRunLabel => "Sync run",
         I18nKey::SyncRecoveryRequired => {
             "File update is incomplete. Original and downloaded files are retained; inspect the recovery folder."
@@ -252,6 +258,9 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncRemoteMissing => {
             "The remote file is missing. Existing local data was preserved."
         }
+        I18nKey::SyncConflictChanged => {
+            "The record or conflict changed. Review the refreshed content and confirm again."
+        }
         I18nKey::SyncConflictMissing => "This conflict no longer exists. Refresh the status.",
         I18nKey::SyncSetupInterrupted => {
             "The target switch was interrupted or replaced by new settings. Confirm again."
@@ -269,6 +278,17 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncErrorTransfer => {
             "File transfer did not complete. Check the connection or permissions and retry."
         }
+        I18nKey::SyncStageDownload => "Download",
+        I18nKey::SyncStageUpload => "Upload",
+        I18nKey::SyncStageFiles => "Attachment processing",
+        I18nKey::SyncStageSetup => "Connection setup",
+        I18nKey::SyncErrorNetwork => "Network connection failed or timed out",
+        I18nKey::SyncErrorAuthentication => "Authentication failed or access denied",
+        I18nKey::SyncErrorPermission => "Write permission denied",
+        I18nKey::SyncErrorDiskFull => "Disk space is insufficient",
+        I18nKey::SyncErrorData => "Incompatible data format or database schema",
+        I18nKey::SyncStateReadFailed => "Unable to read sync state. Check the logs and retry.",
+        I18nKey::SyncNoHistory => "No sync history yet.",
         I18nKey::SyncErrorSummary => {
             "Could not save the sync result. Check local storage and retry."
         }
@@ -339,9 +359,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         }
         I18nKey::CleanupOrphanedFiles => "Cleanup",
         I18nKey::GeneralOptions => "General Options",
-        I18nKey::CloudSyncDesc => {
-            "Configure cloud synchronization to keep your literature metadata and attachments in sync across devices."
-        }
         I18nKey::AboutDesc => {
             "A high-performance literature management application built on GPUI. Focused on a clean, smooth, and powerful academic reading and research experience."
         }
@@ -373,7 +390,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncPendingDownload => "Pending download",
         I18nKey::SyncUnknownDivergence => "Divergence",
         I18nKey::SyncUnrecoverable => "Unrecoverable",
-        I18nKey::DatabaseSyncInProgress => "Synchronizing database…",
         I18nKey::DatabaseSyncNeedsSetup => "Choose database sync direction",
         I18nKey::DatabaseSyncSetupDescription => {
             "Use local replaces all Lumen data in the cloud. Use cloud replaces all local literature, notes, annotations and other library records. Records unique to the destination are deleted. Attachment files are kept; missing files follow your download settings. Stop sync on other devices before replacing the cloud, then reconnect them using the cloud copy. Cancel does not replace any data."
@@ -418,7 +434,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ConnectionFailed => "Connection Failed",
 
         I18nKey::SyncMetadataTab => "Metadata Sync",
-        I18nKey::SyncAttachmentTab => "Attachment Sync",
         I18nKey::EnableGoogleDrive => "Enable Google Drive",
         I18nKey::GoogleDriveDesc => "Sync attachments to Google Drive",
         I18nKey::ClientId => "Client ID",

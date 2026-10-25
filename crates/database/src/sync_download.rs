@@ -988,7 +988,7 @@ fn local_state_tx(
     Ok(row)
 }
 
-fn local_row_json_tx(
+pub(crate) fn local_row_json_tx(
     tx: &Transaction<'_>,
     entity: SyncEntityType,
     key: &SyncEntityKey,

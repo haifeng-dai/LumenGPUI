@@ -20,6 +20,8 @@ pub enum FileSyncErrorKind {
     TransferFailed,
     /// Summary 持久化失败（不得报告 Complete）
     SummaryPersistFailed,
+    /// 持久化同步状态读取失败
+    StateReadFailed,
     /// 其他内部错误
     Internal,
 }
@@ -33,6 +35,7 @@ impl FileSyncErrorKind {
             Self::PreflightFailed => "preflight_failed",
             Self::TransferFailed => "transfer_failed",
             Self::SummaryPersistFailed => "summary_persist_failed",
+            Self::StateReadFailed => "state_read_failed",
             Self::Internal => "internal",
         }
     }
@@ -116,6 +119,7 @@ impl FileSyncStatus {
                 Some("preflight_failed") => FileSyncErrorKind::PreflightFailed,
                 Some("transfer_failed") => FileSyncErrorKind::TransferFailed,
                 Some("summary_persist_failed") => FileSyncErrorKind::SummaryPersistFailed,
+                Some("state_read_failed") => FileSyncErrorKind::StateReadFailed,
                 _ => FileSyncErrorKind::Internal,
             }),
             _ => return None,
@@ -130,6 +134,7 @@ impl FileSyncStatus {
 /// 由 `SyncService::file_sync_summary` 构造，UI 只读展示。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileSyncSummaryView {
+    pub failure: Option<models::sync::SyncFailure>,
     pub uploaded: usize,
     pub downloaded: usize,
     pub deleted: usize,
@@ -154,6 +159,7 @@ impl FileSyncSummaryView {
         let state = FileSyncStatus::from_state_name(&summary.state, summary.reason.as_deref())
             .ok_or_else(|| anyhow::anyhow!("未知的文件同步状态类别，拒绝降级展示"))?;
         Ok(Self {
+            failure: summary.failure.clone(),
             problems: summary.problems.clone(),
             uploaded: summary.uploaded,
             downloaded: summary.downloaded,
@@ -188,12 +194,11 @@ pub enum DatabaseSyncStatus {
 /// STATE-003: 正交复合状态 flags — 与主 status 并存，避免互斥遮蔽。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncCompositeFlags {
-    pub running: bool,
     pub setup_blocked: bool,
+    /// 当前部分失败流程数；记录级失败数量保存在各自摘要中。
     pub partial_failure_count: usize,
     pub database_conflict_count: usize,
     pub file_conflict_count: usize,
-    pub waiting_count: usize,
     pub unrecoverable_count: usize,
     pub last_error_category: Option<&'static str>,
 }
@@ -204,17 +209,13 @@ impl SyncCompositeFlags {
         file: &FileSyncStatus,
         db_conflicts: usize,
         file_conflicts: usize,
-        waiting: usize,
         unrecoverable: usize,
-        partial_failures: usize,
     ) -> Self {
         let setup_blocked = matches!(db, DatabaseSyncStatus::NeedsSetup)
             || matches!(
                 file,
                 FileSyncStatus::NeedsRecheck | FileSyncStatus::InitializationRequired
             );
-        let running =
-            matches!(db, DatabaseSyncStatus::Syncing) || matches!(file, FileSyncStatus::Syncing);
         let last_error_category = match db {
             DatabaseSyncStatus::Error(_) => Some("database_error"),
             _ => match file {
@@ -223,31 +224,19 @@ impl SyncCompositeFlags {
             },
         };
         Self {
-            running,
             setup_blocked,
-            partial_failure_count: partial_failures,
+            partial_failure_count: usize::from(matches!(db, DatabaseSyncStatus::PartialFailure))
+                + usize::from(matches!(file, FileSyncStatus::PartialFailure)),
             database_conflict_count: db_conflicts,
             file_conflict_count: file_conflicts,
-            waiting_count: waiting,
             unrecoverable_count: unrecoverable,
             last_error_category,
         }
-    }
-
-    /// 是否存在任何需要用户关注的非空 flags。
-    pub fn has_attention(&self) -> bool {
-        self.setup_blocked
-            || self.partial_failure_count > 0
-            || self.database_conflict_count > 0
-            || self.file_conflict_count > 0
-            || self.unrecoverable_count > 0
-            || self.last_error_category.is_some()
     }
 }
 
 /// 同步状态（跨线程共享）
 ///
-/// - `sync_status`：顶层聚合状态，由 `database_sync` 在异步任务中写入，供窗口级错误展示。
 /// - `database_sync_status` / `file_sync_status`：数据库与文件各自独立真源，互不覆盖。
 /// - `composite`：STATE-003 正交 flags，与主 status 并存。
 #[derive(Debug, Clone)]
@@ -271,23 +260,29 @@ impl SyncStateInner {
         }
     }
 
+    /// 状态变化不抹掉另一流程或上次成功读取的计数。
+    pub fn refresh_cached_flags(&mut self) {
+        let flags = self.composite.clone();
+        self.refresh_composite(
+            flags.database_conflict_count,
+            flags.file_conflict_count,
+            flags.unrecoverable_count,
+        );
+    }
+
     /// STATE-003: 按当前主状态与计数刷新 composite flags。
     pub fn refresh_composite(
         &mut self,
         db_conflicts: usize,
         file_conflicts: usize,
-        waiting: usize,
         unrecoverable: usize,
-        partial_failures: usize,
     ) {
         self.composite = SyncCompositeFlags::from_statuses(
             &self.database_sync_status,
             &self.file_sync_status,
             db_conflicts,
             file_conflicts,
-            waiting,
             unrecoverable,
-            partial_failures,
         );
     }
 }
@@ -334,6 +329,7 @@ mod tests {
             FileSyncStatus::InitializationRequired,
             FileSyncStatus::Error(FileSyncErrorKind::ListFailed),
             FileSyncStatus::Error(FileSyncErrorKind::SummaryPersistFailed),
+            FileSyncStatus::Error(FileSyncErrorKind::StateReadFailed),
         ];
         for status in statuses {
             let reason = match status {
@@ -362,19 +358,17 @@ mod tests {
         let mut state = SyncStateInner::new();
         state.database_sync_status = DatabaseSyncStatus::Conflict;
         state.file_sync_status = FileSyncStatus::NeedsAttention;
-        state.refresh_composite(3, 2, 4, 1, 0);
+        state.refresh_composite(3, 2, 1);
         assert_eq!(state.composite.database_conflict_count, 3);
         assert_eq!(state.composite.file_conflict_count, 2);
-        assert_eq!(state.composite.waiting_count, 4);
         assert_eq!(state.composite.unrecoverable_count, 1);
-        assert!(state.composite.has_attention());
         // 主 status 仍为 Conflict，不丢失
         assert_eq!(state.database_sync_status, DatabaseSyncStatus::Conflict);
         assert_eq!(state.file_sync_status, FileSyncStatus::NeedsAttention);
 
         state.database_sync_status = DatabaseSyncStatus::NeedsSetup;
         state.file_sync_status = FileSyncStatus::NeedsRecheck;
-        state.refresh_composite(1, 0, 0, 0, 0);
+        state.refresh_composite(1, 0, 0);
         assert!(state.composite.setup_blocked);
         assert_eq!(state.composite.database_conflict_count, 1);
     }
@@ -383,6 +377,7 @@ mod tests {
 
     fn persisted(state: &str, reason: Option<&str>) -> FileSyncSummary {
         FileSyncSummary {
+            failure: None,
             problems: Vec::new(),
             uploaded: 1,
             downloaded: 2,

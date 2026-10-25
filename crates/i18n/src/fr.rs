@@ -20,6 +20,12 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncLocalPathLabel => "Chemin local",
         I18nKey::SyncRemoteTargetLabel => "Destination distante",
         I18nKey::SyncObjectPathLabel => "Chemin de l’objet",
+        I18nKey::SyncAttentionBreakdown => {
+            "Points à traiter : conflits de base {database} · conflits de pièces jointes {files} · pièces jointes manquantes {missing}"
+        }
+        I18nKey::SyncAttentionCountNote => {
+            "Les pièces jointes manquantes proviennent de la dernière vérification. Le total compte les problèmes, pas les documents uniques."
+        }
         I18nKey::SyncRunLabel => "Synchronisation",
         I18nKey::SyncRecoveryRequired => {
             "Mise à jour incomplète. Original et téléchargement conservés ; consultez le dossier de récupération."
@@ -264,6 +270,9 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncRemoteMissing => {
             "Le fichier distant est absent. Les données locales ont été conservées."
         }
+        I18nKey::SyncConflictChanged => {
+            "L’enregistrement ou le conflit a changé. Vérifiez le contenu actualisé et confirmez à nouveau."
+        }
         I18nKey::SyncConflictMissing => "Ce conflit n’existe plus. Actualisez l’état.",
         I18nKey::SyncSetupInterrupted => {
             "Le changement de destination a été interrompu ou remplacé. Confirmez à nouveau."
@@ -283,6 +292,19 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncErrorTransfer => {
             "Le transfert n’a pas abouti. Vérifiez la connexion ou les autorisations."
         }
+        I18nKey::SyncStageDownload => "Téléchargement",
+        I18nKey::SyncStageUpload => "Envoi",
+        I18nKey::SyncStageFiles => "Traitement des pièces jointes",
+        I18nKey::SyncStageSetup => "Configuration de connexion",
+        I18nKey::SyncErrorNetwork => "Échec de connexion ou délai dépassé",
+        I18nKey::SyncErrorAuthentication => "Échec d’authentification ou accès refusé",
+        I18nKey::SyncErrorPermission => "Écriture non autorisée",
+        I18nKey::SyncErrorDiskFull => "Espace disque insuffisant",
+        I18nKey::SyncErrorData => "Format de données ou schéma de base incompatible",
+        I18nKey::SyncStateReadFailed => {
+            "Impossible de lire l’état de synchronisation. Consultez les journaux et réessayez."
+        }
+        I18nKey::SyncNoHistory => "Aucun historique de synchronisation.",
         I18nKey::SyncErrorSummary => {
             "Impossible d’enregistrer le résultat. Vérifiez le stockage local."
         }
@@ -337,7 +359,6 @@ pub fn translate(key: I18nKey) -> &'static str {
             "Custom renaming rules for attachments. Available variables: {title}, {author}, {year}, {publication}, {firstname}, {lastname}, {firstchartitle}. Supports using '/' for folder hierarchy."
         }
         I18nKey::GeneralOptions => "Options générales",
-        I18nKey::CloudSyncDesc => "La synchronisation cloud est en cours de développement.",
         I18nKey::AboutDesc => "Gestionnaire de littérature haute performance construit avec GPUI.",
         I18nKey::BatchRename => "Batch Rename",
         I18nKey::BatchRenameCompleted => "Renommage groupé terminé : {} réussis, {} ignorés",
@@ -385,7 +406,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncPendingDownload => "Téléchargement en attente",
         I18nKey::SyncUnknownDivergence => "Divergences",
         I18nKey::SyncUnrecoverable => "Irrécupérables",
-        I18nKey::DatabaseSyncInProgress => "Synchronizing database…",
         I18nKey::DatabaseSyncNeedsSetup => "Choisir le sens de synchronisation",
         I18nKey::DatabaseSyncSetupDescription => {
             "La copie choisie remplace toutes les données Lumen de la destination, y compris ses entrées uniques. Les fichiers joints sont conservés ; les fichiers manquants suivent les réglages de téléchargement. Arrêtez la synchronisation des autres appareils avant de remplacer le cloud, puis reconnectez-les avec la copie cloud. Annuler conserve les données."
@@ -576,7 +596,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SearchInPdf => "Rechercher dans le PDF",
         I18nKey::SearchInputPlaceholder => "Entrez des termes de recherche...",
         I18nKey::SyncMetadataTab => "Synchronisation des métadonnées",
-        I18nKey::SyncAttachmentTab => "Synchronisation des pièces jointes",
         I18nKey::EnableGoogleDrive => "Activer Google Drive",
         I18nKey::GoogleDriveDesc => "Synchroniser les pièces jointes vers Google Drive",
         I18nKey::ClientId => "ID client",

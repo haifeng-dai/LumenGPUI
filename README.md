@@ -49,7 +49,9 @@ By rejecting web-wrapper runtimes and leveraging modern systems programming, Lum
 
 - **Hybrid Synchronization Architecture:** Independent decoupled synchronization between file attachments and relational metadata.
 - **WebDAV Attachment Storage:** Connect private WebDAV endpoints or commercial cloud storage (Nutstore, InfiniCLOUD, Nextcloud, etc.) for cross-device PDF sync.
-- **Relational Consistency Engine:** Multi-device relational database synchronization with deterministic conflict resolution to ensure data integrity.
+- **Record Version Reconciliation:** MySQL metadata sync uses per-record versions and explicit conflict choices. Database and WebDAV target changes require confirmation.
+
+Current rules and test boundaries: [Sync system](docs/SYNC_SYSTEM.md) · [Isolated acceptance and remaining checks](docs/sync-issues/README.md).
 
 ### Integrated Translation & Native Cross-Platform
 

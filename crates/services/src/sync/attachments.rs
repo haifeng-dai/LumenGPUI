@@ -114,6 +114,7 @@ use super::landing::{LandOutcome as SafeDownloadLandOutcome, LandingRequest};
 /// 文件同步轮次汇总统计
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileRoundSummary {
+    pub failure: Option<models::sync::SyncFailure>,
     pub preflight: FilePreflight,
     pub uploaded: usize,
     pub downloaded: usize,
@@ -899,6 +900,13 @@ impl FileSyncService {
             FilePreflight::Ready { target_fingerprint } => target_fingerprint.clone(),
             _ => {
                 return Ok(FileRoundSummary {
+                    failure: match &preflight {
+                        FilePreflight::Error(error) => Some(super::error::failure(
+                            "file",
+                            &anyhow::anyhow!(error.clone()),
+                        )),
+                        _ => None,
+                    },
                     problems: Vec::new(),
                     preflight,
                     uploaded: 0,
@@ -992,6 +1000,7 @@ impl FileSyncService {
         let mut skipped = 0;
         let mut waiting = 0;
         let mut failed = 0;
+        let mut failure = None;
         let mut conflicts = 0;
         let mut unknown_divergence = 0;
         let mut pending_download = 0;
@@ -1039,6 +1048,9 @@ impl FileSyncService {
                         Ok(h) => h,
                         Err(e) => {
                             error!("存储管理: [UploadObject] 读取本地哈希失败: {e}");
+                            failure.get_or_insert_with(|| {
+                                super::error::failure("transfer", &anyhow::anyhow!(e))
+                            });
                             failed += 1;
                             continue;
                         }
@@ -1071,6 +1083,9 @@ impl FileSyncService {
                                 }
                                 Err(e) => {
                                     error!("存储管理: [UploadObject] 写入 baseline 失败: {e}");
+                                    failure.get_or_insert_with(|| {
+                                        super::error::failure("transfer", &anyhow::anyhow!(e))
+                                    });
                                     failed += 1;
                                 }
                             }
@@ -1081,6 +1096,9 @@ impl FileSyncService {
                         }
                         Err(e) => {
                             error!("存储管理: [UploadObject] 上传失败: {e}");
+                            failure.get_or_insert_with(|| {
+                                super::error::failure("transfer", &anyhow::anyhow!(e))
+                            });
                             failed += 1;
                         }
                     }
@@ -1097,6 +1115,9 @@ impl FileSyncService {
                         Ok(h) => h,
                         Err(e) => {
                             error!("存储管理: [UpdateObject] 读取本地哈希失败: {e}");
+                            failure.get_or_insert_with(|| {
+                                super::error::failure("transfer", &anyhow::anyhow!(e))
+                            });
                             failed += 1;
                             continue;
                         }
@@ -1121,6 +1142,9 @@ impl FileSyncService {
                                 Ok(h) => h,
                                 Err(e) => {
                                     error!("存储管理: [UpdateObject] 上传后复核哈希失败: {e}");
+                                    failure.get_or_insert_with(|| {
+                                        super::error::failure("transfer", &anyhow::anyhow!(e))
+                                    });
                                     failed += 1;
                                     continue;
                                 }
@@ -1155,6 +1179,9 @@ impl FileSyncService {
                                 }
                                 Err(e) => {
                                     error!("存储管理: [UpdateObject] 写入 baseline 失败: {e}");
+                                    failure.get_or_insert_with(|| {
+                                        super::error::failure("transfer", &anyhow::anyhow!(e))
+                                    });
                                     failed += 1;
                                 }
                             }
@@ -1171,6 +1198,9 @@ impl FileSyncService {
                             };
                             if let Err(e) = self.db.upsert_file_conflict(&conflict) {
                                 error!("存储管理: [UpdateObject] 写入冲突失败: {e}");
+                                failure.get_or_insert_with(|| {
+                                    super::error::failure("transfer", &anyhow::anyhow!(e))
+                                });
                                 failed += 1;
                             } else {
                                 conflicts += 1;
@@ -1182,6 +1212,9 @@ impl FileSyncService {
                         }
                         Err(e) => {
                             error!("存储管理: [UpdateObject] 条件更新失败: {e}");
+                            failure.get_or_insert_with(|| {
+                                super::error::failure("transfer", &anyhow::anyhow!(e))
+                            });
                             failed += 1;
                         }
                     }
@@ -1214,6 +1247,9 @@ impl FileSyncService {
                             },
                         ) {
                             error!("存储管理: [PendingDownload] 写入数据库失败: {e}");
+                            failure.get_or_insert_with(|| {
+                                super::error::failure("transfer", &anyhow::anyhow!(e))
+                            });
                             failed += 1;
                         } else {
                             super::landing::acknowledge_retained(
@@ -1239,6 +1275,9 @@ impl FileSyncService {
                             Ok(path) => path,
                             Err(error) => {
                                 error!("Attachment download target failed: {error:#}");
+                                failure.get_or_insert_with(|| {
+                                    super::error::failure("transfer", &anyhow::anyhow!(error))
+                                });
                                 failed += 1;
                                 continue;
                             }
@@ -1333,6 +1372,9 @@ impl FileSyncService {
                         }
                         Err(e) => {
                             error!("存储管理: [DownloadObject] 下载失败: {e}");
+                            failure.get_or_insert_with(|| {
+                                super::error::failure("download", &anyhow::anyhow!(e))
+                            });
                             let _ = tokio::fs::remove_file(&temp_path).await;
                             failed += 1;
                         }
@@ -1356,6 +1398,9 @@ impl FileSyncService {
                     };
                     if let Err(e) = self.db.upsert_file_conflict(&conflict) {
                         error!("存储管理: [FileConflict] 写入数据库失败: {e}");
+                        failure.get_or_insert_with(|| {
+                            super::error::failure("transfer", &anyhow::anyhow!(e))
+                        });
                         failed += 1;
                     } else {
                         conflicts += 1;
@@ -1379,6 +1424,9 @@ impl FileSyncService {
                     };
                     if let Err(e) = self.db.upsert_file_conflict(&conflict) {
                         error!("存储管理: [UnknownVersionDivergence] 写入数据库失败: {e}");
+                        failure.get_or_insert_with(|| {
+                            super::error::failure("transfer", &anyhow::anyhow!(e))
+                        });
                         failed += 1;
                     } else {
                         unknown_divergence += 1;
@@ -1410,6 +1458,9 @@ impl FileSyncService {
                                 }
                                 Err(e) => {
                                     error!("存储管理: [DeleteObject] 删除 baseline 失败: {e}");
+                                    failure.get_or_insert_with(|| {
+                                        super::error::failure("transfer", &anyhow::anyhow!(e))
+                                    });
                                     failed += 1;
                                 }
                             }
@@ -1423,6 +1474,9 @@ impl FileSyncService {
                         }
                         Err(e) => {
                             error!("存储管理: [DeleteObject] 删除失败: {e}");
+                            failure.get_or_insert_with(|| {
+                                super::error::failure("transfer", &anyhow::anyhow!(e))
+                            });
                             failed += 1;
                         }
                     }
@@ -1443,6 +1497,9 @@ impl FileSyncService {
                         }
                         Err(e) => {
                             error!("存储管理: [ClearBaseline] 清除 baseline 失败: {e}");
+                            failure.get_or_insert_with(|| {
+                                super::error::failure("transfer", &anyhow::anyhow!(e))
+                            });
                             failed += 1;
                         }
                     }
@@ -1491,6 +1548,7 @@ impl FileSyncService {
         }
 
         Ok(FileRoundSummary {
+            failure,
             preflight,
             uploaded,
             downloaded,
@@ -1515,7 +1573,7 @@ impl FileSyncService {
     /// 4. 远端 list_objects 严格校验，失败立即停止；
     /// 5. 校验 object_key 唯一对象及 remote_version 非空；
     /// 6. 核对当前库 pending download；
-    /// 7. 在下载前尝试本地标准目录路径修复（FILE_SYNC.md §14.4）；
+    /// 7. 在下载前尝试本地标准目录路径修复（匹配既有本机哈希基线）；
     /// 8. 下载至附件目录唯一受控 temp 文件，严格校验返回版本；
     /// 9. 完整计算 temp SHA-256 哈希；
     /// 10. 原子替换前再次复核目标路径状态：若此时出现普通文件绝不覆盖，进行内容比对或记录未知分歧；
@@ -3165,6 +3223,65 @@ mod tests {
         let file_manager = LocalFileManager::new(dir).unwrap();
         let notify_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         FileSyncService::new(db, file_manager, Box::new(backend), notify_ui)
+    }
+
+    #[tokio::test]
+    async fn isolated_two_clients_download_on_demand_conflict_and_propagate_tombstone() {
+        let root = temp_test_dir("two-clients-acceptance");
+        let a_dir = root.join("a");
+        let b_dir = root.join("b");
+        std::fs::create_dir_all(&a_dir).unwrap();
+        std::fs::create_dir_all(&b_dir).unwrap();
+        let a_backend = TestBackend::new();
+        let objects = a_backend.objects.clone();
+        let mut b_backend = TestBackend::new();
+        b_backend.objects = objects.clone();
+        let a = create_file_backed_test_service(&a_dir, &a_dir.join("client.db"), a_backend);
+        let b = create_file_backed_test_service(&b_dir, &b_dir.join("client.db"), b_backend);
+        let id = uuid::Uuid::new_v4().to_string();
+        let key = format!("objects/v1/{id}");
+        let a_path = a_dir.join("source.pdf");
+        let original = format!("%PDF-1.7\n{}\n%%EOF", uuid::Uuid::new_v4()).into_bytes();
+        std::fs::write(&a_path, &original).unwrap();
+        a.db.insert_attachment(&sample_attachment(
+            &id,
+            false,
+            false,
+            &a_path.to_string_lossy(),
+        ))
+        .unwrap();
+        b.db.insert_attachment(&sample_attachment(&id, false, false, ""))
+            .unwrap();
+        assert_eq!(a.sync_file_round().await.unwrap().uploaded, 1);
+        b.set_on_demand(true);
+        assert_eq!(b.sync_file_round().await.unwrap().pending_download, 1);
+        b.prepare_attachment_for_open(&id).await.unwrap();
+        let b_path = PathBuf::from(b.db.get_attachment(&id).unwrap().unwrap().file_path);
+        assert!(b_path.starts_with(&b_dir));
+        assert_eq!(std::fs::read(&b_path).unwrap(), original);
+        std::fs::write(&a_path, b"new client a bytes").unwrap();
+        assert_eq!(a.sync_file_round().await.unwrap().uploaded, 1);
+        std::fs::write(&b_path, b"independent client b edit").unwrap();
+        assert_eq!(b.sync_file_round().await.unwrap().conflicts, 1);
+        assert_eq!(
+            std::fs::read(&b_path).unwrap(),
+            b"independent client b edit"
+        );
+        assert_eq!(objects.lock().unwrap()[&key].content, b"new client a bytes");
+        // Deletion is explicit metadata intent, not inferred from file absence.
+        a.db.delete_attachment(&id).unwrap();
+        assert_eq!(a.sync_file_round().await.unwrap().deleted, 1);
+        assert!(!objects.lock().unwrap().contains_key(&key));
+        // A normal record still missing one side supplements it instead of deleting local bytes.
+        let result = b.sync_file_round().await.unwrap();
+        assert_eq!(result.uploaded, 1);
+        assert_eq!(
+            objects.lock().unwrap()[&key].content,
+            b"independent client b edit"
+        );
+        drop(a);
+        drop(b);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

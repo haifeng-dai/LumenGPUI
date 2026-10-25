@@ -1,15 +1,18 @@
 //! 数据库同步：用户选择首次覆盖方向，之后按记录版本增量同步。
 
+#[cfg(test)]
+mod acceptance;
 mod conflict;
 mod validation;
 
 use crate::sync::SyncError;
+use crate::sync::error::{error_category, failure};
 use crate::sync::progress::{DatabaseSyncStatus, SyncStateInner};
 use anyhow::Result;
 use conflict::{UploadOne, apply_upload_outcome, decide_download};
 use database::{Database, LocalDirtyRecord, MySqlManager};
 use log::{info, warn};
-use models::sync::{DatabaseSyncSummary, RemoteRecord, SyncConflict, SyncEntityType};
+use models::sync::{DatabaseSyncSummary, RemoteRecord, SyncEntityType};
 use sha2::{Digest, Sha256};
 use std::{future::Future, sync::Arc, time::Instant};
 use tokio::time::{Duration, interval};
@@ -57,23 +60,6 @@ impl SyncLogContext {
             "[Sync][run={}][stage={stage}] event=slow elapsed_ms={elapsed_ms} {fields}",
             self.run_id
         );
-    }
-}
-
-fn error_category(error: &anyhow::Error) -> &'static str {
-    let text = error.root_cause().to_string().to_ascii_lowercase();
-    if text.contains("invalid_remote_record") {
-        "invalid_remote_record"
-    } else if text.contains("read-only") || text.contains("not read-only") {
-        "read_only"
-    } else if text.contains("timeout") || text.contains("timed out") {
-        "timeout"
-    } else if text.contains("connection") || text.contains("connect") {
-        "connection"
-    } else if text.contains("schema") || text.contains("column") || text.contains("table") {
-        "schema"
-    } else {
-        "unknown"
     }
 }
 
@@ -146,6 +132,7 @@ pub(crate) enum DownloadResult {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct UploadResult {
+    pub failure: Option<models::sync::SyncFailure>,
     pub uploaded: usize,
     pub superseded: usize,
     pub conflicts: usize,
@@ -210,6 +197,8 @@ pub(crate) struct DatabaseSyncService {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DatabaseSyncRunResult {
+    pub run_id: String,
+    pub failure: Option<models::sync::SyncFailure>,
     pub download: Option<DownloadResult>,
     pub upload: Option<UploadResult>,
     pub setup_required: bool,
@@ -252,13 +241,7 @@ impl DatabaseSyncService {
         if let Ok(mut state) = self.sync_state.lock() {
             let changed = state.database_sync_status != status;
             state.database_sync_status = status;
-            let db_conflicts = self.db.list_sync_conflicts().map(|v| v.len()).unwrap_or(0);
-            let file_conflicts = self.db.count_attachment_file_conflicts().unwrap_or(0);
-            let partial = matches!(
-                state.database_sync_status,
-                DatabaseSyncStatus::PartialFailure
-            ) as usize;
-            state.refresh_composite(db_conflicts, file_conflicts, 0, 0, partial);
+            state.refresh_cached_flags();
             drop(state);
             if changed {
                 (self.notify_ui)();
@@ -296,6 +279,7 @@ impl DatabaseSyncService {
         let mysql = &self.mysql;
         if !mysql.get_config().use_remote {
             self.save_summary(DatabaseSyncSummary {
+                run_id: run_id.to_owned(),
                 complete: true,
                 setup_error: Some("Disabled".into()),
                 updated_at: chrono::Utc::now().timestamp(),
@@ -305,14 +289,26 @@ impl DatabaseSyncService {
             return Ok(DatabaseSyncRunResult::default());
         }
         self.set_status(DatabaseSyncStatus::Syncing);
-        let mut result = DatabaseSyncRunResult::default();
-        if self.needs_setup()? {
+        let mut result = DatabaseSyncRunResult {
+            run_id: run_id.to_owned(),
+            ..Default::default()
+        };
+        let needs_setup = match self.needs_setup() {
+            Ok(pending) => pending,
+            Err(error) => {
+                log::error!("Database sync setup state read failed: {error:#}");
+                self.set_status(DatabaseSyncStatus::Error(error.to_string()));
+                return Err(error);
+            }
+        };
+        if needs_setup {
             result.setup_required = true;
         } else {
             match self.download_from_remote(&context).await {
                 Ok(value) => result.download = Some(value),
                 Err(error) => {
                     warn!("database sync download failed: {error:#}");
+                    result.failure = Some(failure("download", &error));
                     result.remote_missing =
                         SyncError::from_error(&error) == SyncError::RemoteRecordMissing;
                     result.failures += 1;
@@ -326,37 +322,36 @@ impl DatabaseSyncService {
                     }
                     Err(error) => {
                         warn!("database sync upload failed: {error}");
+                        result.failure = Some(failure("upload", &error));
                         result.failures += 1;
                     }
                 }
             }
         }
-        let mut status = status_for_run(&result);
-        // STATE-002: 终态必须由持久化冲突真源派生
-        let persistent_conflicts = self.db.list_sync_conflicts().map(|v| v.len()).unwrap_or(0);
-        status = apply_persistent_db_conflict_overlay(status, persistent_conflicts);
-        self.set_status(status);
-        // SUMMARY-001: 整轮只提交一次摘要；失败不得把状态标为成功
-        if let Err(error) = self.persist_round_summary(&result) {
-            log::error!("Database sync summary failed: {error:#}");
-            self.set_status(DatabaseSyncStatus::Error(error.to_string()));
-            return Err(error);
-        }
+        // 先校验并保存摘要，读取失败不能发布成功状态。
+        let persistent = match self.persist_round_summary(&result) {
+            Ok(count) => count,
+            Err(error) => {
+                log::error!("Database sync finalization failed: {error:#}");
+                self.set_status(DatabaseSyncStatus::Error(error.to_string()));
+                return Err(error);
+            }
+        };
+        self.set_status(apply_persistent_db_conflict_overlay(
+            status_for_run(&result),
+            persistent,
+        ));
         Ok(result)
     }
 
     /// STATE-002: 应用启动/恢复时从持久化冲突重算数据库同步状态。
     pub(crate) fn restore_status_from_persistent_conflicts(&self) -> Result<DatabaseSyncStatus> {
-        if self.remote_database_enabled() && self.needs_setup()? {
-            self.set_status(DatabaseSyncStatus::NeedsSetup);
-            return Ok(DatabaseSyncStatus::NeedsSetup);
-        }
-        let persistent = self.db.list_sync_conflicts()?.len();
-        let file_conflicts = self.db.count_attachment_file_conflicts().unwrap_or(0);
-        let base = if persistent > 0 || file_conflicts > 0 {
-            DatabaseSyncStatus::Conflict
-        } else {
-            match self.last_summary().ok().flatten() {
+        let restored = (|| -> Result<DatabaseSyncStatus> {
+            if self.remote_database_enabled() && self.needs_setup()? {
+                return Ok(DatabaseSyncStatus::NeedsSetup);
+            }
+            let persistent = self.db.list_sync_conflicts()?.len();
+            let base = match self.last_summary()? {
                 Some(summary) if !summary.complete && summary.failures > 0 => {
                     DatabaseSyncStatus::PartialFailure
                 }
@@ -365,11 +360,20 @@ impl DatabaseSyncService {
                 }
                 Some(summary) if summary.superseded > 0 => DatabaseSyncStatus::PendingLocalChanges,
                 _ => DatabaseSyncStatus::Idle,
+            };
+            if let Ok(mut state) = self.sync_state.lock() {
+                state.composite.database_conflict_count = persistent;
             }
-        };
-        let status = apply_persistent_db_conflict_overlay(base, persistent.max(file_conflicts));
-        self.set_status(status.clone());
-        Ok(status)
+            Ok(apply_persistent_db_conflict_overlay(base, persistent))
+        })();
+        match &restored {
+            Ok(status) => self.set_status(status.clone()),
+            Err(error) => {
+                log::error!("Database sync state restoration failed: {error:#}");
+                self.set_status(DatabaseSyncStatus::Error(error.to_string()));
+            }
+        }
+        restored
     }
 
     pub(crate) fn target(&self) -> Result<DatabaseSyncTarget> {
@@ -459,6 +463,22 @@ impl DatabaseSyncService {
                 "failed",
                 &format!("operation={phase} error_category={}", error_category(error)),
             ),
+        }
+        let summary = DatabaseSyncSummary {
+            run_id: context.run_id.clone(),
+            failure: result.as_ref().err().map(|error| failure("setup", error)),
+            failures: usize::from(result.is_err()),
+            complete: result.is_ok(),
+            setup_error: result.is_err().then(|| "NeedsSetup".into()),
+            updated_at: chrono::Utc::now().timestamp(),
+            ..Default::default()
+        };
+        if let Err(save_error) = self.save_summary(summary) {
+            log::error!("Database setup summary could not be saved: {save_error:#}");
+            if result.is_ok() {
+                self.set_status(DatabaseSyncStatus::Error(save_error.to_string()));
+                return Err(save_error);
+            }
         }
         self.set_status(if result.is_ok() {
             DatabaseSyncStatus::Idle
@@ -562,6 +582,9 @@ impl DatabaseSyncService {
                             error_category(&error)
                         ),
                     );
+                    result
+                        .failure
+                        .get_or_insert_with(|| failure("upload", &error));
                     result.failures += 1;
                     result.complete = false;
                 }
@@ -743,8 +766,8 @@ impl DatabaseSyncService {
         Ok(result)
     }
 
-    pub(crate) fn list_conflicts(&self) -> Result<Vec<SyncConflict>> {
-        Ok(self.db.list_sync_conflicts()?)
+    pub(crate) fn list_conflicts(&self) -> Result<Vec<models::sync::SyncConflictConfirmation>> {
+        Ok(self.db.list_sync_conflict_confirmations()?)
     }
 
     pub(crate) fn last_summary(&self) -> Result<Option<DatabaseSyncSummary>> {
@@ -752,9 +775,13 @@ impl DatabaseSyncService {
     }
 
     /// Accept the remote record and atomically clear the persisted conflict.
-    pub(crate) fn choose_remote(&self, entity_type: &str, entity_id: &str) -> Result<()> {
-        self.db
-            .resolve_sync_conflict_remote(entity_type, entity_id)?;
+    pub(crate) fn choose_remote(
+        &self,
+        expected: &models::sync::SyncConflictConfirmation,
+    ) -> Result<()> {
+        if !self.db.resolve_sync_conflict_remote(expected)? {
+            anyhow::bail!(SyncError::ConflictChanged);
+        }
         self.update_conflict_status()?;
         self.notify_data_and_ui();
         Ok(())
@@ -762,20 +789,27 @@ impl DatabaseSyncService {
 
     /// Keep the local/manual result, acknowledge the remote version, and
     /// atomically clear the persisted conflict.
-    pub(crate) fn keep_local_or_merged(&self, entity_type: &str, entity_id: &str) -> Result<()> {
-        self.db
-            .resolve_sync_conflict_local(entity_type, entity_id)?;
+    pub(crate) fn keep_local_or_merged(
+        &self,
+        expected: &models::sync::SyncConflictConfirmation,
+    ) -> Result<()> {
+        if !self.db.resolve_sync_conflict_local(expected)? {
+            anyhow::bail!(SyncError::ConflictChanged);
+        }
         self.update_conflict_status()?;
         self.notify_data_and_ui();
         Ok(())
     }
 
     fn update_conflict_status(&self) -> Result<()> {
-        if self.db.list_sync_conflicts()?.is_empty() {
-            self.set_status(DatabaseSyncStatus::Idle);
-        } else {
-            self.set_status(DatabaseSyncStatus::Conflict);
+        let persistent = self.db.list_sync_conflicts()?.len();
+        if let Ok(mut state) = self.sync_state.lock() {
+            state.composite.database_conflict_count = persistent;
         }
+        self.set_status(apply_persistent_db_conflict_overlay(
+            DatabaseSyncStatus::Idle,
+            persistent,
+        ));
         Ok(())
     }
 
@@ -802,17 +836,20 @@ impl DatabaseSyncService {
 
     /// SUMMARY-001 + STATE-002: 聚合整轮结果并一次性持久化数据库同步摘要。
     /// 持久化冲突存在时摘要不得 complete，冲突计数不低于真源总数。
-    pub(crate) fn persist_round_summary(&self, result: &DatabaseSyncRunResult) -> Result<()> {
+    pub(crate) fn persist_round_summary(&self, result: &DatabaseSyncRunResult) -> Result<usize> {
         let mut summary = Self::summarize_round(result);
-        let persistent_db = self.db.list_sync_conflicts().map(|v| v.len()).unwrap_or(0);
-        let persistent_file = self.db.count_attachment_file_conflicts().unwrap_or(0);
+        let persistent_db = self.db.list_sync_conflicts()?.len();
         if persistent_db > summary.conflicts {
             summary.conflicts = persistent_db;
         }
-        if persistent_db > 0 || persistent_file > 0 {
+        if persistent_db > 0 {
             summary.complete = false;
         }
-        self.save_summary(summary)
+        self.save_summary(summary)?;
+        if let Ok(mut state) = self.sync_state.lock() {
+            state.composite.database_conflict_count = persistent_db;
+        }
+        Ok(persistent_db)
     }
 
     fn summarize_round(result: &DatabaseSyncRunResult) -> DatabaseSyncSummary {
@@ -840,6 +877,8 @@ impl DatabaseSyncService {
             && version_regressions == 0
             && setup_error.is_none();
         DatabaseSyncSummary {
+            run_id: result.run_id.clone(),
+            failure: result.failure.clone().or(upload.failure),
             uploaded: upload.uploaded,
             superseded: upload.superseded,
             downloaded,
@@ -926,6 +965,7 @@ mod tests {
     use database::RemoteRecord;
     use database::{Database, SyncEntityKey, SyncEntityType, VersionedWriteResult};
     use models::Attachment;
+    use models::sync::SyncConflict;
 
     #[test]
     fn upload_progress_has_a_nonduplicating_fifty_record_boundary() {
@@ -1057,7 +1097,16 @@ mod tests {
             .iter()
             .any(|record| matches!(&record.payload, database::SyncEntityPayload::Tag(value) if value.id == tag.id)));
         assert_eq!(db.list_sync_conflicts().unwrap().len(), 1);
-        db.resolve_sync_conflict_local("tags", &tag.id).unwrap();
+        assert!(
+            db.resolve_sync_conflict_local(
+                &db.list_sync_conflict_confirmations()
+                    .unwrap()
+                    .into_iter()
+                    .find(|entry| entry.conflict.entity_id == tag.id)
+                    .unwrap()
+            )
+            .unwrap()
+        );
         assert!(service
             .upload_candidates()
             .unwrap()
@@ -1071,6 +1120,7 @@ mod tests {
         assert_eq!(
             result,
             UploadResult {
+                failure: None,
                 uploaded: 1,
                 superseded: 0,
                 conflicts: 0,
@@ -1174,7 +1224,10 @@ mod tests {
         let service = test_service(db.clone());
         service
             .persist_round_summary(&DatabaseSyncRunResult {
+                failure: None,
+                run_id: String::new(),
                 upload: Some(UploadResult {
+                    failure: None,
                     uploaded: 2,
                     superseded: 0,
                     conflicts: 1,
@@ -1188,6 +1241,8 @@ mod tests {
         assert_eq!(
             db.get_database_sync_summary().unwrap(),
             Some(DatabaseSyncSummary {
+                failure: None,
+                run_id: String::new(),
                 uploaded: 2,
                 superseded: 0,
                 conflicts: 1,
@@ -1222,6 +1277,8 @@ mod tests {
         let db = Arc::new(Database::new(":memory:").unwrap());
         let service = test_service(db.clone());
         let result = DatabaseSyncRunResult {
+            failure: None,
+            run_id: String::new(),
             remote_missing: false,
             download: Some(DownloadResult::Applied {
                 records: 4,
@@ -1229,6 +1286,7 @@ mod tests {
                 version_regressions: 1,
             }),
             upload: Some(UploadResult {
+                failure: None,
                 uploaded: 3,
                 superseded: 1,
                 conflicts: 1,
@@ -1269,6 +1327,8 @@ mod tests {
 
         // 安静轮次：无新冲突，status_for_run 本应 Idle
         let quiet = DatabaseSyncRunResult {
+            failure: None,
+            run_id: String::new(),
             remote_missing: false,
             setup_required: false,
             download: Some(DownloadResult::Applied {
@@ -1277,6 +1337,7 @@ mod tests {
                 version_regressions: 0,
             }),
             upload: Some(UploadResult {
+                failure: None,
                 complete: true,
                 ..Default::default()
             }),
@@ -1308,6 +1369,8 @@ mod tests {
     #[test]
     fn state_002_setup_block_is_not_complete() {
         let summary = DatabaseSyncService::summarize_round(&DatabaseSyncRunResult {
+            failure: None,
+            run_id: String::new(),
             download: Some(DownloadResult::SetupRequired),
             ..Default::default()
         });
@@ -1418,6 +1481,8 @@ mod tests {
         );
         assert_eq!(
             status_for_run(&DatabaseSyncRunResult {
+                failure: None,
+                run_id: String::new(),
                 download: Some(DownloadResult::Applied {
                     records: 0,
                     conflicts: 0,
@@ -1482,6 +1547,8 @@ mod tests {
     fn run_status_helper_prioritizes_setup_and_partial_failure() {
         assert_eq!(
             status_for_run(&DatabaseSyncRunResult {
+                failure: None,
+                run_id: String::new(),
                 setup_required: true,
                 failures: 1,
                 ..Default::default()
@@ -1490,6 +1557,8 @@ mod tests {
         );
         assert_eq!(
             status_for_run(&DatabaseSyncRunResult {
+                failure: None,
+                run_id: String::new(),
                 failures: 1,
                 ..Default::default()
             }),
@@ -1501,6 +1570,8 @@ mod tests {
         );
         assert_eq!(
             status_for_run(&DatabaseSyncRunResult {
+                failure: None,
+                run_id: String::new(),
                 download: Some(DownloadResult::Applied {
                     records: 0,
                     conflicts: 0,
@@ -1535,6 +1606,114 @@ mod tests {
         assert_eq!(data_count.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(ui_count.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
+    #[test]
+    fn restoration_distinguishes_missing_and_corrupt_database_history() {
+        let db = Arc::new(Database::new(":memory:").unwrap());
+        let service = test_service(db.clone());
+        assert_eq!(
+            service.restore_status_from_persistent_conflicts().unwrap(),
+            DatabaseSyncStatus::Idle
+        );
+        db.set_sync_meta("database_sync_last_summary", "{invalid")
+            .unwrap();
+        assert!(service.restore_status_from_persistent_conflicts().is_err());
+        assert!(matches!(
+            service.sync_state.lock().unwrap().database_sync_status,
+            DatabaseSyncStatus::Error(_)
+        ));
+    }
+
+    #[test]
+    fn unreadable_database_conflicts_preserve_summary_and_other_flow_flags() {
+        let path = std::env::temp_dir().join(format!("lumen-s12-{}.db", uuid::Uuid::new_v4()));
+        let db = Arc::new(Database::new(&path).unwrap());
+        let service = test_service(db.clone());
+        let previous = DatabaseSyncSummary {
+            failure: None,
+            run_id: String::new(),
+            uploaded: 7,
+            ..Default::default()
+        };
+        db.set_database_sync_summary(&previous).unwrap();
+        {
+            let mut state = service.sync_state.lock().unwrap();
+            state.composite.database_conflict_count = 2;
+            state.composite.file_conflict_count = 3;
+            state.composite.unrecoverable_count = 4;
+        }
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("DROP TABLE sync_conflicts")
+            .unwrap();
+        assert!(
+            service
+                .persist_round_summary(&DatabaseSyncRunResult::default())
+                .is_err()
+        );
+        assert_eq!(db.get_database_sync_summary().unwrap().unwrap().uploaded, 7);
+        assert!(service.restore_status_from_persistent_conflicts().is_err());
+        let state = service.sync_state.lock().unwrap();
+        assert!(matches!(
+            state.database_sync_status,
+            DatabaseSyncStatus::Error(_)
+        ));
+        assert_eq!(state.composite.database_conflict_count, 2);
+        assert_eq!(state.composite.file_conflict_count, 3);
+        assert_eq!(state.composite.unrecoverable_count, 4);
+    }
+
+    #[test]
+    fn file_conflicts_do_not_mark_database_round_incomplete() {
+        let db = Arc::new(Database::new(":memory:").unwrap());
+        db.set_sync_meta("active_file_target", "target").unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        db.upsert_file_conflict(&models::file_sync::AttachmentFileConflict {
+            attachment_id: id.clone(),
+            target_fingerprint: "target".into(),
+            object_key: format!("objects/v1/{id}"),
+            remote_version: "v1".into(),
+            local_sha256: "hash".into(),
+            reason: "file_conflict".into(),
+            created_at: 1,
+        })
+        .unwrap();
+        let service = test_service(db.clone());
+        service
+            .persist_round_summary(&DatabaseSyncRunResult::default())
+            .unwrap();
+        assert!(db.get_database_sync_summary().unwrap().unwrap().complete);
+        assert_eq!(
+            service.restore_status_from_persistent_conflicts().unwrap(),
+            DatabaseSyncStatus::Idle
+        );
+        assert_eq!(db.count_attachment_file_conflicts().unwrap(), 1);
+    }
+
+    #[test]
+    fn failed_database_round_keeps_diagnostics_after_restoration() {
+        let db = Arc::new(Database::new(":memory:").unwrap());
+        let service = test_service(db.clone());
+        service
+            .persist_round_summary(&DatabaseSyncRunResult {
+                run_id: "run-database-failure".into(),
+                failure: Some(failure(
+                    "download",
+                    &anyhow::anyhow!("connection refused password=secret"),
+                )),
+                failures: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            service.restore_status_from_persistent_conflicts().unwrap(),
+            DatabaseSyncStatus::PartialFailure
+        );
+        let summary = db.get_database_sync_summary().unwrap().unwrap();
+        assert_eq!(summary.run_id, "run-database-failure");
+        assert_eq!(summary.failure.unwrap().category, "connection");
+        assert!(!summary.complete);
+    }
+
     fn test_service(db: Arc<Database>) -> DatabaseSyncService {
         let mut config = setup_config();
         config.use_remote = false;

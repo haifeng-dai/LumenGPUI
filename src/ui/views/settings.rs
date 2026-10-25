@@ -480,6 +480,7 @@ impl SettingsWindow {
                             i18n::t(i18n::I18nKey::SyncSetupComplete, app.current_language()),
                             cx,
                         ),
+                        Err(services::sync::SyncError::FileSyncIncomplete) => {}
                         Err(error) => show_notification(
                             NotificationType::Error,
                             sync_error_text(error, app.current_language()),

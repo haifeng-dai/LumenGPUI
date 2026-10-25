@@ -849,11 +849,18 @@ impl Render for LiteraturePanel {
                         } else {
                             Icon::new(IconName::Cloud).small().text_color(theme.muted_foreground)
                         };
-                        let tooltip = format!("{}: {}\n{}: {}{}",
+                        let mut tooltip = format!("{}: {}\n{}: {}{}",
                             t(I18nKey::SyncMetadataTab, lang), database_label,
                             t(I18nKey::Attachments, lang), file_label,
                             file_sync_tooltip.map(|summary| format!("\n{summary}")).unwrap_or_default());
                         let count = flags.database_conflict_count + flags.file_conflict_count + flags.unrecoverable_count;
+                        if count > 0 {
+                            let breakdown = t(I18nKey::SyncAttentionBreakdown, lang)
+                                .replace("{database}", &flags.database_conflict_count.to_string())
+                                .replace("{files}", &flags.file_conflict_count.to_string())
+                                .replace("{missing}", &flags.unrecoverable_count.to_string());
+                            tooltip.push_str(&format!("\n{breakdown}\n{}", t(I18nKey::SyncAttentionCountNote, lang)));
+                        }
                         Button::new("btn-sync")
                             .child(icon)
                             .when(count > 0, |button| button.child(div().text_xs().child(count.to_string())))

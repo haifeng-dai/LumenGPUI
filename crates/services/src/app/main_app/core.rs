@@ -466,7 +466,9 @@ impl MainApp {
         Ok(())
     }
 
-    pub fn list_database_sync_conflicts(&self) -> Result<Vec<models::sync::SyncConflict>> {
+    pub fn list_database_sync_conflicts(
+        &self,
+    ) -> Result<Vec<models::sync::SyncConflictConfirmation>> {
         self.sync_service.list_database_sync_conflicts()
     }
 
@@ -520,20 +522,16 @@ impl MainApp {
 
     pub fn choose_remote_database_conflict(
         &self,
-        entity_type: &str,
-        entity_id: &str,
+        expected: models::sync::SyncConflictConfirmation,
     ) -> tokio::sync::oneshot::Receiver<Result<(), SyncError>> {
-        self.sync_service
-            .choose_remote_database_conflict(entity_type, entity_id)
+        self.sync_service.choose_remote_database_conflict(expected)
     }
 
     pub fn keep_local_database_conflict(
         &self,
-        entity_type: &str,
-        entity_id: &str,
+        expected: models::sync::SyncConflictConfirmation,
     ) -> tokio::sync::oneshot::Receiver<Result<(), SyncError>> {
-        self.sync_service
-            .keep_local_database_conflict(entity_type, entity_id)
+        self.sync_service.keep_local_database_conflict(expected)
     }
 
     pub fn database_sync_summary(&self) -> Result<Option<DatabaseSyncSummary>> {

@@ -267,9 +267,9 @@ impl AttachmentBackend for WebDavBackend {
         local_path: PathBuf,
         expected_remote_version: String,
     ) -> Pin<Box<dyn Future<Output = Result<crate::backend::UpdateObjectResult>> + Send>> {
-        if expected_remote_version.is_empty() {
+        let Some(expected_remote_version) = strong_etag_header(&expected_remote_version) else {
             return Box::pin(async { Ok(crate::backend::UpdateObjectResult::Unsupported) });
-        }
+        };
         let upload = self.put_object(
             object_key,
             local_path,
@@ -407,9 +407,9 @@ impl AttachmentBackend for WebDavBackend {
             if !enabled || endpoint.is_empty() {
                 return Err(anyhow!("WebDAV 未启用或配置为空"));
             }
-            if expected_remote_version.is_empty() {
+            let Some(expected_remote_version) = strong_etag_header(&expected_remote_version) else {
                 return Ok(crate::backend::DeleteObjectResult::Unsupported);
-            }
+            };
 
             let leaf = crate::backend::validate_canonical_object_key(&object_key)?;
             let target_url = format!(
@@ -479,20 +479,39 @@ impl AttachmentBackend for WebDavBackend {
     }
 }
 
-/// 规范化并提取必选的 ETag 字符串（若为空、仅双引号或去除 W/ 后为空则返回 None）
+/// 内部版本兼容旧的裸强 ETag；弱标记必须保留，不能升级为强校验器。
 pub(crate) fn normalize_required_etag(raw: Option<&str>) -> Option<String> {
-    raw.and_then(|s| {
-        let cleaned = s
-            .trim_matches('"')
-            .trim_start_matches("W/")
-            .trim_matches('"')
-            .trim();
-        if cleaned.is_empty() {
-            None
-        } else {
-            Some(cleaned.to_string())
-        }
+    let raw = raw?.trim();
+    let (weak, opaque) = if raw.starts_with("W/\"") {
+        (true, &raw[2..])
+    } else {
+        (false, raw)
+    };
+    let opaque = opaque
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .unwrap_or(opaque);
+    if opaque.is_empty()
+        || !opaque
+            .bytes()
+            .all(|b| b == 0x21 || (0x23..=0x7e).contains(&b) || b >= 0x80)
+    {
+        return None;
+    }
+    Some(if weak {
+        format!("W/\"{opaque}\"")
+    } else {
+        opaque.to_owned()
     })
+}
+
+/// If-Match 使用强比较；仅接受单个确定版本，拒绝通配符和弱 ETag。
+fn strong_etag_header(version: &str) -> Option<String> {
+    let value = normalize_required_etag(Some(version))?;
+    if value.starts_with("W/\"") || value == "*" {
+        return None;
+    }
+    Some(format!("\"{value}\""))
 }
 
 /// 严格解析 Depth: 0 PROPFIND 多状态 XML，验证目标路径自身是否为合法的 collection 目录。
@@ -797,17 +816,7 @@ pub(crate) fn parse_webdav_propfind_items(
                     } else if href_segments.len() == req_segments.len() + 1 {
                         // 直接子项
                         let leaf_name = href_segments[req_segments.len()].clone();
-                        let clean_etag = if current_etag.is_empty() {
-                            None
-                        } else {
-                            Some(
-                                current_etag
-                                    .trim_matches('"')
-                                    .trim_start_matches("W/")
-                                    .trim_matches('"')
-                                    .to_string(),
-                            )
-                        };
+                        let clean_etag = normalize_required_etag(Some(&current_etag));
 
                         items.push(WebDavItem {
                             href: current_href.clone(),
@@ -876,6 +885,29 @@ pub(crate) fn parse_webdav_objects_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn if_match_quotes_legacy_versions_and_rejects_weak_or_ambiguous_values() {
+        assert_eq!(strong_etag_header("rev-1"), Some("\"rev-1\"".into()));
+        assert_eq!(strong_etag_header("\"rev-1\""), Some("\"rev-1\"".into()));
+        for invalid in [
+            "",
+            "*",
+            "W/\"rev-1\"",
+            "bad\r\nHeader: value",
+            "\"one\", \"two\"",
+        ] {
+            assert!(strong_etag_header(invalid).is_none());
+        }
+        assert_eq!(
+            normalize_required_etag(Some("W/\"rev-1\"")),
+            Some("W/\"rev-1\"".into())
+        );
+        assert_eq!(
+            normalize_required_etag(Some("\"W/literal\"")),
+            Some("W/literal".into())
+        );
+    }
 
     #[test]
     fn parse_propfind_multistatus_with_collection_and_files() {
@@ -1257,3 +1289,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "webdav_acceptance.rs"]
+mod acceptance;

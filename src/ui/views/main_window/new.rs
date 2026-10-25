@@ -30,22 +30,27 @@ impl super::MainWindow {
         }
         let summary = self.app.file_sync_summary();
         let has_details = matches!(&summary, Ok(Some(summary)) if summary.state == attach && !summary.problems.is_empty());
-        match &attach {
-            FileSyncStatus::Error(kind)
-                if !has_details && self.last_attach_error.as_deref() != Some(kind.category()) =>
-            {
-                show_notification(
-                    NotificationType::Error,
-                    crate::ui::dialogs::sync_status::file_error_text(
-                        *kind,
-                        self.app.current_language(),
-                    ),
-                    cx,
-                );
-                self.last_attach_error = Some(kind.category().to_string());
+        let notice = match attach {
+            FileSyncStatus::Error(kind) => Some((
+                kind.category(),
+                crate::ui::dialogs::sync_status::file_error_text(kind, self.app.current_language()),
+            )),
+            FileSyncStatus::PartialFailure | FileSyncStatus::NeedsAttention => Some((
+                "needs_attention",
+                t(
+                    i18n::I18nKey::FileSyncNeedsAttention,
+                    self.app.current_language(),
+                ),
+            )),
+            _ => None,
+        };
+        if let Some((category, text)) = notice {
+            if !has_details && self.last_attach_error.as_deref() != Some(category) {
+                show_notification(NotificationType::Error, text, cx);
+                self.last_attach_error = Some(category.to_owned());
             }
-            FileSyncStatus::Error(_) => {}
-            _ => self.last_attach_error = None,
+        } else {
+            self.last_attach_error = None;
         }
         match summary {
             Ok(Some(summary)) if summary.state == attach => {

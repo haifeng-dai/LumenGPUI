@@ -18,6 +18,12 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncLocalPathLabel => "ローカルパス",
         I18nKey::SyncRemoteTargetLabel => "同期先",
         I18nKey::SyncObjectPathLabel => "オブジェクトパス",
+        I18nKey::SyncAttentionBreakdown => {
+            "要対応：データベース競合 {database} · 添付ファイル競合 {files} · 添付ファイル欠落 {missing}"
+        }
+        I18nKey::SyncAttentionCountNote => {
+            "欠落数は前回の同期確認の結果です。合計は問題の件数で、重複を除いた文献数ではありません。"
+        }
         I18nKey::SyncRunLabel => "同期実行",
         I18nKey::SyncRecoveryRequired => {
             "ファイル更新が未完了です。元ファイルとダウンロードは保持されています。復旧フォルダーを確認してください。"
@@ -252,6 +258,9 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncRemoteMissing => {
             "リモートファイルがありません。既存のローカルデータは保持されています。"
         }
+        I18nKey::SyncConflictChanged => {
+            "レコードまたは競合が変更されました。更新後の内容を確認して再度選択してください。"
+        }
         I18nKey::SyncConflictMissing => "競合レコードは存在しません。状態を更新してください。",
         I18nKey::SyncSetupInterrupted => {
             "同期先の切り替えが中断されたか、新しい設定に置き換わりました。再確認してください。"
@@ -269,6 +278,19 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncErrorTransfer => {
             "ファイル転送が完了しませんでした。接続と権限を確認して再試行してください。"
         }
+        I18nKey::SyncStageDownload => "ダウンロード",
+        I18nKey::SyncStageUpload => "アップロード",
+        I18nKey::SyncStageFiles => "添付ファイルの処理",
+        I18nKey::SyncStageSetup => "接続設定",
+        I18nKey::SyncErrorNetwork => "ネットワーク接続失敗またはタイムアウト",
+        I18nKey::SyncErrorAuthentication => "認証失敗またはアクセス拒否",
+        I18nKey::SyncErrorPermission => "書き込み権限がありません",
+        I18nKey::SyncErrorDiskFull => "ディスク容量が不足しています",
+        I18nKey::SyncErrorData => "データ形式またはデータベース構造が非互換です",
+        I18nKey::SyncStateReadFailed => {
+            "同期状態を読み取れません。ログを確認して再試行してください。"
+        }
+        I18nKey::SyncNoHistory => "同期履歴はまだありません。",
         I18nKey::SyncErrorSummary => {
             "同期結果を保存できません。ローカルストレージを確認してください。"
         }
@@ -323,9 +345,6 @@ pub fn translate(key: I18nKey) -> &'static str {
             "添付ファイルの自動リネームルールをカスタマイズします。使用可能な変数: {title}, {author}, {year}, {publication}, {firstname}, {lastname}, {firstchartitle}。'/' を使用してフォルダ階層を作成できます。"
         }
         I18nKey::GeneralOptions => "全般オプション",
-        I18nKey::CloudSyncDesc => {
-            "クラウド同期機能は開発中です。将来的にWebDAV、S3、およびマルチデバイス同期をサポートする予定です。"
-        }
         I18nKey::AboutDesc => {
             "GPUIで構築された高性能な文献管理アプリ。シンプルでスムーズ、かつ強力な学術読解と研究体験に焦点を当てています。"
         }
@@ -375,7 +394,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncPendingDownload => "ダウンロード待ち",
         I18nKey::SyncUnknownDivergence => "不一致",
         I18nKey::SyncUnrecoverable => "復元不可",
-        I18nKey::DatabaseSyncInProgress => "Synchronizing database…",
         I18nKey::DatabaseSyncNeedsSetup => "データベース同期の方向を選択",
         I18nKey::DatabaseSyncSetupDescription => {
             "選択したコピーで宛先のすべての Lumen データを置き換えます。宛先だけにあるレコードも削除されます。添付ファイルは保持され、不足分はダウンロード設定に従います。クラウドを置き換える前に他の端末の同期を停止し、完了後はクラウドのコピーで再接続してください。キャンセルしてもデータは変更されません。"
@@ -559,7 +577,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SearchInPdf => "PDF を検索",
         I18nKey::SearchInputPlaceholder => "検索キーワードを入力...",
         I18nKey::SyncMetadataTab => "メタデータ同期",
-        I18nKey::SyncAttachmentTab => "添付ファイル同期",
         I18nKey::EnableGoogleDrive => "Google Drive を有効にする",
         I18nKey::GoogleDriveDesc => "添付ファイルを Google Drive に同期",
         I18nKey::ClientId => "クライアント ID",

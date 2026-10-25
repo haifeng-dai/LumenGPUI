@@ -9,7 +9,7 @@
 
 pub mod attachments;
 mod engine;
-mod error;
+pub(crate) mod error;
 mod landing;
 pub(crate) mod progress;
 

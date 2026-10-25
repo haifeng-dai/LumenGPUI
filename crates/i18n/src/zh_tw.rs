@@ -14,6 +14,12 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncLocalPathLabel => "本機路徑",
         I18nKey::SyncRemoteTargetLabel => "遠端目標",
         I18nKey::SyncObjectPathLabel => "物件路徑",
+        I18nKey::SyncAttentionBreakdown => {
+            "待處理項目：資料庫衝突 {database} · 附件衝突 {files} · 附件缺失 {missing}"
+        }
+        I18nKey::SyncAttentionCountNote => {
+            "附件缺失數量來自最近一次同步檢查；合計為事項數，並非去重後的文獻數。"
+        }
         I18nKey::SyncRunLabel => "同步識別碼",
         I18nKey::SyncRecoveryRequired => "檔案更新未完成，原檔案與下載結果已保留，請檢查復原目錄",
         I18nKey::SyncRetainedFiles => "查看保留檔案",
@@ -236,6 +242,7 @@ pub fn translate(key: I18nKey) -> &'static str {
             "遠端缺少預期記錄，已保留本機資料。請檢查目標，必要時重新確認接入方向。"
         }
         I18nKey::SyncRemoteMissing => "遠端檔案不存在，已保留現有本機資料。",
+        I18nKey::SyncConflictChanged => "記錄或衝突內容已變更，請查看更新後的內容並重新確認。",
         I18nKey::SyncConflictMissing => "衝突記錄已不存在，請重新整理狀態。",
         I18nKey::SyncSetupInterrupted => "同步目標切換已中斷或被新設定取代，請重新確認。",
         I18nKey::SyncSetupComplete => "同步目標切換完成",
@@ -247,6 +254,17 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncErrorBackend => "同步後端未啟用或設定無法使用。",
         I18nKey::SyncErrorList => "無法讀取遠端檔案清單，請檢查連線後重試。",
         I18nKey::SyncErrorTransfer => "檔案傳輸未完成，請檢查連線或權限後重試。",
+        I18nKey::SyncStageDownload => "下載",
+        I18nKey::SyncStageUpload => "上傳",
+        I18nKey::SyncStageFiles => "附件處理",
+        I18nKey::SyncStageSetup => "接入確認",
+        I18nKey::SyncErrorNetwork => "網路連線失敗或逾時",
+        I18nKey::SyncErrorAuthentication => "驗證失敗或存取遭拒",
+        I18nKey::SyncErrorPermission => "沒有寫入權限",
+        I18nKey::SyncErrorDiskFull => "磁碟空間不足",
+        I18nKey::SyncErrorData => "資料格式或資料庫結構不相容",
+        I18nKey::SyncStateReadFailed => "無法讀取同步狀態，請查看日誌後重試。",
+        I18nKey::SyncNoHistory => "尚無同步記錄。",
         I18nKey::SyncErrorSummary => "無法儲存同步結果，請檢查本機儲存空間後重試。",
         I18nKey::SyncConfirmClearLocalDb => "危險操作：請在 30 秒內再次點擊以確認清空本機資料庫",
         I18nKey::SyncConfirmClearLocalFiles => "危險操作：請在 30 秒內再次點擊以確認清空本機檔案",
@@ -301,9 +319,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::BatchRenameSaveFailed => "檔案已重新命名但記錄未儲存，無法繼續：{}",
         I18nKey::CleanupOrphanedFiles => "清理",
         I18nKey::GeneralOptions => "常規選項",
-        I18nKey::CloudSyncDesc => {
-            "雲端同步功能正在開發中。未來我們將支援 WebDAV、S3 以及多裝置間的無縫同步。"
-        }
         I18nKey::AboutDesc => {
             "基於 GPUI 構建的高性能文獻管理應用。專注於簡潔、流暢且強大的學術閱讀與研究體驗。"
         }
@@ -335,7 +350,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncPendingDownload => "待下載",
         I18nKey::SyncUnknownDivergence => "分歧",
         I18nKey::SyncUnrecoverable => "無法恢復",
-        I18nKey::DatabaseSyncInProgress => "正在同步資料庫…",
         I18nKey::DatabaseSyncNeedsSetup => "請選擇資料庫同步方向",
         I18nKey::DatabaseSyncSetupDescription => {
             "以本機為準會清空並取代雲端全部 Lumen 資料；以雲端為準會取代本機全部文獻、筆記、註記等資料。目標端獨有的紀錄也會刪除。附件檔案保留，缺少的附件依目前下載設定還原。重建雲端前請關閉其他裝置的同步；完成後在其他裝置選擇以雲端為準重新接入。取消不會取代任何資料。"
@@ -509,7 +523,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SearchInPdf => "搜尋 PDF",
         I18nKey::SearchInputPlaceholder => "輸入搜尋關鍵詞...",
         I18nKey::SyncMetadataTab => "元數據同步",
-        I18nKey::SyncAttachmentTab => "附件同步",
         I18nKey::EnableGoogleDrive => "啟用 Google Drive",
         I18nKey::GoogleDriveDesc => "同步附件到 Google Drive",
         I18nKey::ClientId => "客戶端 ID",

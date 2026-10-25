@@ -33,12 +33,37 @@ impl Database {
         self.set_sync_meta(LAST_SUMMARY_KEY, &value)
     }
 
+    /// 一次本地事务读取冲突与当前业务记录，供展示及条件确认。
+    pub fn list_sync_conflict_confirmations(
+        &self,
+    ) -> Result<Vec<models::sync::SyncConflictConfirmation>> {
+        self.with_transaction(|tx| {
+            let mut stmt = tx.prepare("SELECT entity_type,entity_id,local_record,remote_record,remote_version,detected_at FROM sync_conflicts ORDER BY detected_at")?;
+            let conflicts = stmt.query_map([], |row| Ok(SyncConflict {
+                entity_type: row.get(0)?, entity_id: row.get(1)?, local_record: row.get(2)?,
+                remote_record: row.get(3)?, remote_version: row.get(4)?, detected_at: row.get(5)?,
+            }))?.collect::<Result<Vec<_>>>()?;
+            conflicts.into_iter().map(|conflict| {
+                let entity = parse_entity_type(&conflict.entity_type)?;
+                let key = parse_entity_key(entity, &conflict.entity_id)?;
+                let local_record = crate::sync_download::local_row_json_tx(tx, entity, &key)?;
+                Ok(models::sync::SyncConflictConfirmation { conflict, local_record })
+            }).collect()
+        })
+    }
+
     /// Resolve a persisted conflict by applying its remote record and removing
     /// the conflict in the same transaction. Entity/table and key mapping is
     /// intentionally closed over the known sync entity set.
-    pub fn resolve_sync_conflict_remote(&self, entity_type: &str, entity_id: &str) -> Result<()> {
+    pub fn resolve_sync_conflict_remote(
+        &self,
+        expected: &models::sync::SyncConflictConfirmation,
+    ) -> Result<bool> {
+        let entity_type = expected.conflict.entity_type.as_str();
+        let entity_id = expected.conflict.entity_id.as_str();
         let entity = parse_entity_type(entity_type)?;
         self.with_transaction(|tx| {
+            if !conflict_confirmation_matches(tx, expected)? { return Ok(false); }
             let conflict = tx.query_row(
                 "SELECT remote_record, remote_version FROM sync_conflicts WHERE entity_type = ?1 AND entity_id = ?2",
                 params![entity_type, entity_id],
@@ -59,15 +84,21 @@ impl Database {
             if changed != 1 || !self_key_exists(tx, entity, &key)? {
                 return Err(rusqlite::Error::InvalidQuery);
             }
-            Ok(())
+            Ok(true)
         })
     }
 
     /// Keep the local/manual result: retain business columns and dirty state,
     /// acknowledge the remote version, and remove the conflict atomically.
-    pub fn resolve_sync_conflict_local(&self, entity_type: &str, entity_id: &str) -> Result<()> {
+    pub fn resolve_sync_conflict_local(
+        &self,
+        expected: &models::sync::SyncConflictConfirmation,
+    ) -> Result<bool> {
+        let entity_type = expected.conflict.entity_type.as_str();
+        let entity_id = expected.conflict.entity_id.as_str();
         let entity = parse_entity_type(entity_type)?;
         self.with_transaction(|tx| {
+            if !conflict_confirmation_matches(tx, expected)? { return Ok(false); }
             let remote_version: i64 = tx.query_row(
                 "SELECT remote_version FROM sync_conflicts WHERE entity_type = ?1 AND entity_id = ?2",
                 params![entity_type, entity_id],
@@ -83,7 +114,7 @@ impl Database {
                 params![entity_type, entity_id],
             )?;
             if deleted != 1 { return Err(rusqlite::Error::InvalidQuery); }
-            Ok(())
+            Ok(true)
         })
     }
 
@@ -228,6 +259,33 @@ impl Database {
     }
 }
 
+fn conflict_confirmation_matches(
+    tx: &Transaction<'_>,
+    expected: &models::sync::SyncConflictConfirmation,
+) -> Result<bool> {
+    let conflict = &expected.conflict;
+    if expected.local_record.is_none() {
+        return Ok(false);
+    }
+    let current: Option<(String,String,i64)> = tx.query_row(
+        "SELECT local_record,remote_record,remote_version FROM sync_conflicts WHERE entity_type=?1 AND entity_id=?2",
+        params![conflict.entity_type, conflict.entity_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).optional()?;
+    if current
+        != Some((
+            conflict.local_record.clone(),
+            conflict.remote_record.clone(),
+            conflict.remote_version,
+        ))
+    {
+        return Ok(false);
+    }
+    let entity = parse_entity_type(&conflict.entity_type)?;
+    let key = parse_entity_key(entity, &conflict.entity_id)?;
+    Ok(crate::sync_download::local_row_json_tx(tx, entity, &key)? == expected.local_record)
+}
+
 fn parse_entity_type(value: &str) -> Result<SyncEntityType> {
     match value {
         "literatures" => Ok(SyncEntityType::Literature),
@@ -343,6 +401,97 @@ mod tests {
     use super::{LocalSyncState, SyncConflict};
     use crate::{Database, SyncEntityKey, SyncEntityType, canonical_key, decode_relation_key};
 
+    fn confirmation_fixture() -> (Database, models::sync::SyncConflictConfirmation) {
+        let db = Database::new(":memory:").unwrap();
+        let tag = db.create_tag("original", None).unwrap();
+        db.save_sync_conflict(&SyncConflict {
+            entity_type: "tags".into(), entity_id: tag.id.clone(), local_record: "{}".into(),
+            remote_record: serde_json::json!({"id":tag.id,"name":"remote","color":null,"is_deleted":false,"version":8,"created_at":0,"updated_at":0}).to_string(),
+            remote_version: 8, detected_at: 1,
+        }).unwrap();
+        let expected = db
+            .list_sync_conflict_confirmations()
+            .unwrap()
+            .pop()
+            .unwrap();
+        (db, expected)
+    }
+
+    #[test]
+    fn conflict_display_reads_current_local_and_old_confirmation_rejects_edits() {
+        let (db, expected) = confirmation_fixture();
+        assert!(expected.local_record.as_ref().unwrap().contains("original"));
+        let id = &expected.conflict.entity_id;
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE tags SET name='new edit', version=version+1 WHERE id=?1",
+                [id],
+            )
+        })
+        .unwrap();
+        assert!(!db.resolve_sync_conflict_remote(&expected).unwrap());
+        assert!(!db.resolve_sync_conflict_local(&expected).unwrap());
+        assert_eq!(db.list_sync_conflicts().unwrap().len(), 1);
+        let fresh = db
+            .list_sync_conflict_confirmations()
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(fresh.local_record.as_ref().unwrap().contains("new edit"));
+        assert!(db.resolve_sync_conflict_local(&fresh).unwrap());
+        assert!(db.list_sync_conflicts().unwrap().is_empty());
+        let name: String = db
+            .with_conn(|conn| {
+                conn.query_row("SELECT name FROM tags WHERE id=?1", [id], |row| row.get(0))
+            })
+            .unwrap();
+        assert_eq!(name, "new edit");
+    }
+
+    #[test]
+    fn changed_conflict_cannot_be_applied_by_old_confirmation() {
+        let (db, expected) = confirmation_fixture();
+        let mut changed = expected.conflict.clone();
+        changed.remote_version = 9;
+        let mut payload: serde_json::Value = serde_json::from_str(&changed.remote_record).unwrap();
+        payload["name"] = "new remote".into();
+        payload["version"] = 9.into();
+        changed.remote_record = payload.to_string();
+        db.save_sync_conflict(&changed).unwrap();
+        assert!(!db.resolve_sync_conflict_remote(&expected).unwrap());
+        assert!(!db.resolve_sync_conflict_local(&expected).unwrap());
+        assert_eq!(db.list_sync_conflicts().unwrap(), vec![changed]);
+        let fresh = db
+            .list_sync_conflict_confirmations()
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(db.resolve_sync_conflict_remote(&fresh).unwrap());
+        assert!(!db.resolve_sync_conflict_remote(&fresh).unwrap());
+    }
+
+    #[test]
+    fn missing_local_record_is_visible_but_not_resolvable() {
+        let (db, expected) = confirmation_fixture();
+        db.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM tags WHERE id=?1",
+                [&expected.conflict.entity_id],
+            )
+        })
+        .unwrap();
+        let fresh = db
+            .list_sync_conflict_confirmations()
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(fresh.local_record.is_none());
+        assert!(!db.resolve_sync_conflict_remote(&expected).unwrap());
+        assert!(!db.resolve_sync_conflict_remote(&fresh).unwrap());
+        assert!(!db.resolve_sync_conflict_local(&fresh).unwrap());
+        assert_eq!(db.list_sync_conflicts().unwrap().len(), 1);
+    }
+
     #[test]
     fn local_sync_state_and_conflicts_are_persistent() {
         let db = Database::new(":memory:").unwrap();
@@ -430,7 +579,16 @@ mod tests {
             detected_at: 1,
         })
         .unwrap();
-        db.resolve_sync_conflict_remote("tags", &tag.id).unwrap();
+        assert!(
+            db.resolve_sync_conflict_remote(
+                &db.list_sync_conflict_confirmations()
+                    .unwrap()
+                    .into_iter()
+                    .find(|entry| entry.conflict.entity_id == tag.id)
+                    .unwrap()
+            )
+            .unwrap()
+        );
         let state = db
             .with_conn(|conn| {
                 conn.query_row(
@@ -468,7 +626,16 @@ mod tests {
             detected_at: 1,
         })
         .unwrap();
-        db.resolve_sync_conflict_local("tags", &tag.id).unwrap();
+        assert!(
+            db.resolve_sync_conflict_local(
+                &db.list_sync_conflict_confirmations()
+                    .unwrap()
+                    .into_iter()
+                    .find(|entry| entry.conflict.entity_id == tag.id)
+                    .unwrap()
+            )
+            .unwrap()
+        );
         assert_eq!(
             db.get_download_state(SyncEntityType::Tag, &SyncEntityKey::Id(tag.id.clone()))
                 .unwrap(),
@@ -512,16 +679,13 @@ mod tests {
             detected_at: 1,
         })
         .unwrap();
-        assert!(
-            db.resolve_sync_conflict_remote(
-                "literature_authors",
-                &canonical_key(&SyncEntityKey::Relation {
-                    left: "l".into(),
-                    right: "other".into(),
-                }),
-            )
-            .is_err()
-        );
+        let expected = db
+            .list_sync_conflict_confirmations()
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(expected.local_record.is_none());
+        assert!(!db.resolve_sync_conflict_remote(&expected).unwrap());
         assert_eq!(db.list_sync_conflicts().unwrap().len(), 1);
     }
 

@@ -1228,6 +1228,7 @@ mod tests {
 
     fn sample_summary(run_id: &str, state: &str) -> FileSyncSummary {
         FileSyncSummary {
+            failure: None,
             problems: Vec::new(),
             uploaded: 1,
             downloaded: 2,

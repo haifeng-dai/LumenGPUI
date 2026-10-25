@@ -93,6 +93,14 @@ impl Render for SyncStatusDialog {
             Ok(None) => String::new(),
             Err(_) => t(I18nKey::FileSyncSummaryUnavailable, lang).to_string(),
         };
+        let database_failure = match self.app.database_sync_summary() {
+            Ok(Some(summary)) => summary
+                .failure
+                .as_ref()
+                .map(|failure| format_sync_failure(failure, &summary.run_id, lang)),
+            Ok(None) => None,
+            Err(_) => Some(t(I18nKey::SyncStateReadFailed, lang).to_owned()),
+        };
         let mut cards = v_flex()
             .id("sync-status-details")
             .w_full()
@@ -175,6 +183,13 @@ impl Render for SyncStatusDialog {
                         lang,
                     )))
                     .child(div().text_sm().child(text))
+                    .when(!files && !running, |card| {
+                        if let Some(failure) = &database_failure {
+                            card.child(div().text_xs().child(failure.clone()))
+                        } else {
+                            card
+                        }
+                    })
                     .when(files && !summary.is_empty(), |card| {
                         card.child(div().text_xs().child(summary.clone()))
                     })
@@ -308,7 +323,43 @@ pub(crate) fn format_file_sync_summary(view: &FileSyncSummaryView, lang: i18n::L
             parts.push(format!("{} {value}", t(key, lang)));
         }
     }
-    parts.join(" · ")
+    let counts = parts.join(" · ");
+    match &view.failure {
+        Some(failure) => format!(
+            "{counts}\n{}",
+            format_sync_failure(failure, &view.run_id, lang)
+        ),
+        None => counts,
+    }
+}
+
+/// 摘要只含稳定标识；未知标识显示通用说明，不输出持久化正文。
+pub(crate) fn format_sync_failure(
+    failure: &models::sync::SyncFailure,
+    run_id: &str,
+    lang: Language,
+) -> String {
+    let stage = match failure.stage.as_str() {
+        "download" => I18nKey::SyncStageDownload,
+        "upload" => I18nKey::SyncStageUpload,
+        "setup" => I18nKey::SyncStageSetup,
+        _ => I18nKey::SyncStageFiles,
+    };
+    let reason = match failure.category.as_str() {
+        "timeout" | "connection" => I18nKey::SyncErrorNetwork,
+        "authentication" => I18nKey::SyncErrorAuthentication,
+        "permission" | "read_only" => I18nKey::SyncErrorPermission,
+        "disk_full" => I18nKey::SyncErrorDiskFull,
+        "schema" | "invalid_remote_record" => I18nKey::SyncErrorData,
+        _ => I18nKey::SyncOperationFailed,
+    };
+    format!(
+        "{}: {}\n{}: {}",
+        t(stage, lang),
+        t(reason, lang),
+        t(I18nKey::SyncRunLabel, lang),
+        run_id
+    )
 }
 
 pub(crate) fn sync_error_text(error: services::sync::SyncError, lang: Language) -> &'static str {
@@ -327,8 +378,10 @@ pub(crate) fn sync_error_text(error: services::sync::SyncError, lang: Language) 
         SyncError::RemoteMissing => I18nKey::SyncRemoteMissing,
         SyncError::RemoteRecordMissing => I18nKey::SyncRemoteRecordMissing,
         SyncError::ConflictMissing => I18nKey::SyncConflictMissing,
+        SyncError::ConflictChanged => I18nKey::SyncConflictChanged,
         SyncError::BackendUnavailable => I18nKey::SyncErrorBackend,
         SyncError::OperationFailed => I18nKey::SyncOperationFailed,
+        SyncError::FileSyncIncomplete => I18nKey::FileSyncNeedsAttention,
         SyncError::SetupInterrupted => I18nKey::SyncSetupInterrupted,
     };
     t(key, lang)
@@ -348,9 +401,10 @@ pub(crate) fn file_error_text(
         match error {
             FileSyncErrorKind::BackendDisabled => I18nKey::SyncErrorBackend,
             FileSyncErrorKind::ListFailed => I18nKey::SyncErrorList,
-            FileSyncErrorKind::PreflightFailed => I18nKey::SyncSetupRequired,
+            FileSyncErrorKind::PreflightFailed => I18nKey::SyncOperationFailed,
             FileSyncErrorKind::TransferFailed => I18nKey::SyncErrorTransfer,
             FileSyncErrorKind::SummaryPersistFailed => I18nKey::SyncErrorSummary,
+            FileSyncErrorKind::StateReadFailed => I18nKey::SyncStateReadFailed,
             FileSyncErrorKind::Internal => I18nKey::SyncOperationFailed,
         },
         lang,
@@ -362,8 +416,20 @@ mod tests {
     use super::*;
     use i18n::Language;
 
+    #[test]
+    fn diagnostic_translation_does_not_echo_unknown_persisted_text() {
+        let failure = models::sync::SyncFailure {
+            stage: "secret-stage".into(),
+            category: "secret-token".into(),
+        };
+        let text = format_sync_failure(&failure, "run-1", Language::En);
+        assert!(!text.contains("secret"));
+        assert!(text.contains("run-1"));
+    }
+
     fn summary_view() -> FileSyncSummaryView {
         FileSyncSummaryView {
+            failure: None,
             problems: Vec::new(),
             uploaded: 0,
             downloaded: 0,
@@ -384,6 +450,7 @@ mod tests {
     #[test]
     fn file_sync_summary_always_shows_primary_counts() {
         let view = FileSyncSummaryView {
+            failure: None,
             uploaded: 2,
             downloaded: 1,
             failures: 1,
@@ -405,6 +472,7 @@ mod tests {
     #[test]
     fn file_sync_summary_shows_extended_counts_only_when_nonzero() {
         let view = FileSyncSummaryView {
+            failure: None,
             uploaded: 1,
             waiting: 1,
             pending_download: 2,

@@ -20,6 +20,12 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncLocalPathLabel => "Lokaler Pfad",
         I18nKey::SyncRemoteTargetLabel => "Remote-Ziel",
         I18nKey::SyncObjectPathLabel => "Objektpfad",
+        I18nKey::SyncAttentionBreakdown => {
+            "Offene Punkte: Datenbankkonflikte {database} · Anhangkonflikte {files} · fehlende Anhänge {missing}"
+        }
+        I18nKey::SyncAttentionCountNote => {
+            "Fehlende Anhänge stammen aus der letzten Synchronisierungsprüfung. Die Summe zählt Probleme, nicht eindeutige Dokumente."
+        }
         I18nKey::SyncRunLabel => "Synchronisationslauf",
         I18nKey::SyncRecoveryRequired => {
             "Dateiaktualisierung unvollständig. Original und Download bleiben erhalten; Wiederherstellungsordner prüfen."
@@ -258,6 +264,9 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncRemoteMissing => {
             "Remote-Datei fehlt. Vorhandene lokale Daten bleiben erhalten."
         }
+        I18nKey::SyncConflictChanged => {
+            "Der Datensatz oder Konflikt wurde geändert. Prüfen und bestätigen Sie die aktualisierten Inhalte erneut."
+        }
         I18nKey::SyncConflictMissing => "Der Konflikt besteht nicht mehr. Status aktualisieren.",
         I18nKey::SyncSetupInterrupted => {
             "Zielwechsel unterbrochen oder durch neue Einstellungen ersetzt. Erneut bestätigen."
@@ -279,6 +288,21 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncErrorTransfer => {
             "Dateiübertragung unvollständig. Verbindung oder Berechtigungen prüfen."
         }
+        I18nKey::SyncStageDownload => "Download",
+        I18nKey::SyncStageUpload => "Upload",
+        I18nKey::SyncStageFiles => "Anhangverarbeitung",
+        I18nKey::SyncStageSetup => "Verbindungseinrichtung",
+        I18nKey::SyncErrorNetwork => "Netzwerkverbindung fehlgeschlagen oder Zeitüberschreitung",
+        I18nKey::SyncErrorAuthentication => {
+            "Authentifizierung fehlgeschlagen oder Zugriff verweigert"
+        }
+        I18nKey::SyncErrorPermission => "Keine Schreibberechtigung",
+        I18nKey::SyncErrorDiskFull => "Nicht genügend Speicherplatz",
+        I18nKey::SyncErrorData => "Inkompatibles Datenformat oder Datenbankschema",
+        I18nKey::SyncStateReadFailed => {
+            "Synchronisierungsstatus konnte nicht gelesen werden. Prüfen Sie die Protokolle und versuchen Sie es erneut."
+        }
+        I18nKey::SyncNoHistory => "Noch kein Synchronisierungsverlauf.",
         I18nKey::SyncErrorSummary => {
             "Synchronisierungsergebnis nicht gespeichert. Lokalen Speicher prüfen."
         }
@@ -333,7 +357,6 @@ pub fn translate(key: I18nKey) -> &'static str {
             "Custom renaming rules for attachments. Available variables: {title}, {author}, {year}, {publication}, {firstname}, {lastname}, {firstchartitle}. Supports using '/' for folder hierarchy."
         }
         I18nKey::GeneralOptions => "Allgemeine Optionen",
-        I18nKey::CloudSyncDesc => "Cloud-Synchronisation wird entwickelt.",
         I18nKey::AboutDesc => "Hochleistungs-Literaturverwaltung auf GPUI-Basis.",
         I18nKey::BatchRename => "Batch Rename",
         I18nKey::BatchRenameCompleted => {
@@ -383,7 +406,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncPendingDownload => "Ausstehender Download",
         I18nKey::SyncUnknownDivergence => "Abweichungen",
         I18nKey::SyncUnrecoverable => "Nicht behebbar",
-        I18nKey::DatabaseSyncInProgress => "Synchronizing database…",
         I18nKey::DatabaseSyncNeedsSetup => "Synchronisierungsrichtung wählen",
         I18nKey::DatabaseSyncSetupDescription => {
             "Die gewählte Kopie ersetzt alle Lumen-Daten am Ziel, einschließlich dort einzigartiger Einträge. Anhänge bleiben erhalten; fehlende Dateien folgen den Download-Einstellungen. Vor dem Ersetzen der Cloud die Synchronisierung anderer Geräte stoppen und sie anschließend mit der Cloud-Kopie verbinden. Abbrechen behält die Daten bei."
@@ -572,7 +594,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SearchInPdf => "PDF durchsuchen",
         I18nKey::SearchInputPlaceholder => "Suchbegriffe eingeben...",
         I18nKey::SyncMetadataTab => "Metadaten-Synchronisation",
-        I18nKey::SyncAttachmentTab => "Anhang-Synchronisation",
         I18nKey::EnableGoogleDrive => "Google Drive aktivieren",
         I18nKey::GoogleDriveDesc => "Anhänge mit Google Drive synchronisieren",
         I18nKey::ClientId => "Client-ID",

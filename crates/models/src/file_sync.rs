@@ -15,6 +15,8 @@ pub enum WebDavSetupDirection {
 /// `problems` 单独保存本机定位信息供 UI 展示，不包含凭据，也不上传。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileSyncSummary {
+    #[serde(default)]
+    pub failure: Option<crate::sync::SyncFailure>,
     pub uploaded: usize,
     pub downloaded: usize,
     pub deleted: usize,

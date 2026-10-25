@@ -213,31 +213,6 @@ impl SyncEntityPayload {
         }
         .expect("database sync payload models are serializable")
     }
-
-    pub fn canonical_id(&self) -> String {
-        let v = self.value();
-        let entity = self.entity_type();
-        let key = if entity.key_columns().len() == 1 {
-            crate::SyncEntityKey::Id(
-                v[entity.key_columns()[0]]
-                    .as_str()
-                    .unwrap_or_default()
-                    .into(),
-            )
-        } else {
-            crate::SyncEntityKey::Relation {
-                left: v[entity.key_columns()[0]]
-                    .as_str()
-                    .unwrap_or_default()
-                    .into(),
-                right: v[entity.key_columns()[1]]
-                    .as_str()
-                    .unwrap_or_default()
-                    .into(),
-            }
-        };
-        crate::canonical_key(&key)
-    }
 }
 
 pub(super) fn entity_spec(
@@ -648,7 +623,6 @@ impl MySqlManager {
         let value = normalized_payload(payload);
         validate_fields(&value, columns)?;
         let new_version = next_remote_version(expected_version)?;
-        let entity_id = payload.canonical_id();
         value
             .get("version")
             .and_then(JsonValue::as_i64)
@@ -678,11 +652,20 @@ impl MySqlManager {
             })
             .await?;
         if current.is_some() && current != Some(expected_version) {
+            let (_, _, columns) = entity_spec(entity);
+            let select = columns
+                .iter()
+                .map(|column| format!("`{column}`"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let rows = tx
+                .exec(
+                    format!("SELECT {select} FROM `{table}` WHERE {where_clause} FOR UPDATE"),
+                    payload_param(),
+                )
+                .await?;
+            let remote_record = decode_entity_rows(entity, rows)?.into_iter().next();
             tx.rollback().await?;
-            let remote_record = read_entity_rows(&mut conn, entity, Some(&entity_id))
-                .await?
-                .into_iter()
-                .next();
             return Ok(VersionedWriteResult::VersionConflict {
                 current_version: current,
                 remote_record,

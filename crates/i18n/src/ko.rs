@@ -18,6 +18,12 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncLocalPathLabel => "로컬 경로",
         I18nKey::SyncRemoteTargetLabel => "원격 대상",
         I18nKey::SyncObjectPathLabel => "객체 경로",
+        I18nKey::SyncAttentionBreakdown => {
+            "확인 필요: 데이터베이스 충돌 {database} · 첨부 파일 충돌 {files} · 누락된 첨부 파일 {missing}"
+        }
+        I18nKey::SyncAttentionCountNote => {
+            "누락 수는 마지막 동기화 확인 결과입니다. 합계는 고유 문헌 수가 아닌 문제 건수입니다."
+        }
         I18nKey::SyncRunLabel => "동기화 실행",
         I18nKey::SyncRecoveryRequired => {
             "파일 업데이트가 완료되지 않았습니다. 원본과 다운로드 파일이 보존되어 있습니다. 복구 폴더를 확인하세요."
@@ -250,6 +256,9 @@ pub fn translate(key: I18nKey) -> &'static str {
             "원격에 필요한 레코드가 없습니다. 로컬 데이터는 유지됩니다. 대상을 확인하고 필요하면 동기화 방향을 다시 확인하세요."
         }
         I18nKey::SyncRemoteMissing => "원격 파일이 없습니다. 기존 로컬 데이터는 유지됩니다.",
+        I18nKey::SyncConflictChanged => {
+            "기록 또는 충돌 내용이 변경되었습니다. 새 내용을 확인하고 다시 선택하세요."
+        }
         I18nKey::SyncConflictMissing => "충돌 레코드가 더 이상 없습니다. 상태를 새로 고치세요.",
         I18nKey::SyncSetupInterrupted => {
             "동기화 대상 전환이 중단되었거나 새 설정으로 대체되었습니다. 다시 확인하세요."
@@ -267,6 +276,19 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncErrorTransfer => {
             "파일 전송이 완료되지 않았습니다. 연결 또는 권한을 확인하고 다시 시도하세요."
         }
+        I18nKey::SyncStageDownload => "다운로드",
+        I18nKey::SyncStageUpload => "업로드",
+        I18nKey::SyncStageFiles => "첨부 파일 처리",
+        I18nKey::SyncStageSetup => "연결 설정",
+        I18nKey::SyncErrorNetwork => "네트워크 연결 실패 또는 시간 초과",
+        I18nKey::SyncErrorAuthentication => "인증 실패 또는 접근 거부",
+        I18nKey::SyncErrorPermission => "쓰기 권한이 없습니다",
+        I18nKey::SyncErrorDiskFull => "디스크 공간이 부족합니다",
+        I18nKey::SyncErrorData => "데이터 형식 또는 데이터베이스 구조가 호환되지 않습니다",
+        I18nKey::SyncStateReadFailed => {
+            "동기화 상태를 읽을 수 없습니다. 로그를 확인한 후 다시 시도하세요."
+        }
+        I18nKey::SyncNoHistory => "아직 동기화 기록이 없습니다.",
         I18nKey::SyncErrorSummary => "동기화 결과를 저장할 수 없습니다. 로컬 저장소를 확인하세요.",
         I18nKey::SyncConfirmClearLocalDb => {
             "위험: 30초 안에 다시 클릭하여 로컬 데이터베이스 삭제를 확인하세요"
@@ -317,9 +339,6 @@ pub fn translate(key: I18nKey) -> &'static str {
             "Custom renaming rules for attachments. Available variables: {title}, {author}, {year}, {publication}, {firstname}, {lastname}, {firstchartitle}. Supports using '/' for folder hierarchy."
         }
         I18nKey::GeneralOptions => "일반 옵션",
-        I18nKey::CloudSyncDesc => {
-            "클라우드 동기화 기능은 개발 중입니다. 향후 WebDAV, S3 및 다중 기기 동기화를 지원할 예정입니다."
-        }
         I18nKey::AboutDesc => {
             "GPUI로 구축된 고성능 문헌 관리 앱입니다. 깔끔하고 부드러우며 강력한 학술 독서 및 연구 경험에 집중합니다."
         }
@@ -367,7 +386,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncPendingDownload => "다운로드 대기",
         I18nKey::SyncUnknownDivergence => "불일치",
         I18nKey::SyncUnrecoverable => "복구 불가",
-        I18nKey::DatabaseSyncInProgress => "Synchronizing database…",
         I18nKey::DatabaseSyncNeedsSetup => "데이터베이스 동기화 방향 선택",
         I18nKey::DatabaseSyncSetupDescription => {
             "선택한 사본으로 대상의 모든 Lumen 데이터를 교체하며 대상에만 있는 항목도 삭제합니다. 첨부 파일은 유지되고 누락된 파일은 다운로드 설정을 따릅니다. 클라우드를 교체하기 전에 다른 기기의 동기화를 중지하고 완료 후 클라우드 사본으로 다시 연결하세요. 취소해도 데이터는 변경되지 않습니다."
@@ -549,7 +567,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SearchInPdf => "PDF 검색",
         I18nKey::SearchInputPlaceholder => "검색어 입력...",
         I18nKey::SyncMetadataTab => "메타데이터 동기화",
-        I18nKey::SyncAttachmentTab => "첨부파일 동기화",
         I18nKey::EnableGoogleDrive => "Google Drive 사용",
         I18nKey::GoogleDriveDesc => "첨부파일을 Google Drive에 동기화",
         I18nKey::ClientId => "클라이언트 ID",

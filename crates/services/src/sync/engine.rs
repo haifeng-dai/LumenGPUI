@@ -9,6 +9,7 @@
 //! `notify_data` 仅发 `DataChanged`（与 `MainApp::data_changed_notify` 语义一致，
 //! 不再顺带 `request_sync`，避免同步成功后无限重触发）。
 
+use super::error::error_category as sync_error_category;
 use crate::database_sync::{DatabaseSetupDirection, DatabaseSyncService, DatabaseSyncTarget};
 use crate::runtime::RUNTIME;
 use crate::sync::SyncError;
@@ -22,7 +23,7 @@ use file::LocalFileManager;
 use log::{debug, error, info};
 use models::config::AppConfig;
 use models::file_sync::{FileSyncSummary, WebDavSetupDirection};
-use models::sync::{DatabaseSyncSummary, SyncConflict};
+use models::sync::DatabaseSyncSummary;
 use std::{sync::Arc, time::Instant};
 use tokio::{
     sync::{Mutex, MutexGuard, mpsc},
@@ -82,19 +83,6 @@ impl SyncRunLog {
     }
 }
 
-fn sync_error_category(error: &anyhow::Error) -> &'static str {
-    let text = error.to_string().to_ascii_lowercase();
-    if text.contains("read-only") || text.contains("not read-only") {
-        "read_only"
-    } else if text.contains("timeout") || text.contains("timed out") {
-        "timeout"
-    } else if text.contains("connection") || text.contains("connect") {
-        "connection"
-    } else {
-        "unknown"
-    }
-}
-
 /// 本轮整体 outcome（overall 阶段）：Error 视为失败，PartialFailure 单列；
 /// 目标确认/禁用状态单列，绝不记为 complete。
 /// STATE-002: 持久化文件冲突存在时，不得回到 Complete/Waiting。
@@ -147,8 +135,7 @@ enum SyncRequest {
     WebDavSetup(WebDavSetupDirection),
     Configure(Box<SyncConfigCandidate>),
     DatabaseConflict {
-        entity_type: String,
-        entity_id: String,
+        expected: models::sync::SyncConflictConfirmation,
         use_remote: bool,
     },
 }
@@ -523,10 +510,7 @@ impl SyncService {
             } else {
                 match request.operation {
                     SyncRequest::Database => self.run_database_round(&guard).await,
-                    SyncRequest::Attachments => {
-                        self.run_attachment_round(&guard).await;
-                        Ok(())
-                    }
+                    SyncRequest::Attachments => self.run_attachment_round(&guard).await,
                     SyncRequest::DatabaseSetup(target, direction) => {
                         let result = self.database_sync.confirm_setup(&target, direction).await;
                         self.queue.lock().unwrap().database_paused = result.is_err();
@@ -544,24 +528,25 @@ impl SyncService {
                         .await;
                         self.queue.lock().unwrap().files_paused = result.is_err();
                         if result.is_ok() {
-                            self.run_attachment_round(&guard).await;
+                            self.run_attachment_round(&guard).await
                         } else {
+                            if let Err(error) = &result {
+                                self.persist_file_setup_failure(error);
+                            }
                             if let Ok(mut state) = self.sync_state.lock() {
                                 state.file_sync_status = FileSyncStatus::InitializationRequired;
                             }
+                            result
                         }
-                        result
                     }
                     SyncRequest::DatabaseConflict {
-                        entity_type,
-                        entity_id,
+                        expected,
                         use_remote,
                     } => {
                         if use_remote {
-                            self.database_sync.choose_remote(&entity_type, &entity_id)
+                            self.database_sync.choose_remote(&expected)
                         } else {
-                            self.database_sync
-                                .keep_local_or_merged(&entity_type, &entity_id)
+                            self.database_sync.keep_local_or_merged(&expected)
                         }
                     }
                     SyncRequest::Configure(candidate) => {
@@ -595,6 +580,7 @@ impl SyncService {
                                 if let Err(failure) =
                                     self.file_sync.confirm_webdav_setup(direction).await
                                 {
+                                    self.persist_file_setup_failure(&failure);
                                     if let Ok(mut state) = self.sync_state.lock() {
                                         state.file_sync_status =
                                             FileSyncStatus::InitializationRequired;
@@ -607,7 +593,11 @@ impl SyncService {
                                     if let Ok(mut state) = self.sync_state.lock() {
                                         state.file_sync_status = FileSyncStatus::Idle;
                                     }
-                                    self.run_attachment_round(&guard).await;
+                                    if let Err(failure) = self.run_attachment_round(&guard).await
+                                        && error.is_none()
+                                    {
+                                        error = Some(failure);
+                                    }
                                 }
                             }
                             error.map_or(Ok(()), Err)
@@ -651,19 +641,7 @@ impl SyncService {
                 .completion
                 .send(result.map_err(|error| SyncError::from_error(&error)));
             if let Ok(mut state) = self.sync_state.lock() {
-                let flags = state.composite.clone();
-                state.refresh_composite(
-                    self.db
-                        .list_sync_conflicts()
-                        .map(|values| values.len())
-                        .unwrap_or(flags.database_conflict_count),
-                    self.db
-                        .count_attachment_file_conflicts()
-                        .unwrap_or(flags.file_conflict_count),
-                    flags.waiting_count,
-                    flags.unrecoverable_count,
-                    flags.partial_failure_count,
-                );
+                state.refresh_cached_flags();
             }
             (self.notify_data)();
             (self.notify_ui)();
@@ -714,14 +692,27 @@ impl SyncService {
     fn request_automatic_sync(&self) {
         if !self.queue.lock().unwrap().database_paused
             && self.database_sync.remote_database_enabled()
-            && !self.database_sync.needs_setup().unwrap_or(true)
         {
-            self.enqueue_automatic(false);
+            match self.database_sync.needs_setup() {
+                Ok(false) => self.enqueue_automatic(false),
+                Ok(true) => {}
+                Err(_) => {
+                    // 恢复入口记录完整错误并设置可见失败状态，不静默当成待配置。
+                    let _ = self
+                        .database_sync
+                        .restore_status_from_persistent_conflicts();
+                }
+            }
         }
-        if !self.queue.lock().unwrap().files_paused
-            && !self.file_sync.setup_pending().unwrap_or(true)
-        {
-            self.enqueue_automatic(true);
+        if !self.queue.lock().unwrap().files_paused {
+            match self.file_sync.setup_pending() {
+                Ok(false) => self.enqueue_automatic(true),
+                Ok(true) => {}
+                Err(_) => {
+                    let _ = self.restore_file_status_from_persistent_conflicts();
+                    (self.notify_ui)();
+                }
+            }
         }
     }
 
@@ -730,11 +721,19 @@ impl SyncService {
             return Ok(());
         }
         let log = SyncRunLog::new();
-        self.database_sync.run_with_context(&log.run_id).await?;
+        let result = self.database_sync.run_with_context(&log.run_id).await?;
+        if result.failures > 0
+            || result
+                .upload
+                .as_ref()
+                .is_some_and(|upload| upload.failures > 0)
+        {
+            anyhow::bail!(SyncError::OperationFailed);
+        }
         Ok(())
     }
 
-    async fn run_attachment_round(&self, _guard: &MutexGuard<'_, ()>) {
+    async fn run_attachment_round(&self, _guard: &MutexGuard<'_, ()>) -> Result<()> {
         let run_log = SyncRunLog::new();
         // 取得协调锁后重新读取本地附件记录。
         // preflight/list/plan/transfer 在文件引擎内部无法准确拆分，统一使用 file 阶段。
@@ -773,14 +772,22 @@ impl SyncService {
                         sync_error_category(&error)
                     ),
                 );
-                // 文件轮次失败：写入终态并通知 UI（不覆盖数据库状态）
-                let status = FileSyncStatus::Error(FileSyncErrorKind::TransferFailed);
-                if let Ok(mut st) = self.sync_state.lock() {
-                    st.file_sync_status = status.clone();
-                }
-                (self.notify_data)();
-                (self.notify_ui)();
-                status
+                let round = FileRoundSummary {
+                    failure: Some(super::error::failure("file", &error)),
+                    preflight: FilePreflight::Error(String::new()),
+                    uploaded: 0,
+                    downloaded: 0,
+                    deleted: 0,
+                    skipped: 0,
+                    waiting: 0,
+                    failed: 1,
+                    conflicts: 0,
+                    unknown_divergence: 0,
+                    pending_download: 0,
+                    unrecoverable_missing: 0,
+                    problems: Vec::new(),
+                };
+                self.finalize_round_status(&run_log, &round).await
             }
         };
 
@@ -789,6 +796,15 @@ impl SyncService {
             overall_outcome(&status),
             &format!("file_state={}", status.state_name()),
         );
+        match status {
+            FileSyncStatus::Error(_)
+            | FileSyncStatus::PartialFailure
+            | FileSyncStatus::NeedsAttention => Err(anyhow::anyhow!(SyncError::FileSyncIncomplete)),
+            FileSyncStatus::InitializationRequired | FileSyncStatus::NeedsRecheck => {
+                Err(anyhow::anyhow!(SyncError::SetupRequired))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// 由文件轮次结果收敛终态：持久化成功保留轮次终态；持久化失败降级为
@@ -801,7 +817,20 @@ impl SyncService {
     ) -> FileSyncStatus {
         let (mut status, mut reason) = Self::file_status_from_round(round);
         // STATE-002: 终态叠加持久化文件冲突真源
-        let persistent_file_conflicts = self.count_persistent_file_conflicts(round);
+        let persistent_file_conflicts = match self.count_persistent_file_conflicts(round) {
+            Ok(count) => count,
+            Err(error) => {
+                error!("File sync state read failed: {error:#}");
+                let status = FileSyncStatus::Error(FileSyncErrorKind::StateReadFailed);
+                if let Ok(mut state) = self.sync_state.lock() {
+                    state.file_sync_status = status.clone();
+                    state.refresh_cached_flags();
+                }
+                (self.notify_data)();
+                (self.notify_ui)();
+                return status;
+            }
+        };
         status = apply_persistent_file_conflict_overlay(status, persistent_file_conflicts);
         if persistent_file_conflicts > 0 && status == FileSyncStatus::NeedsAttention {
             reason = Some("needs_attention".to_string());
@@ -831,61 +860,63 @@ impl SyncService {
         // 写文件终态（不覆盖数据库状态；数据库状态由 database_sync 服务维护）
         if let Ok(mut st) = self.sync_state.lock() {
             st.file_sync_status = status.clone();
-            st.refresh_composite(
-                self.db.list_sync_conflicts().map(|v| v.len()).unwrap_or(0),
-                self.db.count_attachment_file_conflicts().unwrap_or(0),
-                round.waiting + round.pending_download,
-                round.unrecoverable_missing,
-                round.failed,
-            );
+            st.composite.file_conflict_count = persistent_file_conflicts;
+            st.composite.unrecoverable_count = round.unrecoverable_missing;
+            st.refresh_cached_flags();
         }
         (self.notify_data)();
         (self.notify_ui)();
         status
     }
 
-    fn count_persistent_file_conflicts(&self, round: &FileRoundSummary) -> usize {
+    fn count_persistent_file_conflicts(&self, round: &FileRoundSummary) -> Result<usize> {
         match &round.preflight {
             FilePreflight::Ready {
                 target_fingerprint, ..
-            } => self
-                .db
-                .list_file_conflicts(target_fingerprint)
-                .map(|v| v.len())
-                .unwrap_or(0),
-            _ => self.db.count_attachment_file_conflicts().unwrap_or(0),
+            } => Ok(self.db.list_file_conflicts(target_fingerprint)?.len()),
+            _ => Ok(self.db.count_attachment_file_conflicts()?),
         }
     }
 
     /// STATE-002: 启动时从持久化文件冲突恢复 NeedsAttention。
     pub fn restore_file_status_from_persistent_conflicts(&self) -> Result<FileSyncStatus> {
-        if let Err(error) = super::landing::restore_known_pending(&self.db) {
+        let restored = (|| -> Result<FileSyncStatus> {
+            super::landing::restore_known_pending(&self.db)?;
+            let persistent = self.db.count_attachment_file_conflicts()?;
+            let (base, missing) = if self.file_sync.setup_pending()? {
+                (FileSyncStatus::InitializationRequired, 0)
+            } else {
+                match self.file_sync_summary()? {
+                    Some(view) => {
+                        let status = if view.state == FileSyncStatus::Syncing {
+                            FileSyncStatus::NeedsRecheck
+                        } else {
+                            view.state
+                        };
+                        (status, view.unrecoverable_missing)
+                    }
+                    None => (FileSyncStatus::Idle, 0),
+                }
+            };
+            // 只在全部读取成功后更新计数；缺失数代表当前目标最近一轮检查结果。
             if let Ok(mut state) = self.sync_state.lock() {
-                state.file_sync_status = FileSyncStatus::Error(FileSyncErrorKind::Internal);
+                state.composite.file_conflict_count = persistent;
+                state.composite.unrecoverable_count = missing;
             }
-            return Err(error);
-        }
-        let persistent = self.db.count_attachment_file_conflicts().unwrap_or(0);
-        let base = if self.file_sync.setup_pending()? {
-            FileSyncStatus::InitializationRequired
-        } else {
-            match self.file_sync_summary() {
-                Ok(Some(view)) if view.state == FileSyncStatus::Syncing => {
-                    FileSyncStatus::NeedsRecheck
-                }
-                Ok(Some(view)) => view.state,
-                Ok(None) => FileSyncStatus::Idle,
-                Err(error) => {
-                    error!("File sync summary restoration failed: {error:#}");
-                    FileSyncStatus::Error(FileSyncErrorKind::SummaryPersistFailed)
-                }
+            Ok(apply_persistent_file_conflict_overlay(base, persistent))
+        })();
+        let status = match &restored {
+            Ok(status) => status.clone(),
+            Err(error) => {
+                error!("File sync state restoration failed: {error:#}");
+                FileSyncStatus::Error(FileSyncErrorKind::StateReadFailed)
             }
         };
-        let status = apply_persistent_file_conflict_overlay(base, persistent);
-        if let Ok(mut st) = self.sync_state.lock() {
-            st.file_sync_status = status.clone();
+        if let Ok(mut state) = self.sync_state.lock() {
+            state.file_sync_status = status;
+            state.refresh_cached_flags();
         }
-        Ok(status)
+        restored
     }
 
     /// 由文件轮次结果推导类型化文件状态，返回 (状态, 脱敏原因)。
@@ -932,6 +963,38 @@ impl SyncService {
         }
     }
 
+    fn persist_file_setup_failure(&self, error: &anyhow::Error) {
+        let run_log = SyncRunLog::new();
+        let round = FileRoundSummary {
+            failure: Some(super::error::failure("setup", error)),
+            preflight: FilePreflight::Error(String::new()),
+            uploaded: 0,
+            downloaded: 0,
+            deleted: 0,
+            skipped: 0,
+            waiting: 0,
+            failed: 1,
+            conflicts: 0,
+            unknown_divergence: 0,
+            pending_download: 0,
+            unrecoverable_missing: 0,
+            problems: Vec::new(),
+        };
+        run_log.event(
+            "setup",
+            "failed",
+            &format!("error_category={}", sync_error_category(error)),
+        );
+        if let Err(error) = self.persist_file_sync_summary(
+            &run_log.run_id,
+            &round,
+            &FileSyncStatus::InitializationRequired,
+            Some("setup_required"),
+        ) {
+            error!("File setup failure summary could not be saved: {error:#}");
+        }
+    }
+
     /// 持久化完整文件同步结果。
     ///
     /// 失败以 `Result` 上抛给 `finalize_round_status`，由其降级终态并记录
@@ -954,6 +1017,12 @@ impl SyncService {
                 .filter(|target| !target.is_empty()),
         };
         let summary = FileSyncSummary {
+            failure: round.failure.clone().or_else(|| {
+                (round.failed > 0).then(|| models::sync::SyncFailure {
+                    stage: "transfer".into(),
+                    category: "unknown".into(),
+                })
+            }),
             problems: round.problems.clone(),
             uploaded: round.uploaded,
             downloaded: round.downloaded,
@@ -964,7 +1033,9 @@ impl SyncService {
             unrecoverable_missing: round.unrecoverable_missing,
             conflicts: round.conflicts,
             unknown_divergence: round.unknown_divergence,
-            failures: round.failed,
+            failures: round
+                .failed
+                .max(usize::from(matches!(status, FileSyncStatus::Error(_)))),
             state: status.state_name().to_string(),
             reason: reason.map(|s| s.to_string()),
             run_id: run_id.to_string(),
@@ -1048,7 +1119,9 @@ impl SyncService {
         self.enqueue(SyncRequest::WebDavSetup(direction))
     }
 
-    pub fn list_database_sync_conflicts(&self) -> Result<Vec<SyncConflict>> {
+    pub fn list_database_sync_conflicts(
+        &self,
+    ) -> Result<Vec<models::sync::SyncConflictConfirmation>> {
         self.database_sync.list_conflicts()
     }
 
@@ -1119,24 +1192,20 @@ impl SyncService {
 
     pub fn choose_remote_database_conflict(
         &self,
-        entity_type: &str,
-        entity_id: &str,
+        expected: models::sync::SyncConflictConfirmation,
     ) -> tokio::sync::oneshot::Receiver<Result<(), SyncError>> {
         self.enqueue(SyncRequest::DatabaseConflict {
-            entity_type: entity_type.into(),
-            entity_id: entity_id.into(),
+            expected,
             use_remote: true,
         })
     }
 
     pub fn keep_local_database_conflict(
         &self,
-        entity_type: &str,
-        entity_id: &str,
+        expected: models::sync::SyncConflictConfirmation,
     ) -> tokio::sync::oneshot::Receiver<Result<(), SyncError>> {
         self.enqueue(SyncRequest::DatabaseConflict {
-            entity_type: entity_type.into(),
-            entity_id: entity_id.into(),
+            expected,
             use_remote: false,
         })
     }
@@ -1168,7 +1237,7 @@ impl SyncService {
                 DatabaseSyncStatus::Idle
             };
             state.file_sync_status = FileSyncStatus::NeedsRecheck;
-            state.refresh_composite(0, 0, 0, 0, 0);
+            state.refresh_composite(0, 0, 0);
         }
         (self.notify_data)();
         (self.notify_ui)();
@@ -1215,7 +1284,9 @@ impl SyncService {
         self.file_sync.clear_remote_files().await?;
         if let Ok(mut state) = self.sync_state.lock() {
             state.file_sync_status = FileSyncStatus::Idle;
-            state.refresh_composite(self.db.list_sync_conflicts()?.len(), 0, 0, 0, 0);
+            state.composite.file_conflict_count = 0;
+            state.composite.unrecoverable_count = 0;
+            state.refresh_cached_flags();
         }
         (self.notify_data)();
         (self.notify_ui)();
@@ -1261,6 +1332,7 @@ mod tests {
         SyncQueue, SyncRunLog, SyncService, apply_persistent_file_conflict_overlay, overall_outcome,
     };
     use crate::database_sync::DatabaseSyncService;
+    use crate::sync::SyncError;
     use crate::sync::attachments::{FilePreflight, FileRoundSummary, FileSyncService};
     use crate::sync::progress::{FileSyncErrorKind, FileSyncStatus, SyncStateInner};
     use database::Database;
@@ -1284,6 +1356,7 @@ mod tests {
         unrecoverable_missing: usize,
     ) -> FileRoundSummary {
         FileRoundSummary {
+            failure: None,
             problems: Vec::new(),
             preflight: FilePreflight::Ready {
                 target_fingerprint: "flib-1".to_string(),
@@ -1377,6 +1450,7 @@ mod tests {
 
         // preflight 非 Ready → 直接映射目标确认/禁用状态，不覆盖为 Complete
         let disabled = FileRoundSummary {
+            failure: None,
             problems: Vec::new(),
             preflight: FilePreflight::BackendDisabled,
             uploaded: 0,
@@ -1541,6 +1615,300 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn missing_badge_survives_restart_and_clears_after_next_round() {
+        let dir = unique_temp_dir("missing-badge");
+        let db = Arc::new(Database::new(":memory:").unwrap());
+        let service = test_sync_service(db.clone(), &dir, Arc::new(|| {}));
+        let round = ready_round(0, 0, 0, 0, 0, 0, 0, 0, 0, 3);
+        service
+            .finalize_round_status(&SyncRunLog::new(), &round)
+            .await;
+        let restarted = test_sync_service(db.clone(), &dir, Arc::new(|| {}));
+        assert_eq!(
+            restarted
+                .restore_file_status_from_persistent_conflicts()
+                .unwrap(),
+            FileSyncStatus::NeedsAttention
+        );
+        assert_eq!(
+            restarted
+                .sync_state
+                .lock()
+                .unwrap()
+                .composite
+                .unrecoverable_count,
+            3
+        );
+        let id = uuid::Uuid::new_v4().to_string();
+        db.upsert_file_conflict(&models::file_sync::AttachmentFileConflict {
+            attachment_id: id.clone(),
+            target_fingerprint: "flib-1".into(),
+            object_key: format!("objects/v1/{id}"),
+            remote_version: "v1".into(),
+            local_sha256: "hash".into(),
+            reason: "file_conflict".into(),
+            created_at: 1,
+        })
+        .unwrap();
+        {
+            let mut state = restarted.sync_state.lock().unwrap();
+            state.composite.database_conflict_count = 2;
+        }
+        restarted
+            .restore_file_status_from_persistent_conflicts()
+            .unwrap();
+        {
+            let state = restarted.sync_state.lock().unwrap();
+            assert_eq!(
+                state.composite.database_conflict_count
+                    + state.composite.file_conflict_count
+                    + state.composite.unrecoverable_count,
+                6
+            );
+        }
+        restarted
+            .finalize_round_status(
+                &SyncRunLog::new(),
+                &ready_round(0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            )
+            .await;
+        assert_eq!(
+            restarted
+                .sync_state
+                .lock()
+                .unwrap()
+                .composite
+                .unrecoverable_count,
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_badge_restore_respects_target_pending_and_read_errors() {
+        let dir = unique_temp_dir("missing-target");
+        let db = Arc::new(Database::new(":memory:").unwrap());
+        let service = test_sync_service(db.clone(), &dir, Arc::new(|| {}));
+        service
+            .sync_state
+            .lock()
+            .unwrap()
+            .composite
+            .unrecoverable_count = 9;
+        service
+            .restore_file_status_from_persistent_conflicts()
+            .unwrap();
+        assert_eq!(
+            service
+                .sync_state
+                .lock()
+                .unwrap()
+                .composite
+                .unrecoverable_count,
+            0
+        );
+        service
+            .finalize_round_status(
+                &SyncRunLog::new(),
+                &ready_round(0, 0, 0, 0, 0, 0, 0, 0, 0, 3),
+            )
+            .await;
+        db.set_sync_meta("active_file_target", "other-target")
+            .unwrap();
+        service
+            .restore_file_status_from_persistent_conflicts()
+            .unwrap();
+        assert_eq!(
+            service
+                .sync_state
+                .lock()
+                .unwrap()
+                .composite
+                .unrecoverable_count,
+            0
+        );
+        db.set_sync_meta("active_file_target", "flib-1").unwrap();
+        service
+            .file_sync
+            .swap_backend(file::create_backend(
+                "webdav",
+                &serde_json::to_string(&file::types::WebDavConfig {
+                    enabled: true,
+                    endpoint: "https://unconfigured.invalid".into(),
+                    username: String::new(),
+                    password: String::new(),
+                    remote_path: "Lumen".into(),
+                })
+                .unwrap(),
+            ))
+            .await;
+        db.set_webdav_setup_pending(true).unwrap();
+        assert_eq!(
+            service
+                .restore_file_status_from_persistent_conflicts()
+                .unwrap(),
+            FileSyncStatus::InitializationRequired
+        );
+        assert_eq!(
+            service
+                .sync_state
+                .lock()
+                .unwrap()
+                .composite
+                .unrecoverable_count,
+            0
+        );
+        db.set_webdav_setup_pending(false).unwrap();
+        service
+            .restore_file_status_from_persistent_conflicts()
+            .unwrap();
+        assert_eq!(
+            service
+                .sync_state
+                .lock()
+                .unwrap()
+                .composite
+                .unrecoverable_count,
+            3
+        );
+        db.set_sync_meta("file_sync_last_summary", "{broken")
+            .unwrap();
+        assert!(
+            service
+                .restore_file_status_from_persistent_conflicts()
+                .is_err()
+        );
+        let state = service.sync_state.lock().unwrap();
+        assert_eq!(state.composite.unrecoverable_count, 3);
+        assert_eq!(
+            state.file_sync_status,
+            FileSyncStatus::Error(FileSyncErrorKind::StateReadFailed)
+        );
+    }
+
+    #[tokio::test]
+    async fn state_read_failure_preserves_previous_summary_and_known_counts() {
+        let dir = unique_temp_dir("state-read-fail");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.db");
+        let db = Arc::new(Database::new(&path).unwrap());
+        let (counter, notify) = TestNotifyCounter::new();
+        let service = test_sync_service(db.clone(), &dir, notify);
+        let round = ready_round(0, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+        service
+            .finalize_round_status(&SyncRunLog::new(), &round)
+            .await;
+        let previous = db.get_file_sync_summary().unwrap().unwrap();
+        {
+            let mut state = service.sync_state.lock().unwrap();
+            state.composite.file_conflict_count = 3;
+            state.composite.database_conflict_count = 2;
+        }
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("DROP TABLE file_sync_conflicts")
+            .unwrap();
+        assert_eq!(
+            service
+                .finalize_round_status(&SyncRunLog::new(), &round)
+                .await,
+            FileSyncStatus::Error(FileSyncErrorKind::StateReadFailed)
+        );
+        let saved = db.get_file_sync_summary().unwrap().unwrap();
+        assert_eq!(saved.run_id, previous.run_id);
+        assert_eq!(saved.updated_at, previous.updated_at);
+        assert!(
+            service
+                .restore_file_status_from_persistent_conflicts()
+                .is_err()
+        );
+        let state = service.sync_state.lock().unwrap();
+        assert_eq!(state.composite.file_conflict_count, 3);
+        assert_eq!(state.composite.database_conflict_count, 2);
+        assert_eq!(
+            state.composite.last_error_category,
+            Some("state_read_failed")
+        );
+        assert!(counter.count() > 0);
+    }
+
+    #[test]
+    fn restoration_distinguishes_missing_and_corrupt_file_history() {
+        let dir = unique_temp_dir("file-restore");
+        let db = Arc::new(Database::new(":memory:").unwrap());
+        let service = test_sync_service(db.clone(), &dir, Arc::new(|| {}));
+        assert_eq!(
+            service
+                .restore_file_status_from_persistent_conflicts()
+                .unwrap(),
+            FileSyncStatus::Idle
+        );
+        db.set_sync_meta("file_sync_last_summary", "{invalid")
+            .unwrap();
+        assert!(
+            service
+                .restore_file_status_from_persistent_conflicts()
+                .is_err()
+        );
+        assert_eq!(
+            service.sync_state.lock().unwrap().file_sync_status,
+            FileSyncStatus::Error(FileSyncErrorKind::StateReadFailed)
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_file_round_persists_reason_and_restores_failure() {
+        let db = Arc::new(Database::new(":memory:").unwrap());
+        let dir = unique_temp_dir("failure-diagnostic");
+        let service = test_sync_service(db.clone(), &dir, Arc::new(|| {}));
+        let round = FileRoundSummary {
+            failure: Some(super::super::error::failure(
+                "download",
+                &anyhow::anyhow!("HTTP 401 token=secret"),
+            )),
+            ..ready_round(1, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        };
+        let log = SyncRunLog::new();
+        assert_eq!(
+            service.finalize_round_status(&log, &round).await,
+            FileSyncStatus::Error(FileSyncErrorKind::TransferFailed)
+        );
+        let view = service.file_sync_summary().unwrap().unwrap();
+        assert_eq!(view.run_id, log.run_id);
+        assert_eq!(view.failure.unwrap().category, "authentication");
+        assert_eq!(
+            service
+                .restore_file_status_from_persistent_conflicts()
+                .unwrap(),
+            FileSyncStatus::Error(FileSyncErrorKind::TransferFailed)
+        );
+        // 旧摘要没有新字段，仍能正常读取。
+        let mut old = serde_json::to_value(db.get_file_sync_summary().unwrap().unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("failure");
+        let old: FileSyncSummary = serde_json::from_value(old).unwrap();
+        assert!(old.failure.is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_attachment_request_does_not_return_success() {
+        let dir = unique_temp_dir("request-failure");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.db");
+        let db = Arc::new(Database::new(&path).unwrap());
+        let service = test_sync_service(db, &dir, Arc::new(|| {}));
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("DROP TABLE file_sync_conflicts")
+            .unwrap();
+        let guard = service.coordinator_lock.lock().await;
+        let error = service.run_attachment_round(&guard).await.unwrap_err();
+        assert_eq!(SyncError::from_error(&error), SyncError::FileSyncIncomplete);
+        assert_eq!(
+            service.sync_state.lock().unwrap().file_sync_status,
+            FileSyncStatus::Error(FileSyncErrorKind::StateReadFailed)
+        );
+    }
+
     // ---------- A：Summary 持久化失败降级 ----------
 
     #[tokio::test]
@@ -1614,6 +1982,7 @@ mod tests {
 
         // 损坏记录：Err，不得降级为 Complete
         let corrupt = FileSyncSummary {
+            failure: None,
             problems: Vec::new(),
             uploaded: 0,
             downloaded: 0,

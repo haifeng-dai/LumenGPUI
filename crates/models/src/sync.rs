@@ -92,8 +92,19 @@ pub struct LocalSyncState {
     pub setup_pending: bool,
 }
 
+/// 首个失败的脱敏诊断；类别和阶段为稳定标识，不保存错误正文或凭据。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncFailure {
+    pub stage: String,
+    pub category: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatabaseSyncSummary {
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub failure: Option<SyncFailure>,
     pub uploaded: usize,
     #[serde(default)]
     pub superseded: usize,
@@ -121,6 +132,13 @@ pub struct SyncConflict {
     pub remote_record: String,
     pub remote_version: i64,
     pub detected_at: i64,
+}
+
+/// 用户看到的冲突及当时本地完整记录；None 表示本地记录缺失。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncConflictConfirmation {
+    pub conflict: SyncConflict,
+    pub local_record: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]

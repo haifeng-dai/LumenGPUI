@@ -20,6 +20,12 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncLocalPathLabel => "Ruta local",
         I18nKey::SyncRemoteTargetLabel => "Destino remoto",
         I18nKey::SyncObjectPathLabel => "Ruta del objeto",
+        I18nKey::SyncAttentionBreakdown => {
+            "Pendientes: conflictos de base de datos {database} · conflictos de adjuntos {files} · adjuntos ausentes {missing}"
+        }
+        I18nKey::SyncAttentionCountNote => {
+            "Los adjuntos ausentes corresponden a la última comprobación. El total cuenta incidencias, no documentos únicos."
+        }
         I18nKey::SyncRunLabel => "Sincronización",
         I18nKey::SyncRecoveryRequired => {
             "Actualización incompleta. Se conservan el original y la descarga; revise la carpeta de recuperación."
@@ -262,6 +268,9 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncRemoteMissing => {
             "El archivo remoto no existe. Se conservaron los datos locales."
         }
+        I18nKey::SyncConflictChanged => {
+            "El registro o conflicto cambió. Revisa el contenido actualizado y confirma de nuevo."
+        }
         I18nKey::SyncConflictMissing => "Este conflicto ya no existe. Actualiza el estado.",
         I18nKey::SyncSetupInterrupted => {
             "El cambio de destino se interrumpió o fue reemplazado. Confirma de nuevo."
@@ -281,6 +290,19 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncErrorTransfer => {
             "La transferencia no se completó. Revisa la conexión o los permisos."
         }
+        I18nKey::SyncStageDownload => "Descarga",
+        I18nKey::SyncStageUpload => "Carga",
+        I18nKey::SyncStageFiles => "Procesamiento de adjuntos",
+        I18nKey::SyncStageSetup => "Configuración de conexión",
+        I18nKey::SyncErrorNetwork => "Error de conexión o tiempo de espera agotado",
+        I18nKey::SyncErrorAuthentication => "Autenticación fallida o acceso denegado",
+        I18nKey::SyncErrorPermission => "Sin permiso de escritura",
+        I18nKey::SyncErrorDiskFull => "Espacio en disco insuficiente",
+        I18nKey::SyncErrorData => "Formato de datos o esquema de base de datos incompatible",
+        I18nKey::SyncStateReadFailed => {
+            "No se pudo leer el estado de sincronización. Revisa los registros y vuelve a intentarlo."
+        }
+        I18nKey::SyncNoHistory => "Aún no hay historial de sincronización.",
         I18nKey::SyncErrorSummary => {
             "No se pudo guardar el resultado. Revisa el almacenamiento local."
         }
@@ -335,7 +357,6 @@ pub fn translate(key: I18nKey) -> &'static str {
             "Custom renaming rules for attachments. Available variables: {title}, {author}, {year}, {publication}, {firstname}, {lastname}, {firstchartitle}. Supports using '/' for folder hierarchy."
         }
         I18nKey::GeneralOptions => "Opciones generales",
-        I18nKey::CloudSyncDesc => "Sincronización en la nube en desarrollo.",
         I18nKey::AboutDesc => "Gestor de literatura de alto rendimiento basado en GPUI.",
         I18nKey::BatchRename => "Batch Rename",
         I18nKey::BatchRenameCompleted => {
@@ -387,7 +408,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncPendingDownload => "Descarga pendiente",
         I18nKey::SyncUnknownDivergence => "Divergencias",
         I18nKey::SyncUnrecoverable => "Irrecuperables",
-        I18nKey::DatabaseSyncInProgress => "Synchronizing database…",
         I18nKey::DatabaseSyncNeedsSetup => "Elegir dirección de sincronización",
         I18nKey::DatabaseSyncSetupDescription => {
             "La copia elegida sustituye todos los datos Lumen del destino, incluidas sus entradas únicas. Se conservan los archivos adjuntos; los archivos que falten siguen la configuración de descarga. Detén la sincronización de los otros dispositivos antes de sustituir la nube y reconéctalos con la copia de la nube. Cancelar conserva los datos."
@@ -576,7 +596,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SearchInPdf => "Buscar en PDF",
         I18nKey::SearchInputPlaceholder => "Ingrese términos de búsqueda...",
         I18nKey::SyncMetadataTab => "Sincronización de metadatos",
-        I18nKey::SyncAttachmentTab => "Sincronización de archivos adjuntos",
         I18nKey::EnableGoogleDrive => "Activar Google Drive",
         I18nKey::GoogleDriveDesc => "Sincronizar archivos adjuntos a Google Drive",
         I18nKey::ClientId => "ID de cliente",
