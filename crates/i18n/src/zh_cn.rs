@@ -202,7 +202,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Retry => "重试",
         I18nKey::Close => "关闭",
         I18nKey::ConfirmFetch => "立即抓取",
-        I18nKey::FetchFromSource => "从 {} 抓取",
+        I18nKey::FetchFromSource => "从 {} 获取",
         I18nKey::FetchPlaceholderDoi => "请输入 DOI (例如: 10.1000/xyz123)",
         I18nKey::FetchPlaceholderArxiv => "请输入 ArXiv ID (例如: 2101.12345)",
         I18nKey::FetchPlaceholderBibtex => "请粘贴 BibTeX 文本内容",

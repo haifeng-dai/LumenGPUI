@@ -1,9 +1,16 @@
 use crate::ui::components::LiteratureEditor;
 use crate::ui::dialogs::{FetchDialog, FetchMode};
 use crate::ui::notification::show_notification;
+use components::IconName;
 use gpui::prelude::*;
 use gpui::{AppContext, AsyncApp, Window, px, size};
-use gpui_component::{WindowExt, dialog::DialogButtonProps, notification::NotificationType};
+use gpui_component::{
+    Sizable, WindowExt,
+    button::{Button, ButtonVariants},
+    dialog::DialogButtonProps,
+    h_flex,
+    notification::NotificationType,
+};
 use i18n::{I18nKey, t, tf};
 use log::{debug, error, info};
 use models::constructors::create_literature;
@@ -47,13 +54,14 @@ impl super::super::MainWindow {
 
         // 2. 订阅 Enter 键触发抓取
         entity.update(cx, |fc, cx| {
-            let input = fc.input_entity().clone();
-            cx.subscribe(&input, move |fc, _, event, cx| {
-                if let gpui_component::input::InputEvent::PressEnter { .. } = event {
-                    fc.handle_fetch(cx);
-                }
-            })
-            .detach();
+            if let Some(input) = fc.single_line_input_entity().cloned() {
+                cx.subscribe(&input, move |fc, _, event, cx| {
+                    if let gpui_component::input::InputEvent::PressEnter { .. } = event {
+                        fc.handle_fetch(cx);
+                    }
+                })
+                .detach();
+            }
         });
 
         // 3. 抓取完成回调：关闭 Dialog + 处理结果
@@ -105,7 +113,60 @@ impl super::super::MainWindow {
         window.open_dialog(cx, move |dialog, _, _cx| {
             dialog
                 .w(px(500.))
-                .title(title.clone())
+                .title(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(title.clone())
+                        .when(mode == FetchMode::BibTeX, |header| {
+                            let confirm_weak = this_weak.clone();
+                            let close_weak = this_weak.clone();
+                            header.child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("confirm-fetch-bibtex")
+                                            .ghost()
+                                            .small()
+                                            .icon(IconName::Check)
+                                            .tooltip(t(
+                                                I18nKey::ConfirmFetch,
+                                                app.current_language(),
+                                            ))
+                                            .on_click(move |_, _, cx| {
+                                                if let Some(this) = confirm_weak.upgrade() {
+                                                    this.update(cx, |this, cx| {
+                                                        if let Some(entity) = &this.fetch_dialog {
+                                                            entity.update(cx, |fc, cx| {
+                                                                fc.handle_fetch(cx)
+                                                            });
+                                                        }
+                                                    });
+                                                }
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("close-fetch-bibtex")
+                                            .ghost()
+                                            .small()
+                                            .icon(IconName::Close)
+                                            .tooltip(t(I18nKey::Cancel, app.current_language()))
+                                            .on_click(move |_, window, cx| {
+                                                if let Some(this) = close_weak.upgrade() {
+                                                    this.update(cx, |this, cx| {
+                                                        this.fetch_dialog = None;
+                                                        cx.notify();
+                                                    });
+                                                }
+                                                window.close_dialog(cx);
+                                            }),
+                                    ),
+                            )
+                        }),
+                )
+                .close_button(mode != FetchMode::BibTeX)
                 .content({
                     let this_weak = this_weak.clone();
                     move |content, _, cx| {
@@ -159,9 +220,7 @@ impl super::super::MainWindow {
             let entity = entity.clone();
             move |window, cx| {
                 entity.update(cx, |this, cx| {
-                    this.input_entity().update(cx, |state, cx| {
-                        state.focus(window, cx);
-                    });
+                    this.focus_input(window, cx);
                 });
             }
         });

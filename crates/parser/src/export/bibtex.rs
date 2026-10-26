@@ -13,6 +13,12 @@ static RE_HYPHEN_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-+").unwra
 pub struct BibTeXExporter;
 
 impl BibTeXExporter {
+    fn write_field(s: &mut String, field: &str, value: &str) {
+        if !value.trim().is_empty() {
+            writeln!(s, "  {field} = {{{value}}},").unwrap();
+        }
+    }
+
     fn lit_to_bib(&self, lit: &Literature, abbreviate_journal: bool) -> String {
         let entry_type = match lit.literature_type {
             LiteratureType::Article => "article",
@@ -22,36 +28,49 @@ impl BibTeXExporter {
             _ => "misc",
         };
 
-        let first_author = lit
-            .authors
-            .first()
-            .map_or_else(|| "unknown".into(), |a| a.last_name.to_lowercase());
+        let first_author = lit.authors.first().map_or_else(
+            || "Unknown".into(),
+            |a| {
+                let mut name = a.last_name.trim().to_lowercase();
+                if let Some(first) = name.chars().next() {
+                    name.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
+                }
+                if name.is_empty() {
+                    "Unknown".into()
+                } else {
+                    name
+                }
+            },
+        );
         let year = lit.year.unwrap_or(0);
         let key = format!("{first_author}{year}");
 
         let mut s = format!("@{entry_type}{{{key},\n");
-        writeln!(s, "  title = {{{}}},", lit.title).unwrap();
+        Self::write_field(&mut s, "title", &lit.title);
 
         let authors = lit
             .authors
             .iter()
-            .map(|a| format!("{}, {}", a.last_name, a.first_name))
+            .filter(|author| {
+                !author.last_name.trim().is_empty() || !author.first_name.trim().is_empty()
+            })
+            .map(|author| format!("{}, {}", author.last_name, author.first_name))
             .collect::<Vec<_>>()
             .join(" and ");
-        writeln!(s, "  author = {{{authors}}},").unwrap();
+        Self::write_field(&mut s, "author", &authors);
 
         // 使用 publication 字段代替旧的 journal/conference 字段
         if let Some(ref pub_info) = lit.publication {
             let name = publication_display_name(pub_info, abbreviate_journal);
             match pub_info.publication_type {
                 PublicationType::Journal => {
-                    writeln!(s, "  journal = {{{name}}},").unwrap();
+                    Self::write_field(&mut s, "journal", &name);
                 }
                 PublicationType::Conference => {
-                    writeln!(s, "  booktitle = {{{name}}},").unwrap();
+                    Self::write_field(&mut s, "booktitle", &name);
                 }
                 PublicationType::Book => {
-                    writeln!(s, "  booktitle = {{{name}}},").unwrap();
+                    Self::write_field(&mut s, "booktitle", &name);
                 }
             }
         }
@@ -59,10 +78,10 @@ impl BibTeXExporter {
             writeln!(s, "  year = {{{year}}},").unwrap();
         }
         if let Some(ref v) = lit.volume {
-            writeln!(s, "  volume = {{{v}}},").unwrap();
+            Self::write_field(&mut s, "volume", v);
         }
         if let Some(ref n) = lit.issue {
-            writeln!(s, "  number = {{{n}}},").unwrap();
+            Self::write_field(&mut s, "number", n);
         }
         if let Some(ref p) = lit.pages {
             let pages = RE_HYPHEN_RUN.replace_all(p, |caps: &regex::Captures| {
@@ -72,10 +91,10 @@ impl BibTeXExporter {
                     caps[0].to_string()
                 }
             });
-            writeln!(s, "  pages = {{{pages}}},").unwrap();
+            Self::write_field(&mut s, "pages", &pages);
         }
         if let Some(ref d) = lit.doi {
-            writeln!(s, "  doi = {{{d}}},").unwrap();
+            Self::write_field(&mut s, "doi", d);
         }
 
         s.push('}');
