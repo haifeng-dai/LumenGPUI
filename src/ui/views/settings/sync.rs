@@ -1121,9 +1121,9 @@ impl SettingsWindow {
 
         SettingPage::new(t(I18nKey::Sync, l))
             .icon(Icon::new(IconName::Cloud))
+            .group(db_group)
             .group(webdav_group)
             // .group(gdrive_group)
-            .group(db_group)
             .group(data_mgmt_group)
     }
 }
