@@ -82,8 +82,8 @@ pub enum PdfRequest {
     },
     /// 关闭特定文档
     CloseDocument { doc_id: u32 },
-    /// 删除文档中的一页并保存
-    DeletePage { doc_id: u32, page: u16 },
+    /// 批量删除文档页面并保存
+    DeletePages { doc_id: u32, pages: Vec<u16> },
     /// 将选中的页导出（复制源文件后删除未选中页）为新 PDF 并保存到 dest_path
     ExtractPages {
         doc_id: u32,
@@ -156,16 +156,6 @@ fn is_same_task(a: &PdfRequest, b: &PdfRequest) -> bool {
                 ..
             },
         ) => d1 == d2 && p1 == p2,
-        (
-            PdfRequest::DeletePage {
-                doc_id: d1,
-                page: p1,
-            },
-            PdfRequest::DeletePage {
-                doc_id: d2,
-                page: p2,
-            },
-        ) => d1 == d2 && p1 == p2,
         _ => false,
     }
 }
@@ -213,6 +203,21 @@ impl PdfTaskQueue {
         self.condvar.notify_one();
     }
 
+    fn discard_page_requests(&self, doc_id: u32) {
+        let mut q = self.queue.lock().unwrap();
+        q.retain(|request| {
+            !matches!(
+                request,
+                PdfRequest::RenderPage { doc_id: id, .. }
+                    | PdfRequest::RenderThumbnail { doc_id: id, .. }
+                    | PdfRequest::ExtractLinks { doc_id: id, .. }
+                    | PdfRequest::ExtractText { doc_id: id, .. }
+                    | PdfRequest::RenderPin { doc_id: id, .. }
+                    if *id == doc_id
+            )
+        });
+    }
+
     pub fn pop(&self) -> PdfRequest {
         let mut q = self.queue.lock().unwrap();
         loop {
@@ -226,7 +231,7 @@ impl PdfTaskQueue {
                     r,
                     PdfRequest::OpenDocument { .. }
                         | PdfRequest::CloseDocument { .. }
-                        | PdfRequest::DeletePage { .. }
+                        | PdfRequest::DeletePages { .. }
                         | PdfRequest::ExtractPages { .. }
                 )
             }) {
@@ -301,7 +306,7 @@ pub enum PdfResponse {
         doc_id: u32,
         page_count: usize,
         page_sizes: Vec<(f32, f32)>,
-        deleted_page: u16,
+        deleted_pages: Vec<u16>,
     },
     /// 致命错误（如文档无法打开）
     FatalError(String),
@@ -497,19 +502,28 @@ fn start_global_worker(queue: Arc<PdfTaskQueue>) {
                         );
                     }
                 }
-                PdfRequest::DeletePage { doc_id, page } => {
+                PdfRequest::DeletePages { doc_id, pages } => {
                     info!(
-                        "PDF Global Worker: 正在删除文档 {} 的第 {} 页",
-                        doc_id, page
+                        "PDF Global Worker: 正在批量删除文档 {} 的页面 {:?}",
+                        doc_id, pages
                     );
                     if let Some((document, tx, path)) = documents.remove(&doc_id) {
                         match mupdf::pdf::PdfDocument::try_from(document) {
                             Ok(mut pdf_doc) => {
-                                let page_no = page as i32;
-                                if let Err(e) = pdf_doc.delete_page(page_no) {
-                                    error!("delete_page 失败: {e:?}");
+                                let mut deleted_pages = pages;
+                                deleted_pages.sort_unstable_by(|left, right| right.cmp(left));
+                                deleted_pages.dedup();
+                                let mut delete_failed = None;
+                                for page in &deleted_pages {
+                                    if let Err(e) = pdf_doc.delete_page(*page as i32) {
+                                        error!("删除页面 {} 失败: {e:?}", page);
+                                        delete_failed = Some(e);
+                                        break;
+                                    }
+                                }
+                                if let Some(error) = delete_failed {
                                     let _ = tx.send(PdfResponse::FatalError(format!(
-                                        "删除页面失败: {e:?}"
+                                        "删除页面失败: {error:?}"
                                     )));
                                     continue;
                                 }
@@ -560,13 +574,16 @@ fn start_global_worker(queue: Arc<PdfTaskQueue>) {
                                                 page_sizes.push((612.0, 792.0));
                                             }
                                         }
+                                        // 页面结构已变化，丢弃尚未执行的旧页码任务。
+                                        queue.discard_page_requests(doc_id);
+                                        documents
+                                            .insert(doc_id, (new_doc, tx.clone(), path.clone()));
                                         let _ = tx.send(PdfResponse::DocumentModified {
                                             doc_id,
                                             page_count,
                                             page_sizes,
-                                            deleted_page: page,
+                                            deleted_pages,
                                         });
-                                        documents.insert(doc_id, (new_doc, tx, path));
                                     }
                                     Err(e) => {
                                         error!("删除页面后重新打开文档失败: {e:?}");

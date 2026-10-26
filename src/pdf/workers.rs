@@ -171,7 +171,7 @@ impl super::PdfReaderView {
                                             doc_id: _,
                                             page_count,
                                             page_sizes,
-                                            deleted_page,
+                                            deleted_pages,
                                         } => {
                                             log::info!(
                                                 "PDF View: 文档已修改, 共 {} 页",
@@ -183,14 +183,16 @@ impl super::PdfReaderView {
                                             this.list_state.reset(page_count);
                                             this.thumbnail_list_state.reset(page_count);
 
-                                            let deleted_idx = deleted_page as usize;
-                                            if deleted_idx < this.page_images.len() {
-                                                this.page_images.remove(deleted_idx);
-                                                this.raw_page_images.remove(deleted_idx);
-                                                this.page_text_data.remove(deleted_idx);
-                                                this.page_link_data.remove(deleted_idx);
-                                                this.thumbnail_images.remove(deleted_idx);
-                                                this.thumbnail_text_data.remove(deleted_idx);
+                                            for deleted_page in &deleted_pages {
+                                                let deleted_idx = *deleted_page as usize;
+                                                if deleted_idx < this.page_images.len() {
+                                                    this.page_images.remove(deleted_idx);
+                                                    this.raw_page_images.remove(deleted_idx);
+                                                    this.page_text_data.remove(deleted_idx);
+                                                    this.page_link_data.remove(deleted_idx);
+                                                    this.thumbnail_images.remove(deleted_idx);
+                                                    this.thumbnail_text_data.remove(deleted_idx);
+                                                }
                                             }
                                             this.thumbnail_text_requests_pending.clear();
 
@@ -221,23 +223,27 @@ impl super::PdfReaderView {
                                             this.current_page = target_page as u16;
                                             this.current_offset_y = 0.0;
 
-                                            // 批注物理平移
-                                            this.annotation_state.annotations.remove(&deleted_page);
-                                            let mut new_annotations =
-                                                std::collections::HashMap::new();
-                                            for (page, mut anns) in
-                                                this.annotation_state.annotations.drain()
-                                            {
-                                                if page < deleted_page {
-                                                    new_annotations.insert(page, anns);
-                                                } else if page > deleted_page {
-                                                    for ann in &mut anns {
-                                                        ann.page = page - 1;
+                                            // 按降序逐页移除并平移批注，保持原始页码索引有效。
+                                            for deleted_page in deleted_pages {
+                                                this.annotation_state
+                                                    .annotations
+                                                    .remove(&deleted_page);
+                                                let mut new_annotations =
+                                                    std::collections::HashMap::new();
+                                                for (page, mut anns) in
+                                                    this.annotation_state.annotations.drain()
+                                                {
+                                                    if page < deleted_page {
+                                                        new_annotations.insert(page, anns);
+                                                    } else if page > deleted_page {
+                                                        for ann in &mut anns {
+                                                            ann.page = page - 1;
+                                                        }
+                                                        new_annotations.insert(page - 1, anns);
                                                     }
-                                                    new_annotations.insert(page - 1, anns);
                                                 }
+                                                this.annotation_state.annotations = new_annotations;
                                             }
-                                            this.annotation_state.annotations = new_annotations;
 
                                             cx.notify();
                                         }

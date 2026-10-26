@@ -58,16 +58,12 @@ impl super::PdfReaderView {
         cx.notify();
     }
 
-    /// 删除给定页（降序发送，避免索引前移错位），并清空选中集。
+    /// 批量删除给定页面，并清空选中集。
     pub(crate) fn delete_pages(&mut self, pages: &[u16], cx: &mut Context<Self>) {
         if pages.is_empty() {
             return;
         }
-        let mut sorted: Vec<u16> = pages.to_vec();
-        sorted.sort_unstable_by(|a, b| b.cmp(a)); // 降序
-        for p in sorted {
-            self.pdf_service.send_delete_page(p);
-        }
+        self.pdf_service.send_delete_pages(pages.to_vec());
         self.selected_thumbnails.clear();
         self.last_anchor_page = None;
         cx.notify();

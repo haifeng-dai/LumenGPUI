@@ -675,14 +675,20 @@ impl PdfService {
         });
     }
 
-    pub fn send_delete_page(&self, page: u16) {
+    pub fn send_delete_pages(&self, mut pages: Vec<u16>) {
+        pages.sort_unstable_by(|left, right| right.cmp(left));
+        pages.dedup();
+        if pages.is_empty() {
+            return;
+        }
         let doc_id = self.get_doc_id();
         info!(
-            "PdfService: 发送删除页面请求 - doc_id: {}, 页面: {}",
-            doc_id, page
+            "PdfService: 发送批量删除页面请求 - doc_id: {}, 共 {} 页",
+            doc_id,
+            pages.len()
         );
         self.task_queue
-            .push(PdfRequest::DeletePage { doc_id, page });
+            .push(PdfRequest::DeletePages { doc_id, pages });
     }
     /// 将选中的页导出为新 PDF 并保存到 dest_path（复制源文件后删除未选中页）。
     pub fn send_extract_pages(&self, pages: Vec<u16>, dest_path: PathBuf) {
