@@ -276,7 +276,7 @@ impl Default for LiteratureService {
 }
 
 /// 标题模糊匹配的相似度阈值（0~1）。越高越严格（误报少、漏报多）。
-const TITLE_SIMILARITY_THRESHOLD: f64 = 0.85;
+const TITLE_SIMILARITY_THRESHOLD: f64 = 0.90;
 
 /// 标题模糊匹配归一化：转小写，非字母数字统一替换为空格并折叠空白。
 fn normalize_title_for_match(title: &str) -> String {
