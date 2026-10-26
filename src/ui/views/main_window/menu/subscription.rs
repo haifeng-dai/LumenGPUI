@@ -81,7 +81,7 @@ pub(super) fn build_subscription_menu(
         let this_weak_clone = this_weak.clone();
         menu = menu.item(
             PopupMenuItem::new(t(I18nKey::AddSubscription, lang))
-                .icon(Icon::new(IconName::Add))
+                .icon(Icon::new(IconName::Plus))
                 .on_click(move |_, window, cx| {
                     if let Some(this) = this_weak_clone.upgrade() {
                         this.update(cx, |this, cx| {
