@@ -4,9 +4,8 @@ use crate::ui::views::main_window::{Cancel, MainWindow};
 use components::{ArticleCard, IconName};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, AnyWindowHandle, AppContext, AsyncApp, Entity, FocusHandle, KeyBinding,
-    ListAlignment, ListState, MouseButton, SharedString, WeakEntity, Window, actions, div, px,
-    rems,
+    AnyElement, AsyncApp, Entity, FocusHandle, KeyBinding, ListAlignment, ListState, MouseButton,
+    SharedString, WeakEntity, Window, actions, div, px, rems,
 };
 use gpui_component::{ActiveTheme, Icon, Theme};
 use models::FeedItem;
@@ -183,12 +182,7 @@ impl SubscriptionListView {
         self.list_state.reset(self.visible_subscriptions.len());
     }
 
-    pub fn select_feed_item(
-        &mut self,
-        sub_id: String,
-        window: AnyWindowHandle,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn select_feed_item(&mut self, sub_id: String, cx: &mut Context<Self>) {
         self.last_selected_id = Some(sub_id.clone());
         let parent = self.parent_view.clone();
         let _ = parent.update(cx, |mw, mw_cx| mw.select_feed_item(sub_id.clone(), mw_cx));
@@ -203,7 +197,7 @@ impl SubscriptionListView {
             .is_some_and(|s| !s.is_read);
 
         if is_unread {
-            self.start_auto_read_timer(sub_id, window, cx);
+            self.start_auto_read_timer(sub_id, cx);
         } else {
             // 如果已读，取消之前的定时器
             *self.auto_read_timer_id.borrow_mut() += 1;
@@ -211,12 +205,7 @@ impl SubscriptionListView {
     }
 
     /// 启动自动已读定时器 (3秒后自动设置为已读)
-    fn start_auto_read_timer(
-        &mut self,
-        sub_id: String,
-        window: AnyWindowHandle,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_auto_read_timer(&mut self, sub_id: String, cx: &mut Context<Self>) {
         // 递增定时器ID以取消之前的定时器
         *self.auto_read_timer_id.borrow_mut() += 1;
         let timer_id = *self.auto_read_timer_id.borrow();
@@ -224,8 +213,8 @@ impl SubscriptionListView {
         let app = self.app.clone();
         let data_store = self.data_store.clone();
 
-        cx.spawn(move |view: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let mut cx = cx.clone();
+        cx.spawn(move |_: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let cx = cx.clone();
             async move {
                 // 等待3秒
                 cx.background_executor()
@@ -248,17 +237,20 @@ impl SubscriptionListView {
                 });
 
                 if should_mark_read {
-                    // 更新数据库和内存中的已读状态
-                    let _ = app
-                        .feed_service
-                        .update_feed_item_read_status(&app.db, &sub_id, true);
-
-                    // 通知UI更新
-                    let _ = cx.update_window(window, |_, _, cx| {
-                        let _ = view.update(cx, |_this, cx| {
-                            cx.notify();
+                    // 写入已读状态，随后只刷新对应缓存条目。
+                    if let Err(error) = app.set_feed_item_read_status(&sub_id, true) {
+                        log::warn!("订阅项自动标记已读失败 (id={sub_id}): {error}");
+                    } else {
+                        let _ = cx.update(|cx| {
+                            data_store.update(cx, |store, cx| {
+                                if let Err(error) = store.refresh_feed_item_from_db(&sub_id, cx) {
+                                    log::error!(
+                                        "DataStore: 刷新订阅项已读状态失败 (id={sub_id}): {error}"
+                                    );
+                                }
+                            })
                         });
-                    });
+                    }
                 }
             }
         })
@@ -272,16 +264,11 @@ impl SubscriptionListView {
     }
 
     /// 批量选择 (Shift)
-    pub fn range_select_feed_item(
-        &mut self,
-        sub_id: String,
-        window: AnyWindowHandle,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn range_select_feed_item(&mut self, sub_id: String, cx: &mut Context<Self>) {
         let start_id = if let Some(id) = &self.last_selected_id {
             id.clone()
         } else {
-            self.select_feed_item(sub_id, window, cx);
+            self.select_feed_item(sub_id, cx);
             return;
         };
 
@@ -306,7 +293,7 @@ impl SubscriptionListView {
                 }
             });
         } else {
-            self.select_feed_item(sub_id, window, cx);
+            self.select_feed_item(sub_id, cx);
         }
     }
 
@@ -404,12 +391,11 @@ impl SubscriptionListView {
                     let focus_handle = focus_handle_right.clone();
                     let position = event.position;
 
-                    let handle = window.window_handle();
                     view_right_click.update(app, move |this, cx| {
                         window.focus(&focus_handle, cx);
                         // 如果右键点击的项未被选中，则选中它（单选）
                         if !is_selected {
-                            this.select_feed_item(id.clone(), handle, cx);
+                            this.select_feed_item(id.clone(), cx);
                         }
 
                         // 调用MainWindow的show_context_menu
@@ -458,7 +444,6 @@ impl SubscriptionListView {
                 card.on_click(move |event, window, app| {
                     let id = id.clone();
                     let focus_handle = focus_handle_click.clone();
-                    let handle = window.window_handle();
                     view_click.update(app, move |this, cx| {
                         window.focus(&focus_handle, cx);
                         let cmd = event.modifiers().platform;
@@ -467,9 +452,9 @@ impl SubscriptionListView {
                         if cmd {
                             this.toggle_feed_item_selection(id, cx);
                         } else if shift {
-                            this.range_select_feed_item(id, handle, cx);
+                            this.range_select_feed_item(id, cx);
                         } else {
-                            this.select_feed_item(id, handle, cx);
+                            this.select_feed_item(id, cx);
                         }
                     });
                 })

@@ -93,6 +93,13 @@ impl MainApp {
         self.op_notify(|| self.feed_service.delete_feed(&self.db, id))
     }
 
+    pub fn set_feed_item_read_status(&self, id: &str, is_read: bool) -> Result<()> {
+        self.feed_service
+            .update_feed_item_read_status(&self.db, id, is_read)?;
+        self.sync_service.request_sync();
+        Ok(())
+    }
+
     /// 删除指定的订阅条目集合
     pub fn delete_selected_feed_items(&self, ids: Vec<String>) -> Result<()> {
         debug!("MainApp: 批量删除订阅项 ({} 条)", ids.len());

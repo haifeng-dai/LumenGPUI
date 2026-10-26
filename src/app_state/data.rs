@@ -117,6 +117,21 @@ impl DataStore {
         Ok(())
     }
 
+    /// 从数据库刷新单条订阅项，避免已读状态变更触发全量缓存重载。
+    pub fn refresh_feed_item_from_db(&mut self, id: &str, cx: &mut Context<Self>) -> Result<()> {
+        let Some(item) = self.db.get_feed_item(id)? else {
+            return Ok(());
+        };
+        let Some(cached) = self.feed_items.iter_mut().find(|item| item.id == id) else {
+            return Ok(());
+        };
+        *cached = Arc::new(item);
+        self.update_feed_counts();
+        cx.emit(DataStoreEvent::DataChanged);
+        cx.notify();
+        Ok(())
+    }
+
     /// 遍历 `literatures` 统计每个文件夹的文献数量
     fn update_folder_counts(&mut self) {
         let has_all = self.folders.iter().any(|f| f.id == models::ids::FOLDER_ALL);
