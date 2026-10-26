@@ -1,9 +1,8 @@
 use crate::app_state::config::ConfigStore;
-use crate::app_state::theme::surface;
 use components::IconName;
-use components::{muted_input, selector};
+use components::{password_input, selector};
 use gpui::prelude::*;
-use gpui::{AppContext, Entity, SharedString, div};
+use gpui::{AppContext, Entity, SharedString, div, rems};
 use gpui_component::{
     ActiveTheme, Icon, h_flex,
     input::{InputEvent, InputState},
@@ -23,7 +22,6 @@ impl SettingsWindow {
         app: Arc<MainApp>,
         cx: &mut Context<Self>,
     ) -> SettingPage {
-        let surface = surface(cx);
         let l = lang(cx);
         let engines: Vec<(SharedString, SharedString)> = [
             ("google_free", "Google (Free)"),
@@ -108,12 +106,16 @@ impl SettingsWindow {
                         },
                     );
                     let theme = cx.theme();
-                    muted_input(&state.read(cx).input, theme)
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
                         .child(
                             Label::new(label)
-                                .text_xs()
-                                .text_color(theme.muted_foreground),
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::BOLD),
                         )
+                        .child(password_input(&state.read(cx).input, theme).w(rems(10.0)))
                         .into_any_element()
                 })
             };
@@ -247,24 +249,6 @@ impl SettingsWindow {
                         .item(api_key_field("baidu", "Baidu API Key", "baidu"))
                         .item(api_key_field("youdao", "Youdao API Key", "youdao"))
                         .item(api_key_field("deepl", "DeepL API Key", "deepl"))
-                        .item(SettingItem::render(move |_, _, cx| {
-                            let engine = cx.global::<ConfigStore>().translation.engine.clone();
-                            let is_free = translate::ENGINES
-                                .iter()
-                                .any(|e| e.id == engine && e.is_free);
-                            if !is_free {
-                                return div().into_any_element();
-                            }
-                            let theme = cx.theme();
-                            div()
-                                .p_3()
-                                .bg(surface.info_bg)
-                                .rounded_md()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(t(I18nKey::NoApiKeyRequired, lang(cx)))
-                                .into_any_element()
-                        })),
                 )
     }
 }

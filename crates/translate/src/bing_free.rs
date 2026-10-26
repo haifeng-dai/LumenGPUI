@@ -55,7 +55,7 @@ impl crate::TranslationBackend for BingFreeBackend {
                 text.len()
             );
             let url = format!(
-                "https://edge.microsoft.com/translate/translatetext?from=auto&to={}&isEnterpriseClient=false",
+                "https://edge.microsoft.com/translate/translatetext?to={}&isEnterpriseClient=false",
                 urlencoding::encode(&target_lang)
             );
             let resp = client
