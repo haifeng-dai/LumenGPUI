@@ -862,7 +862,7 @@ impl FileSyncService {
         }
     }
 
-    /// Existing local files keep their location. New downloads are isolated by attachment ID.
+    /// Existing local files keep their location. New downloads are stored in the attachment root.
     fn download_target(
         &self,
         attachment_id: &str,
@@ -883,27 +883,6 @@ impl FileSyncService {
         if !root.is_absolute() {
             anyhow::bail!(SyncError::LocalUnavailable);
         }
-        // Legacy flat storage is only reused when the existing baseline proves the bytes.
-        if let (Ok(name), Some(baseline)) = (sanitize_file_name(file_name), baseline) {
-            let candidate = root.join(name);
-            let owner = self
-                .db
-                .get_attachment_by_file_path(&candidate.to_string_lossy())?;
-            if owner.as_ref().is_none_or(|owner| owner.id == attachment_id)
-                && classify_local_file(&candidate) == LocalFileState::RegularFile
-                && compute_file_hash(&candidate)? == baseline.local_sha256
-            {
-                return Ok(candidate);
-            }
-        }
-        let directory = root.join(id);
-        std::fs::create_dir_all(&directory)?;
-        if std::fs::symlink_metadata(&directory)?
-            .file_type()
-            .is_symlink()
-        {
-            anyhow::bail!(SyncError::LocalUnavailable);
-        }
         let name = match sanitize_file_name(file_name) {
             Ok(name) if name.len() <= 200 => name,
             _ => {
@@ -921,7 +900,43 @@ impl FileSyncService {
                 }
             }
         };
-        Ok(directory.join(name))
+        let candidate = root.join(&name);
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+        if let Some(baseline) = baseline
+            && self.download_candidate_matches(&candidate, attachment_id, baseline)?
+        {
+            return Ok(candidate);
+        }
+
+        // Keep an unrelated or unverified same-name file intact. A UUID suffix gives this
+        // attachment a stable flat-root destination without overwriting that file.
+        let unique_name = unique_download_file_name(id, &name);
+        let unique_target = root.join(unique_name);
+        if !unique_target.exists() {
+            return Ok(unique_target);
+        }
+        if let Some(baseline) = baseline
+            && self.download_candidate_matches(&unique_target, attachment_id, baseline)?
+        {
+            return Ok(unique_target);
+        }
+        anyhow::bail!(SyncError::LocalUnavailable)
+    }
+
+    fn download_candidate_matches(
+        &self,
+        candidate: &Path,
+        attachment_id: &str,
+        baseline: &AttachmentFileBaseline,
+    ) -> Result<bool> {
+        let owner = self
+            .db
+            .get_attachment_by_file_path(&candidate.to_string_lossy())?;
+        Ok(owner.as_ref().is_none_or(|owner| owner.id == attachment_id)
+            && classify_local_file(candidate) == LocalFileState::RegularFile
+            && compute_file_hash(candidate)? == baseline.local_sha256)
     }
 
     /// 执行一轮完整的文件资料库同步。
@@ -2367,6 +2382,24 @@ fn download_temp_path(target: &Path) -> Result<PathBuf> {
         .parent()
         .ok_or_else(|| anyhow!(SyncError::LocalUnavailable))?;
     Ok(parent.join(format!(".tmp.{}", uuid::Uuid::new_v4())))
+}
+
+fn unique_download_file_name(attachment_id: &str, file_name: &str) -> String {
+    let path = Path::new(file_name);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("file");
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| format!(".{value}"))
+        .unwrap_or_default();
+    if stem.len() + 1 + attachment_id.len() + extension.len() > 240 {
+        format!("{attachment_id}{extension}")
+    } else {
+        format!("{stem}_{attachment_id}{extension}")
+    }
 }
 
 /// Validate one portable filename component without changing its display name.
@@ -4492,7 +4525,7 @@ mod tests {
     async fn prepare_attachment_prevents_overwrite_when_file_reappears_during_download() {
         let dir = temp_test_dir("prepare-concurrent-reappear");
         let att_id = uuid::Uuid::new_v4().to_string();
-        let target_path = dir.join(&att_id).join("reappear.pdf");
+        let target_path = dir.join("reappear.pdf");
         let object_key = format!("objects/v1/{att_id}");
 
         let backend = TestBackend::new();
@@ -4903,8 +4936,7 @@ mod tests {
         let dir = temp_test_dir("file002-missing-ok");
         let att_id = uuid::Uuid::new_v4().to_string();
         let object_key = format!("objects/v1/{att_id}");
-        let formal = dir.join(&att_id).join("paper.pdf");
-        std::fs::create_dir_all(formal.parent().unwrap()).unwrap();
+        let formal = dir.join("paper.pdf");
 
         let backend = TestBackend::new();
         backend.put_object(&object_key, b"remote bytes", "remote-v1");
@@ -4933,6 +4965,45 @@ mod tests {
             .unwrap();
         assert_eq!(baseline.remote_version, "remote-v1");
         assert_eq!(baseline.local_sha256, compute_file_hash(&formal).unwrap());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn file_002_download_uses_flat_root_and_preserves_same_name_file() {
+        let dir = temp_test_dir("file002-flat-collision");
+        let att_id = uuid::Uuid::new_v4().to_string();
+        let object_key = format!("objects/v1/{att_id}");
+        let collision = dir.join("paper.pdf");
+        let missing_path = dir.join("missing").join("paper.pdf");
+        std::fs::write(&collision, b"unrelated local file").unwrap();
+
+        let backend = TestBackend::new();
+        backend.put_object(&object_key, b"remote attachment", "remote-v1");
+        let service = create_test_service(&dir, backend);
+        let mut att = sample_attachment(&att_id, false, false, &missing_path.to_string_lossy());
+        att.file_name = "paper.pdf".to_string();
+        service.db.insert_attachment(&att).unwrap();
+        service
+            .db
+            .set_synced_version(
+                database::SyncEntityType::Attachment,
+                &database::SyncEntityKey::Id(att_id.clone()),
+                1,
+            )
+            .unwrap();
+
+        let summary = service.sync_file_round("test-round").await.unwrap();
+        assert_eq!(summary.downloaded, 1);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(std::fs::read(&collision).unwrap(), b"unrelated local file");
+        let expected_download = dir.join(format!("paper_{att_id}.pdf"));
+        assert_eq!(
+            std::fs::read(&expected_download).unwrap(),
+            b"remote attachment"
+        );
+        let persisted = service.db.get_attachment(&att_id).unwrap().unwrap();
+        assert_eq!(persisted.file_path, expected_download.to_string_lossy());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4982,8 +5053,7 @@ mod tests {
         let dir = temp_test_dir("file002-reappear-diff");
         let att_id = uuid::Uuid::new_v4().to_string();
         let object_key = format!("objects/v1/{att_id}");
-        let formal = dir.join(&att_id).join("paper.pdf");
-        std::fs::create_dir_all(formal.parent().unwrap()).unwrap();
+        let formal = dir.join("paper.pdf");
 
         let backend = TestBackend::new();
         backend.put_object(&object_key, b"remote bytes", "remote-v1");
@@ -5020,8 +5090,7 @@ mod tests {
         let dir = temp_test_dir("file002-same-content");
         let att_id = uuid::Uuid::new_v4().to_string();
         let object_key = format!("objects/v1/{att_id}");
-        let formal = dir.join(&att_id).join("paper.pdf");
-        std::fs::create_dir_all(formal.parent().unwrap()).unwrap();
+        let formal = dir.join("paper.pdf");
 
         let backend = TestBackend::new();
         backend.put_object(&object_key, b"same remote bytes", "remote-v1");

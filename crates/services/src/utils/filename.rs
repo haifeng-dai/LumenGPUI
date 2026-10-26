@@ -299,7 +299,7 @@ pub(crate) fn generate_batch_attachment_filename_from_prefix(
     }
 }
 
-fn existing_random_tail(old_name: &str) -> Option<String> {
+pub(crate) fn existing_random_tail(old_name: &str) -> Option<String> {
     let stem = Path::new(old_name).file_stem()?.to_str()?;
     for marker in ["_att_", "_"] {
         if let Some(index) = stem.rfind(marker) {

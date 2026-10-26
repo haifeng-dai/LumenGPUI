@@ -419,11 +419,17 @@ impl Database {
         if manifest.format != models::LIBRARY_EXPORT_FORMAT {
             return Err(format!("unsupported format: {}", manifest.format));
         }
-        if manifest.format_version > models::LIBRARY_EXPORT_FORMAT_VERSION {
+        if manifest.format_version != models::LIBRARY_EXPORT_FORMAT_VERSION {
             return Err(format!(
-                "format_version {} is newer than supported {}",
+                "format_version {} is incompatible with supported {}",
                 manifest.format_version,
                 models::LIBRARY_EXPORT_FORMAT_VERSION
+            ));
+        }
+        if manifest.attachment_layout != "flat" {
+            return Err(format!(
+                "unsupported attachment layout: {}",
+                manifest.attachment_layout
             ));
         }
         Ok(())

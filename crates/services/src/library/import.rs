@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 use database::Database;
+use file::LocalFileManager;
 use log::{debug, info};
 use models::LibraryImportReport;
 use models::library_export::{
@@ -87,30 +88,6 @@ pub fn load_export_bundle(package_root: &Path) -> Result<(ExportManifest, Librar
         feed_items: read_json_or_default(&lib.join("feed_items.json"))?,
     };
     Ok((manifest, bundle))
-}
-
-fn unique_file_name(dir: &Path, file_name: &str) -> String {
-    if !dir.join(file_name).exists() {
-        return file_name.to_string();
-    }
-    let path = Path::new(file_name);
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| format!(".{e}"))
-        .unwrap_or_default();
-    let mut n = 1u32;
-    loop {
-        let candidate = format!("{stem}({n}){ext}");
-        if !dir.join(&candidate).exists() {
-            return candidate;
-        }
-        n += 1;
-        if n > 100_000 {
-            return format!("{stem}({}){ext}", Uuid::new_v4().simple());
-        }
-    }
 }
 
 fn import_id(old: &str, taken: &HashSet<String>) -> String {
@@ -597,7 +574,7 @@ fn copy_attachments(
         .map(|a| (a.id.as_str(), a))
         .collect();
 
-    let mut next_src_name: HashMap<String, usize> = HashMap::new();
+    let file_manager = LocalFileManager::new(attachments_dir)?;
 
     for planned in plan.attachments.iter_mut() {
         let Some(src) = src_by_pkg_id.get(planned.source_package_id.as_str()) else {
@@ -605,46 +582,28 @@ fn copy_attachments(
             planned.file_path.clear();
             continue;
         };
-        let src_path = if !src.export_relative_path.is_empty() {
-            package_root.join(&src.export_relative_path)
-        } else {
-            package_root
-                .join("attachments")
-                .join(&src.literature_id)
-                .join(&src.file_name)
-        };
+        if src.file_name.is_empty()
+            || src.file_name == "."
+            || src.file_name == ".."
+            || src.file_name.contains(['/', '\\'])
+        {
+            counts.attachments_file_missing += 1;
+            planned.file_path.clear();
+            continue;
+        }
+        let src_path = package_root.join("attachments").join(&src.file_name);
         if !src_path.is_file() {
             counts.attachments_file_missing += 1;
             planned.file_path.clear();
             continue;
         }
-        let dest_dir = attachments_dir.join(&planned.literature_id);
-        fs::create_dir_all(&dest_dir)?;
-        // 同目录批量导入时按「包内原名 → 若占用则 stem(n)」
-        let mut final_name = src.file_name.clone();
-        let already = next_src_name
-            .entry(format!("{}|{}", planned.literature_id, src.file_name))
-            .or_insert(0);
-        if *already > 0 || dest_dir.join(&final_name).exists() {
-            final_name = unique_file_name(&dest_dir, &src.file_name);
-            if final_name != src.file_name {
-                counts.attachments_renamed_on_copy += 1;
-            }
-        }
-        *already += 1;
-        let dest = dest_dir.join(&final_name);
-        if dest.exists() {
-            final_name = unique_file_name(&dest_dir, &src.file_name);
+        let result = file_manager.upload_file_with_name(&src_path, &src.file_name)?;
+        if result.final_name != src.file_name {
             counts.attachments_renamed_on_copy += 1;
         }
-        let dest = dest_dir.join(&final_name);
-        fs::copy(&src_path, &dest).with_context(|| format!("copy attachment {final_name}"))?;
-        let size = fs::metadata(&dest)
-            .map(|m| m.len())
-            .unwrap_or(src.file_size);
-        planned.file_path = dest.to_string_lossy().to_string();
-        planned.file_name = final_name;
-        planned.file_size = size;
+        planned.file_path = result.final_path.to_string_lossy().to_string();
+        planned.file_name = result.final_name;
+        planned.file_size = result.size;
     }
 
     plan.attachments.retain(|a| !a.file_path.is_empty());
@@ -655,6 +614,7 @@ fn rename_imported_attachments(
     db: &Database,
     lit_ids: &[String],
     template: &str,
+    attachments_root: &Path,
     counts: &mut ImportCounts,
 ) {
     let service = crate::library::LiteratureService::new();
@@ -665,7 +625,7 @@ fn rename_imported_attachments(
         if lit.attachments.is_empty() {
             continue;
         }
-        let stats = service.rename_local_attachments(&mut lit, template);
+        let stats = service.rename_local_attachments(&mut lit, template, attachments_root);
         counts.attachments_template_renamed += stats.success;
         counts.attachments_template_rename_failed += stats.failures.len();
         if stats.success > 0
@@ -711,6 +671,7 @@ pub fn import_library(
             db,
             &plan.imported_literature_ids,
             filename_template,
+            attachments_dir,
             &mut counts,
         );
     }
@@ -851,6 +812,9 @@ mod tests {
             "atts={:?}",
             imported.attachments
         );
+        assert!(imported.attachments.iter().all(|attachment| {
+            Path::new(&attachment.file_path).parent() == Some(dest_atts.as_path())
+        }));
 
         let _ = fs::remove_dir_all(&dir);
     }

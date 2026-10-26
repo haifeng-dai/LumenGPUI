@@ -53,10 +53,12 @@ impl MainApp {
             lit.id
         );
         let template = self.config.lock().unwrap().filename_template.clone();
+        let attachments_root = self.file_manager.get_attachments_dir();
         let _renamed = self.literature_service.update_literature_details(
             self.db.clone(),
             self.data_changed_notify(),
             &template,
+            &attachments_root,
             lit,
         )?;
         self.notify_data_changed();
@@ -180,16 +182,18 @@ impl MainApp {
     }
 
     /// 批量重命名所有未删除文献的本地附件。
-    pub fn batch_rename_files(&self) -> Result<BatchRenameSummary> {
-        let template = self.config.lock().unwrap().filename_template.clone();
+    pub fn batch_rename_files(&self, template: &str) -> Result<BatchRenameSummary> {
+        let attachments_root = self.file_manager.get_attachments_dir();
         let literatures = self.db.get_all_literatures()?;
         let mut summary = BatchRenameSummary::default();
         let mut persisted_changes = false;
 
         for mut literature in literatures {
-            let stats = self
-                .literature_service
-                .rename_local_attachments(&mut literature, &template);
+            let stats = self.literature_service.rename_local_attachments(
+                &mut literature,
+                template,
+                &attachments_root,
+            );
             summary.success += stats.success;
             summary.skipped += stats.skipped;
             summary.failures.extend(stats.failures);
@@ -238,5 +242,68 @@ impl MainApp {
     pub fn delete_selected_literatures(&self, ids: Vec<String>) -> Result<()> {
         debug!("MainApp: 删除选中文献集合 ({} 篇)", ids.len());
         self.batch_delete_literatures(&ids)
+    }
+}
+
+#[cfg(test)]
+mod batch_rename_entry_tests {
+    use super::MainApp;
+    use models::{
+        LiteratureType,
+        constructors::{create_attachment, create_literature},
+        local_state::AppUiState,
+    };
+    use std::{fs, sync::Arc};
+
+    #[test]
+    fn batch_rename_button_entry_uses_the_supplied_draft_template() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("lumen-batch-button-{}", uuid::Uuid::new_v4()));
+        let mut config = crate::config::default_app_config();
+        config.base_dir = temp_dir.join("config");
+        config.attachment_path = temp_dir.join("attachments");
+        config.filename_template = "Saved-{title}".into();
+
+        let local_state_manager = Arc::new(database::state::LocalStateManager::new(
+            config.base_dir.clone(),
+        ));
+        local_state_manager.init().unwrap();
+        let (app, _sync_rx) = MainApp::new(config, local_state_manager, AppUiState::default());
+
+        let literature_id = uuid::Uuid::new_v4().to_string();
+        let file_path = app.file_manager.get_attachments_dir().join("old_ab12.pdf");
+        fs::write(&file_path, b"temporary PDF fixture").unwrap();
+        let mut literature =
+            create_literature(literature_id.clone(), "Paper", LiteratureType::Article);
+        let mut attachment = create_attachment(
+            uuid::Uuid::new_v4().to_string(),
+            literature_id,
+            file_path.to_string_lossy().into_owned(),
+            "old_ab12.pdf".into(),
+            fs::metadata(&file_path).unwrap().len(),
+        );
+        attachment.is_main = true;
+        literature.attachments.push(attachment);
+        app.db.insert_literature(&literature).unwrap();
+
+        // The saved config uses Saved-{title}; the settings button supplies its current draft.
+        let summary = app.batch_rename_files("Draft-{title}").unwrap();
+        assert_eq!(summary.success, 1);
+        assert_eq!(summary.skipped, 0);
+        assert!(summary.failures.is_empty());
+        assert!(!file_path.exists());
+        let renamed_path = app
+            .file_manager
+            .get_attachments_dir()
+            .join("Draft-Paper_ab12.pdf");
+        assert!(renamed_path.is_file());
+        let persisted = app.db.get_literature(&literature.id).unwrap().unwrap();
+        assert_eq!(
+            persisted.attachments[0].file_path,
+            renamed_path.to_string_lossy()
+        );
+
+        drop(app);
+        fs::remove_dir_all(temp_dir).unwrap();
     }
 }

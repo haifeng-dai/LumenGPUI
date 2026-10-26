@@ -63,6 +63,32 @@ fn resolve_attachment_source(
     None
 }
 
+fn unique_export_file_name(file_name: &str, used_names: &mut HashSet<String>) -> String {
+    let base_name = file_name
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty() && *name != "." && *name != "..")
+        .unwrap_or("attachment");
+    let path = Path::new(base_name);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("file");
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| format!(".{value}"))
+        .unwrap_or_default();
+
+    let mut name = base_name.to_string();
+    let mut index = 1u32;
+    while !used_names.insert(name.to_lowercase()) {
+        name = format!("{stem} ({index}){extension}");
+        index += 1;
+    }
+    name
+}
+
 fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -130,7 +156,10 @@ fn filter_bundle(
     // Attachments: only when file exists
     let attachments_root = dest_dir.join("attachments");
     let mut exported_att_ids: HashSet<String> = HashSet::new();
-    for raw in snap.attachments_raw {
+    let mut attachments_raw = snap.attachments_raw;
+    attachments_raw.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut used_export_file_names = HashSet::new();
+    for raw in attachments_raw {
         if !lit_ids.contains(&raw.literature_id) {
             counts.attachments_skipped_missing_file += 1;
             continue;
@@ -141,18 +170,14 @@ fn filter_bundle(
             debug!("导出: 附件文件缺失，跳过 (category=attachment_missing)");
             continue;
         };
-        let rel = format!("attachments/{}/{}", raw.literature_id, raw.file_name);
-        let dest_path = dest_dir.join(&rel);
-        if let Some(parent) = dest_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
+        let export_file_name = unique_export_file_name(&raw.file_name, &mut used_export_file_names);
+        let dest_path = attachments_root.join(&export_file_name);
         fs::copy(&src, &dest_path).with_context(|| format!("copy attachment {}", raw.file_name))?;
         exported_att_ids.insert(raw.id.clone());
         bundle.attachments.push(AttachmentExportRow {
             id: raw.id,
             literature_id: raw.literature_id,
-            file_name: raw.file_name,
-            export_relative_path: rel,
+            file_name: export_file_name,
             file_size: raw.file_size,
             mime_type: raw.mime_type,
             etag: raw.etag,
@@ -164,8 +189,6 @@ fn filter_bundle(
             updated_at: raw.updated_at,
         });
     }
-    let _ = attachments_root;
-
     // Annotations: only those attached to exported attachments; normalize document_id
     for raw in snap.annotations_raw {
         match normalize_document_id(&raw.document_id, &exported_att_ids) {
@@ -287,7 +310,7 @@ fn allocate_package_root(parent: &Path) -> Result<(PathBuf, String)> {
 /// `parent_dir/Lumen-Library-<timestamp>/`（含 MANIFEST、library、attachments）。
 ///
 /// - 仅 `is_deleted = 0`
-/// - 附件仅导出磁盘上存在的文件，按 `attachments/<literature_id>/<file_name>` 复制
+/// - 附件仅导出磁盘上存在的文件，平铺到 `attachments/`；重名时在导出文件名中追加序号
 /// - 批注仅导出挂在已导出附件上的记录，`document_id` 规范为 attachment id
 pub fn export_library(
     db: &Database,
@@ -444,7 +467,7 @@ mod tests {
         assert_eq!(atts.len(), 1);
         assert_eq!(atts[0].id, "att-ok");
         assert_eq!(atts[0].file_name, "ok.pdf");
-        assert!(pkg.join("attachments/lit-1/ok.pdf").is_file());
+        assert!(pkg.join("attachments/ok.pdf").is_file());
 
         let ann_json = fs::read_to_string(pkg.join("library/annotations.json")).unwrap();
         let anns: Vec<AnnotationExportRow> = serde_json::from_str(&ann_json).unwrap();
@@ -453,7 +476,7 @@ mod tests {
 
         let man = fs::read_to_string(pkg.join("MANIFEST.json")).unwrap();
         assert!(man.contains("lumen-library-export"));
-        assert!(man.contains("\"import_supported\": false"));
+        assert!(man.contains("\"import_supported\": true"));
         assert!(man.contains("package_root"));
         assert!(man.contains("Lumen-Library-"));
 

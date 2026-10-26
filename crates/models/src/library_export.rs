@@ -1,4 +1,4 @@
-//! 全库导出包 DTO（format_version = 1）
+//! 全库导出包 DTO（format_version = 2）
 //!
 //! 仅描述导出侧逻辑 JSON 形态；无 IO、无 database 依赖。
 //! 导入/恢复不在本模块范围。
@@ -13,7 +13,7 @@ use crate::{
 /// 导出包格式标识
 pub const LIBRARY_EXPORT_FORMAT: &str = "lumen-library-export";
 /// 当前导出包 schema 版本
-pub const LIBRARY_EXPORT_FORMAT_VERSION: u32 = 1;
+pub const LIBRARY_EXPORT_FORMAT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportManifest {
@@ -44,9 +44,9 @@ impl ExportManifest {
             app_version: app_version.into(),
             package_root: package_root.into(),
             soft_deleted_included: false,
-            attachment_layout: "per_literature".to_string(),
-            attachment_file_rename: false,
-            import_supported: false,
+            attachment_layout: "flat".to_string(),
+            attachment_file_rename: true,
+            import_supported: true,
             counts,
         }
     }
@@ -178,7 +178,6 @@ pub struct AttachmentExportRow {
     pub id: String,
     pub literature_id: String,
     pub file_name: String,
-    pub export_relative_path: String,
     pub file_size: u64,
     pub mime_type: Option<String>,
     pub etag: Option<String>,
@@ -445,7 +444,7 @@ pub struct PreparedLibraryImport {
 
 #[derive(Debug, Clone)]
 pub struct PreparedAttachmentInsert {
-    /// 包内原始附件 id（用于拷贝时对齐 export_relative_path）
+    /// 包内原始附件 id（用于拷贝时对齐附件记录）
     pub source_package_id: String,
     pub id: String,
     pub literature_id: String,

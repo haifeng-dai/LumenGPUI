@@ -220,12 +220,18 @@ impl SettingsWindow {
                                                 let app = app.clone();
                                                 let language = l;
                                                 move |_, _, cx| {
+                                                    let template = cx
+                                                        .global::<ConfigStore>()
+                                                        .inner
+                                                        .filename_template
+                                                        .clone();
                                                     let app = app.clone();
                                                     cx.spawn(move |async_cx: &mut AsyncApp| {
                                                         let app = app.clone();
                                                         let async_cx = async_cx.clone();
                                                         async move {
-                                                            let result = app.batch_rename_files();
+                                                            let result =
+                                                                app.batch_rename_files(&template);
                                                             async_cx.update(|cx| match result {
                                                                 Ok(summary) if summary.failures.is_empty() => {
                                                                     show_notification(

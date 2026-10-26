@@ -46,12 +46,14 @@ impl LiteratureService {
         &self,
         lit: &mut Literature,
         template: &str,
+        attachments_root: &Path,
     ) -> AttachmentRenameStats {
         let mut stats = AttachmentRenameStats::default();
         let lit_snapshot = lit.clone();
         let prefix = batch_attachment_prefix(&lit_snapshot, template);
         for att in &mut lit.attachments {
-            let source = Path::new(&att.file_path);
+            let source_path = att.file_path.clone();
+            let source = Path::new(&source_path);
             let failure = |kind: BatchRenameFailureKind,
                            reason: String,
                            stats: &mut AttachmentRenameStats| {
@@ -83,27 +85,30 @@ impl LiteratureService {
                 .extension()
                 .and_then(|ext| ext.to_str())
                 .unwrap_or("");
-            let new_name = generate_batch_attachment_filename_from_prefix(
+            let mut new_name = generate_batch_attachment_filename_from_prefix(
                 &prefix,
                 old_name,
                 extension,
                 att.is_main,
             );
-            if new_name == old_name {
+            let mut target = attachments_root.join(&new_name);
+            if target == source {
                 stats.skipped += 1;
                 continue;
             }
-            let parent = source.parent().unwrap_or_else(|| Path::new("."));
-            let target = parent.join(&new_name);
             if target.exists() {
-                failure(
-                    BatchRenameFailureKind::TargetExists {
-                        path: target.display().to_string(),
-                    },
-                    format!("目标文件已存在: {}", target.display()),
-                    &mut stats,
-                );
-                continue;
+                new_name = unique_attachment_filename(attachments_root, &new_name, &att.id);
+                target = attachments_root.join(&new_name);
+                if target.exists() {
+                    failure(
+                        BatchRenameFailureKind::TargetExists {
+                            path: target.display().to_string(),
+                        },
+                        format!("目标文件已存在: {}", target.display()),
+                        &mut stats,
+                    );
+                    continue;
+                }
             }
             let old_filename = att.file_name.clone();
             if let Err(err) = fs::rename(source, &target) {
@@ -121,6 +126,17 @@ impl LiteratureService {
             att.is_dirty = true;
             stats.renamed.push((att.id.clone(), old_filename));
             stats.success += 1;
+
+            if let Some(parent) = source.parent()
+                && parent != attachments_root
+                && parent.parent() == Some(attachments_root)
+                && parent
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| uuid::Uuid::parse_str(name).is_ok())
+            {
+                let _ = fs::remove_dir(parent);
+            }
         }
         stats
     }
@@ -129,6 +145,127 @@ impl LiteratureService {
     pub fn new() -> Self {
         debug!("文献服务: 初始化");
         Self
+    }
+}
+
+fn unique_attachment_filename(root: &Path, filename: &str, attachment_id: &str) -> String {
+    let path = Path::new(filename);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("file");
+    let previous_tail = crate::utils::filename::existing_random_tail(stem).unwrap_or_default();
+    let stem = stem.strip_suffix(&previous_tail).unwrap_or(stem);
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| format!(".{value}"))
+        .unwrap_or_default();
+    let seed = attachment_id.bytes().fold(0_u16, |value, byte| {
+        value.wrapping_mul(31).wrapping_add(u16::from(byte))
+    });
+    for offset in 0..=u16::MAX {
+        let suffix = seed.wrapping_add(offset);
+        let candidate = format!("{stem}_{suffix:04x}{extension}");
+        if !root.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    format!("{stem}_{attachment_id}{extension}")
+}
+
+#[cfg(test)]
+mod attachment_rename_path_tests {
+    use super::LiteratureService;
+    use models::{
+        LiteratureType,
+        constructors::{create_attachment, create_literature},
+    };
+    use std::{fs, path::Path, sync::Arc};
+
+    #[test]
+    fn batch_rename_handles_root_and_literature_uuid_directories_in_place() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("lumen-rename-paths-{}", uuid::Uuid::new_v4()));
+        let attachments_dir = temp_dir.join("attachments");
+        let literature_id = uuid::Uuid::new_v4().to_string();
+        let nested_dir = attachments_dir.join(&literature_id);
+        fs::create_dir_all(&nested_dir).unwrap();
+
+        let root_file = attachments_dir.join("old_ab12.pdf");
+        let nested_file = nested_dir.join("old_att_cd34.pdf");
+        let occupied_target = attachments_dir.join("A Paper_ab12.pdf");
+        fs::write(&root_file, b"root attachment").unwrap();
+        fs::write(&nested_file, b"nested attachment").unwrap();
+        fs::write(&occupied_target, b"preserve existing file").unwrap();
+
+        let mut literature =
+            create_literature(literature_id.clone(), "A Paper", LiteratureType::Article);
+        let mut root_attachment = create_attachment(
+            "root-attachment".into(),
+            literature_id.clone(),
+            root_file.to_string_lossy().into_owned(),
+            "old_ab12.pdf".into(),
+            15,
+        );
+        root_attachment.is_main = true;
+        literature.attachments.push(root_attachment);
+        literature.attachments.push(create_attachment(
+            "nested-attachment".into(),
+            literature_id,
+            nested_file.to_string_lossy().into_owned(),
+            "old_att_cd34.pdf".into(),
+            18,
+        ));
+
+        let service = LiteratureService::new();
+        let stats = service.rename_local_attachments(&mut literature, "{title}", &attachments_dir);
+        assert_eq!(stats.success, 2);
+        assert_eq!(stats.skipped, 0);
+        assert!(stats.failures.is_empty());
+
+        let root_renamed = Path::new(&literature.attachments[0].file_path).to_path_buf();
+        let nested_renamed = attachments_dir.join("A Paper_att_cd34.pdf");
+        assert!(root_renamed.is_file());
+        assert_ne!(root_renamed, occupied_target);
+        assert_eq!(
+            fs::read(&occupied_target).unwrap(),
+            b"preserve existing file"
+        );
+        assert!(nested_renamed.is_file());
+        assert!(!root_file.exists());
+        assert!(!nested_file.exists());
+        assert!(!nested_dir.exists());
+        assert_eq!(
+            Path::new(&literature.attachments[0].file_path),
+            root_renamed
+        );
+        assert_eq!(
+            Path::new(&literature.attachments[1].file_path),
+            nested_renamed
+        );
+
+        let db = Arc::new(database::Database::new(":memory:").unwrap());
+        service
+            .save_literature(db.clone(), Arc::new(|| {}), literature.clone())
+            .unwrap();
+        let persisted = db.get_literature(&literature.id).unwrap().unwrap();
+        assert_eq!(
+            persisted.attachments[0].file_path,
+            root_renamed.to_string_lossy()
+        );
+        assert_eq!(
+            persisted.attachments[1].file_path,
+            nested_renamed.to_string_lossy()
+        );
+
+        let second_pass =
+            service.rename_local_attachments(&mut literature, "{title}", &attachments_dir);
+        assert_eq!(second_pass.success, 0, "renamed={:?}", second_pass.renamed);
+        assert_eq!(second_pass.skipped, 2);
+        assert!(second_pass.failures.is_empty());
+
+        fs::remove_dir_all(temp_dir).unwrap();
     }
 }
 
@@ -431,6 +568,7 @@ impl LiteratureService {
         db: Arc<Database>,
         notify: Arc<dyn Fn() + Send + Sync>,
         filename_template: &str,
+        attachments_root: &Path,
         mut lit: Literature,
     ) -> Result<Vec<(String, String)>> {
         sanitize_arxiv_identifiers(&mut lit);
@@ -438,7 +576,8 @@ impl LiteratureService {
         info!("更新文献[{lit_id}]: {}", lit.title);
 
         // --- 智能重命名逻辑 ---
-        let rename_stats = self.rename_local_attachments(&mut lit, filename_template);
+        let rename_stats =
+            self.rename_local_attachments(&mut lit, filename_template, attachments_root);
         debug!(
             "更新文献详情: 成功 {}, 跳过 {}, 失败 {}",
             rename_stats.success,
