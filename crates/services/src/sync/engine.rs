@@ -678,7 +678,7 @@ impl SyncService {
             sleep(Duration::from_secs(5)).await;
             // 自动同步：锁冲突只需日志可观测，不弹 UI 通知，避免反复打扰
             manager.request_automatic_sync();
-            let mut heartbeat = interval(Duration::from_secs(60));
+            let mut heartbeat = interval(Duration::from_secs(600));
             // 吃了 interval 首次立即返回的 tick，避免与上面的初始同步同时触发双发
             heartbeat.tick().await;
             loop {
