@@ -1,5 +1,5 @@
 //! Download landing: fixed expectations, retained originals, conditional local confirmation.
-use super::{SyncError, attachments::compute_file_hash};
+use super::{SyncError, attachments::compute_file_hash, diagnostics::error_message};
 use anyhow::{Result, anyhow};
 use database::Database;
 use models::file_sync::{AttachmentFileConflict, AttachmentFileGuard, AttachmentFileRecovery};
@@ -331,8 +331,10 @@ pub(crate) fn land(db: &Database, request: LandingRequest) -> Result<LandOutcome
                 file::landing::move_without_overwrite(&record.original, &request.target)
             {
                 log::warn!(
-                    "Original retained at {}: {error}",
-                    record.original.display()
+                    "[Sync][stage=landing] attachment_id={} original={} error={}",
+                    request.attachment_id,
+                    error_message(record.original.display()),
+                    error_message(&error)
                 );
             }
             record.outcome = "recovery_required".into();
@@ -345,7 +347,12 @@ pub(crate) fn land(db: &Database, request: LandingRequest) -> Result<LandOutcome
         record.outcome = "install_blocked".into();
         write_record(&directory, &record)?;
         record_conflict(db, &request, String::new(), "recovery_required")?;
-        log::warn!("Download retained at {}: {error}", directory.display());
+        log::warn!(
+            "[Sync][stage=landing] attachment_id={} retained={} error={}",
+            request.attachment_id,
+            error_message(directory.display()),
+            error_message(&error)
+        );
         return Ok(LandOutcome::Conflict);
     }
     record.outcome = "installed".into();
@@ -369,8 +376,10 @@ pub(crate) fn land(db: &Database, request: LandingRequest) -> Result<LandOutcome
         &request.expected,
     ) {
         log::error!(
-            "File installed; metadata confirmation failed; recovery={}: {error}",
-            directory.display()
+            "[Sync][stage=landing] operation=confirm_metadata attachment_id={} recovery={} error={}",
+            request.attachment_id,
+            error_message(directory.display()),
+            error_message(&error)
         );
         return Ok(LandOutcome::BaselineWriteFailed);
     }

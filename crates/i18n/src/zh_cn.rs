@@ -2,6 +2,73 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::ReviewConference => "会议",
+        I18nKey::ReviewCustomFolder => "自定义文件夹",
+        I18nKey::ReviewCCFRank => "CCF 分级",
+        I18nKey::ReviewJCRRank => "JCR 分区",
+        I18nKey::ReviewCASRank => "中科院分区",
+
+        I18nKey::ReviewApply => "应用选择",
+        I18nKey::ReviewSelectSource => "请选择要采用的来源",
+        I18nKey::ReviewWholeRecord => {
+            "当前选择适用于整条记录，包括删除状态；不同时处理其他关联记录。"
+        }
+        I18nKey::ReviewWholeFile => "当前选择仅用于此附件，不同时处理数据库冲突。",
+        I18nKey::ReviewInvalidRecord => "记录内容无法解析，已保留原记录。请重新加载或查看日志。",
+        I18nKey::ReviewUnavailable => "暂不可展示",
+        I18nKey::ReviewAnnotations => "批注",
+        I18nKey::ReviewRecordedFileSize => "本地记录大小",
+        I18nKey::ReviewRecordedHash => "冲突时本地哈希",
+        I18nKey::ReviewSyncItems => "待处理事项：{}",
+        I18nKey::ReviewFilePreviewNote => {
+            "PDF 预览尚未实现；未取得的远端名称和大小不表示文件缺失。"
+        }
+        I18nKey::ReviewReferencesReadFailed => "无法读取本地关联信息，已保留先前内容。请重新加载。",
+
+        I18nKey::ReviewMergeBusy => "已有文献合并正在后台执行，请等待完成后重新加载。",
+        I18nKey::ReviewMergeAcknowledged => "我已确认上述合并及删除操作",
+        I18nKey::ReviewDuplicate => "重复文献合并",
+        I18nKey::ReviewA => "文献 A",
+        I18nKey::ReviewB => "文献 B",
+        I18nKey::ReviewMaster => "主文献",
+        I18nKey::ReviewUseAsMaster => "设为主文献",
+        I18nKey::ReviewMerge => "合并所选文献",
+        I18nKey::ReviewConfirmMerge => "确认合并",
+        I18nKey::ReviewMergeEffects => {
+            "标签、文件夹、引用、笔记及批注将迁移到主文献；评分和阅读状态沿用现有合并规则。副本文献将移入回收站，未勾选的附件将被删除。"
+        }
+        I18nKey::ReviewMergeOmitted => "以下未勾选附件将移入系统回收站并删除附件记录：",
+        I18nKey::ReviewMergeKeepAll => "已选择保留全部附件",
+        I18nKey::ReviewMergePartial => {
+            "部分操作可能已完成，不会自动回滚或重试。请关闭界面检查资料库，再重新查重。"
+        }
+        I18nKey::ReviewMergeChanged => {
+            "无法确认当前文献或附件选择，请重新加载并检查后再次确认。尚未开始合并。"
+        }
+        I18nKey::ReviewReload => "重新加载",
+        I18nKey::ReviewMergeFailure => "合并未完成，失败阶段：",
+        I18nKey::ReviewRelations => "关联数据迁移",
+        I18nKey::ReviewNoFieldDifferences => "元数据一致，关联内容仍需确认",
+        I18nKey::ReviewComplexPlaceholder => "笔记与批注预览尚未实现，合并时按现有规则迁移。",
+        I18nKey::ReviewMembers => "本组剩余 {} 篇文献",
+        I18nKey::ReviewProcessing => "正在处理",
+
+        I18nKey::ReviewSkip => "跳过此项",
+        I18nKey::ReviewFailed => "处理失败",
+
+        I18nKey::ReviewTitle => "文献对比与处理",
+        I18nKey::ReviewBack => "返回列表",
+        I18nKey::ReviewDifferences => "差异字段",
+        I18nKey::ReviewFetched => "获取的数据",
+        I18nKey::ReviewUntitled => "无标题",
+        I18nKey::ReviewEmpty => "无",
+        I18nKey::ReviewOnlyDifferences => "只显示差异",
+        I18nKey::ReviewPreviewUnavailable => "预览尚未实现",
+        I18nKey::ReviewMetadata => "元数据对比",
+        I18nKey::ReviewPending => "待处理",
+        I18nKey::ReviewComplete => "本次对比已处理完成",
+        I18nKey::ReviewSaveFailed => "保存失败，当前选择已保留，请检查日志后重试",
+
         I18nKey::SyncDocumentOpen => "PDF 正在阅读，更新已延后；关闭文档后重试",
         I18nKey::SyncLegacyRecovery => {
             "旧恢复记录无法确认所属服务器，文件已保留；请查看保留文件，不会对当前服务器执行覆盖。"
@@ -75,7 +142,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DoiImport => "DOI 导入",
         I18nKey::ArXivImport => "ArXiv 导入",
         I18nKey::DblpSearch => "DBLP 搜索",
-        I18nKey::DuplicateGroups => "重复文献组",
         I18nKey::SyncConflicts => "版本冲突",
         I18nKey::NoDuplicatesFound => "未发现重复文献",
         I18nKey::DuplicateSearch => "重复文献搜索",
@@ -151,7 +217,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Month => "月",
         I18nKey::Day => "日",
         I18nKey::Publisher => "出版商",
-        I18nKey::Field => "属性",
         I18nKey::LocalData => "库内数据",
         I18nKey::RemoteData => "新获取数据",
         I18nKey::SubscriptionEditor => "订阅编辑器",
@@ -421,7 +486,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::FileNotFoundMsg => "路径 {:?} 不存在",
         I18nKey::DataConsistentTitle => "数据一致",
         I18nKey::DataConsistentMsg => "获取到的元数据与本地现有数据完全一致，无需进行合并操作。",
-        I18nKey::LiteratureMergedTitle => "文献已合并",
         I18nKey::LiteratureMergedMsg => {
             "文献《{}》的副本内容与主文献完全一致，已自动将其移至回收站。"
         }
@@ -539,8 +603,8 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ShowAll => "显示全部",
         I18nKey::Services => "服务",
 
-        I18nKey::AttachmentRestoring => "正在从远端恢复附件文件...",
-        I18nKey::AttachmentPendingDownloadNotice => "该附件处于按需下载队列中，正在尝试即时恢复",
+        I18nKey::AttachmentDownloading => "正在从远端下载附件文件...",
+        I18nKey::AttachmentPendingDownloadNotice => "该附件仍有待处理的按需同步状态",
         I18nKey::AttachmentUnrecoverableMissingNotice => "远端对象不存在，该文件无法恢复",
         I18nKey::AttachmentFileConflictNotice => "本地与远端文件均发生变化，已阻止自动覆盖",
         I18nKey::AttachmentUnknownDivergenceNotice => {

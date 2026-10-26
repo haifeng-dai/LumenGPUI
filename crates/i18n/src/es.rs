@@ -2,6 +2,91 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::ReviewConference => "Conferencia",
+        I18nKey::ReviewCustomFolder => "Carpeta personalizada",
+        I18nKey::ReviewCCFRank => "Clasificación CCF",
+        I18nKey::ReviewJCRRank => "Cuartil JCR",
+        I18nKey::ReviewCASRank => "División CAS",
+
+        I18nKey::ReviewApply => "Aplicar selección",
+        I18nKey::ReviewSelectSource => "Elija la fuente que desea usar",
+        I18nKey::ReviewWholeRecord => {
+            "La elección se aplica al registro completo, incluido su estado de eliminación. Los demás registros relacionados se tratan por separado."
+        }
+        I18nKey::ReviewWholeFile => {
+            "La elección se aplica solo a este adjunto. Los conflictos de base de datos se tratan por separado."
+        }
+        I18nKey::ReviewInvalidRecord => {
+            "No se pudo interpretar el registro y se ha conservado. Recargue o consulte el registro de errores."
+        }
+        I18nKey::ReviewUnavailable => "Aún no disponible para mostrar",
+        I18nKey::ReviewAnnotations => "Anotaciones",
+        I18nKey::ReviewRecordedFileSize => "Tamaño en el registro local",
+        I18nKey::ReviewRecordedHash => "Hash local al detectar el conflicto",
+        I18nKey::ReviewSyncItems => "Elementos pendientes: {}",
+        I18nKey::ReviewFilePreviewNote => {
+            "Las vistas previas de PDF aún no están disponibles. Desconocer el nombre o tamaño remoto no significa que falte el archivo."
+        }
+        I18nKey::ReviewReferencesReadFailed => {
+            "No se pudieron leer las referencias locales. Se conserva el contenido anterior. Recargue los datos."
+        }
+
+        I18nKey::ReviewMergeBusy => {
+            "Ya hay una fusión en segundo plano. Espere a que termine y recargue."
+        }
+        I18nKey::ReviewMergeAcknowledged => {
+            "Confirmo las acciones de fusión y eliminación indicadas"
+        }
+        I18nKey::ReviewDuplicate => "Fusión de duplicados",
+        I18nKey::ReviewA => "Publicación A",
+        I18nKey::ReviewB => "Publicación B",
+        I18nKey::ReviewMaster => "Registro principal",
+        I18nKey::ReviewUseAsMaster => "Usar como principal",
+        I18nKey::ReviewMerge => "Fusionar registros",
+        I18nKey::ReviewConfirmMerge => "Confirmar fusión",
+        I18nKey::ReviewMergeEffects => {
+            "Las etiquetas, carpetas, citas, notas y anotaciones se trasladan al registro principal. Las valoraciones y el estado de lectura siguen las reglas existentes. El duplicado pasa a la papelera de la biblioteca; los adjuntos no marcados se eliminarán."
+        }
+        I18nKey::ReviewMergeOmitted => {
+            "Estos adjuntos no marcados pasarán a la papelera del sistema y sus registros se eliminarán:"
+        }
+        I18nKey::ReviewMergeKeepAll => "Se conservarán todos los adjuntos",
+        I18nKey::ReviewMergePartial => {
+            "Es posible que algunas operaciones hayan terminado. No hay reversión ni reintento automático. Cierre esta vista, revise la biblioteca y vuelva a buscar duplicados."
+        }
+        I18nKey::ReviewMergeChanged => {
+            "No se pudieron verificar los registros o los adjuntos seleccionados. Recargue y revise antes de confirmar. La fusión no ha comenzado."
+        }
+        I18nKey::ReviewReload => "Recargar",
+        I18nKey::ReviewMergeFailure => "Fusión incompleta. Etapa fallida:",
+        I18nKey::ReviewRelations => "Trasladar datos relacionados",
+        I18nKey::ReviewNoFieldDifferences => {
+            "Los metadatos coinciden; el contenido relacionado aún requiere confirmación"
+        }
+        I18nKey::ReviewComplexPlaceholder => {
+            "Las vistas previas de notas y anotaciones aún no están disponibles. Se aplican las reglas de traslado existentes."
+        }
+        I18nKey::ReviewMembers => "Quedan {} registros en este grupo",
+        I18nKey::ReviewProcessing => "Procesando",
+
+        I18nKey::ReviewSkip => "Omitir elemento",
+        I18nKey::ReviewFailed => "Error",
+
+        I18nKey::ReviewTitle => "Comparación de publicaciones",
+        I18nKey::ReviewBack => "Volver a la lista",
+        I18nKey::ReviewDifferences => "Campos diferentes",
+        I18nKey::ReviewFetched => "Datos obtenidos",
+        I18nKey::ReviewUntitled => "Sin título",
+        I18nKey::ReviewEmpty => "Ninguno",
+        I18nKey::ReviewOnlyDifferences => "Solo diferencias",
+        I18nKey::ReviewPreviewUnavailable => "La vista previa aún no está disponible",
+        I18nKey::ReviewMetadata => "Comparación de metadatos",
+        I18nKey::ReviewPending => "Pendiente",
+        I18nKey::ReviewComplete => "Se han completado todas las comparaciones de esta sesión",
+        I18nKey::ReviewSaveFailed => {
+            "No se pudo guardar. Sus elecciones se conservan. Revise el registro antes de volver a intentarlo."
+        }
+
         I18nKey::SyncDocumentOpen => {
             "El PDF está abierto. Actualización aplazada; cierre el documento y reintente."
         }
@@ -87,7 +172,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DoiImport => "Importar DOI",
         I18nKey::ArXivImport => "Importar ArXiv",
         I18nKey::DblpSearch => "Buscar en DBLP",
-        I18nKey::DuplicateGroups => "Duplicate Groups",
         I18nKey::SyncConflicts => "Version Conflicts",
         I18nKey::NoDuplicatesFound => "No duplicates found",
         I18nKey::DuplicateSearch => "Buscar duplicados",
@@ -164,7 +248,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Month => "Mes",
         I18nKey::Day => "Día",
         I18nKey::Publisher => "Editorial",
-        I18nKey::Field => "Campo",
         I18nKey::LocalData => "Datos locales",
         I18nKey::RemoteData => "Datos remotos",
         I18nKey::SubscriptionEditor => "Editor de suscripciones",
@@ -472,7 +555,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DataConsistentMsg => {
             "Los metadatos obtenidos son idénticos a los datos locales. No es necesario fusionar."
         }
-        I18nKey::LiteratureMergedTitle => "Literatura fusionada",
         I18nKey::LiteratureMergedMsg => {
             "El duplicado de \"{}\" es idéntico a la literatura principal y se ha movido a la papelera."
         }
@@ -608,11 +690,11 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
 
-        I18nKey::AttachmentRestoring => {
-            "Restaurando archivo adjunto desde el almacenamiento remoto..."
+        I18nKey::AttachmentDownloading => {
+            "Descargando el archivo adjunto desde el servidor remoto..."
         }
         I18nKey::AttachmentPendingDownloadNotice => {
-            "El adjunto está pendiente de descarga bajo demanda; intentando restauración inmediata"
+            "El adjunto tiene un estado de sincronización bajo demanda pendiente"
         }
         I18nKey::AttachmentUnrecoverableMissingNotice => {
             "El objeto remoto no existe; no se puede recuperar el archivo"

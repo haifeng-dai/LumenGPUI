@@ -2,7 +2,7 @@ pub use gpui_component::notification::NotificationType;
 
 use crate::app_state::config::ConfigStore;
 use gpui::{App, Global, SharedString};
-use log::error as log_error;
+use log::Level;
 
 #[derive(Clone)]
 pub struct NotificationItem {
@@ -81,12 +81,23 @@ pub fn show_notification(ty: NotificationType, message: impl Into<SharedString>,
         NotificationType::Error => "error",
     };
 
-    if !level.should_show(ty) {
-        log_error!("[notification suppressed: {level_name}] {msg}");
+    let log_level = match ty {
+        NotificationType::Info | NotificationType::Success => Level::Info,
+        NotificationType::Warning => Level::Warn,
+        NotificationType::Error => Level::Error,
+    };
+
+    let visible = level.should_show(ty);
+    let event = if visible {
+        "notification"
+    } else {
+        "notification suppressed"
+    };
+    log::log!(log_level, "[{event}: {level_name}] {msg}");
+
+    if !visible {
         return;
     }
-
-    log_error!("[notification: {level_name}] {msg}");
 
     cx.global_mut::<NotificationBus>()
         .push(NotificationItem { ty, message: msg });

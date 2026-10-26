@@ -26,7 +26,6 @@ pub(super) fn build_subscription_menu(
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let mut menu = menu;
-    // 1. 订阅编辑与删除（新建订阅入口已移至顶部工具栏/菜单，此处不再重复）
     if let Some(sid) = target_id {
         // 2.1 立即更新订阅
         let this_weak_clone = this_weak.clone();
@@ -73,6 +72,20 @@ pub(super) fn build_subscription_menu(
                         let app = this.read(cx).app.clone();
                         let _ = app.delete_feed(&sid_delete);
                         this.update(&mut *cx, |this, cx| {
+                            this.close_menus(cx);
+                        });
+                    }
+                }),
+        );
+    } else {
+        let this_weak_clone = this_weak.clone();
+        menu = menu.item(
+            PopupMenuItem::new(t(I18nKey::AddSubscription, lang))
+                .icon(Icon::new(IconName::Add))
+                .on_click(move |_, window, cx| {
+                    if let Some(this) = this_weak_clone.upgrade() {
+                        this.update(cx, |this, cx| {
+                            this.open_add_subscription_modal(window, cx);
                             this.close_menus(cx);
                         });
                     }

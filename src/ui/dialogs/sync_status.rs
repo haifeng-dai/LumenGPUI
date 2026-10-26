@@ -12,6 +12,14 @@ use services::{
 };
 use std::sync::Arc;
 
+pub(crate) fn review_database_conflicts(status: &DatabaseSyncStatus, count: usize) -> bool {
+    count > 0
+        && !matches!(
+            status,
+            DatabaseSyncStatus::NeedsSetup | DatabaseSyncStatus::Syncing
+        )
+}
+
 pub(crate) fn status_text(
     db: &DatabaseSyncStatus,
     file: &FileSyncStatus,
@@ -137,7 +145,10 @@ impl Render for SyncStatusDialog {
             let conflict = if files {
                 self.app.sync_composite_flags().file_conflict_count > 0
             } else {
-                matches!(state.database_sync_status, DatabaseSyncStatus::Conflict)
+                review_database_conflicts(
+                    &state.database_sync_status,
+                    self.app.sync_composite_flags().database_conflict_count,
+                )
             };
             let text = if configuring && !running {
                 t(I18nKey::SyncTargetSwitchInProgress, lang).to_string()
@@ -415,6 +426,27 @@ pub(crate) fn file_error_text(
 mod tests {
     use super::*;
     use i18n::Language;
+
+    #[test]
+    fn conflict_actions_follow_known_counts_without_bypassing_setup_or_running_tasks() {
+        for status in [
+            DatabaseSyncStatus::Idle,
+            DatabaseSyncStatus::Conflict,
+            DatabaseSyncStatus::PartialFailure,
+            DatabaseSyncStatus::Error("offline".into()),
+        ] {
+            assert!(super::review_database_conflicts(&status, 1));
+            assert!(!super::review_database_conflicts(&status, 0));
+        }
+        assert!(!super::review_database_conflicts(
+            &DatabaseSyncStatus::NeedsSetup,
+            1
+        ));
+        assert!(!super::review_database_conflicts(
+            &DatabaseSyncStatus::Syncing,
+            1
+        ));
+    }
 
     #[test]
     fn diagnostic_translation_does_not_echo_unknown_persisted_text() {

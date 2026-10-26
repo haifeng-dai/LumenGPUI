@@ -2,6 +2,89 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::ReviewConference => "会議",
+        I18nKey::ReviewCustomFolder => "カスタムフォルダー",
+        I18nKey::ReviewCCFRank => "CCF ランク",
+        I18nKey::ReviewJCRRank => "JCR 四分位",
+        I18nKey::ReviewCASRank => "CAS 区分",
+
+        I18nKey::ReviewApply => "選択を適用",
+        I18nKey::ReviewSelectSource => "採用するデータを選択してください",
+        I18nKey::ReviewWholeRecord => {
+            "この選択は削除状態を含む記録全体に適用されます。他の関連記録は別途処理します。"
+        }
+        I18nKey::ReviewWholeFile => {
+            "この選択はこの添付ファイルのみに適用されます。データベースの競合は別途処理します。"
+        }
+        I18nKey::ReviewInvalidRecord => {
+            "記録を解析できません。元の記録は保持されています。再読み込みするかログを確認してください。"
+        }
+        I18nKey::ReviewUnavailable => "まだ表示できません",
+        I18nKey::ReviewAnnotations => "注釈",
+        I18nKey::ReviewRecordedFileSize => "ローカル記録のサイズ",
+        I18nKey::ReviewRecordedHash => "競合検出時のローカルハッシュ",
+        I18nKey::ReviewSyncItems => "未処理の項目：{}",
+        I18nKey::ReviewFilePreviewNote => {
+            "PDF プレビューは未対応です。リモートの名前やサイズが不明でも、ファイルの欠落を意味しません。"
+        }
+        I18nKey::ReviewReferencesReadFailed => {
+            "ローカルの関連情報を読み取れません。以前の内容は保持されています。再読み込みしてください。"
+        }
+
+        I18nKey::ReviewMergeBusy => {
+            "別の文献統合がバックグラウンドで実行中です。完了後に再読み込みしてください。"
+        }
+        I18nKey::ReviewMergeAcknowledged => "上記の統合と削除の操作を確認しました",
+        I18nKey::ReviewDuplicate => "重複文献の統合",
+        I18nKey::ReviewA => "文献 A",
+        I18nKey::ReviewB => "文献 B",
+        I18nKey::ReviewMaster => "主文献",
+        I18nKey::ReviewUseAsMaster => "主文献にする",
+        I18nKey::ReviewMerge => "選択した文献を統合",
+        I18nKey::ReviewConfirmMerge => "統合を確定",
+        I18nKey::ReviewMergeEffects => {
+            "タグ、フォルダー、引用、ノート、注釈を主文献へ移します。評価と読書状態は既存の統合規則に従います。重複文献はライブラリのゴミ箱へ移動し、未選択の添付ファイルは削除されます。"
+        }
+        I18nKey::ReviewMergeOmitted => {
+            "次の未選択の添付ファイルはシステムのゴミ箱へ移動し、添付記録は削除されます："
+        }
+        I18nKey::ReviewMergeKeepAll => "すべての添付ファイルを保持します",
+        I18nKey::ReviewMergePartial => {
+            "一部の操作は完了している可能性があります。自動で元に戻したり再試行したりしません。画面を閉じてライブラリを確認し、再度重複を検索してください。"
+        }
+        I18nKey::ReviewMergeChanged => {
+            "文献または添付ファイルの選択を確認できません。再読み込みして確認してください。統合はまだ開始されていません。"
+        }
+        I18nKey::ReviewReload => "再読み込み",
+        I18nKey::ReviewMergeFailure => "統合未完了。失敗した段階：",
+        I18nKey::ReviewRelations => "関連データの移行",
+        I18nKey::ReviewNoFieldDifferences => {
+            "メタデータは一致していますが、関連内容の確認が必要です"
+        }
+        I18nKey::ReviewComplexPlaceholder => {
+            "ノートと注釈のプレビューは未対応です。統合時は既存の移行規則に従います。"
+        }
+        I18nKey::ReviewMembers => "このグループの残り：{} 件",
+        I18nKey::ReviewProcessing => "処理中",
+
+        I18nKey::ReviewSkip => "この項目をスキップ",
+        I18nKey::ReviewFailed => "処理失敗",
+
+        I18nKey::ReviewTitle => "文献の比較と処理",
+        I18nKey::ReviewBack => "一覧に戻る",
+        I18nKey::ReviewDifferences => "異なる項目",
+        I18nKey::ReviewFetched => "取得したデータ",
+        I18nKey::ReviewUntitled => "無題",
+        I18nKey::ReviewEmpty => "なし",
+        I18nKey::ReviewOnlyDifferences => "相違点のみ",
+        I18nKey::ReviewPreviewUnavailable => "プレビューは未対応です",
+        I18nKey::ReviewMetadata => "メタデータ比較",
+        I18nKey::ReviewPending => "未処理",
+        I18nKey::ReviewComplete => "今回の比較はすべて処理済みです",
+        I18nKey::ReviewSaveFailed => {
+            "保存できませんでした。選択は保持されています。ログを確認して再試行してください。"
+        }
+
         I18nKey::SyncDocumentOpen => {
             "PDF を閲覧中のため更新を保留しました。閉じてから再試行してください。"
         }
@@ -85,7 +168,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DoiImport => "DOI インポート",
         I18nKey::ArXivImport => "ArXiv インポート",
         I18nKey::DblpSearch => "DBLP 検索",
-        I18nKey::DuplicateGroups => "Duplicate Groups",
         I18nKey::SyncConflicts => "Version Conflicts",
         I18nKey::NoDuplicatesFound => "No duplicates found",
         I18nKey::DuplicateSearch => "重複文献を検索",
@@ -156,7 +238,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Month => "月",
         I18nKey::Day => "日",
         I18nKey::Publisher => "出版社",
-        I18nKey::Field => "項目",
         I18nKey::LocalData => "ローカルデータ",
         I18nKey::RemoteData => "リモートデータ",
         I18nKey::SubscriptionEditor => "購読エディタ",
@@ -461,7 +542,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DataConsistentMsg => {
             "取得したメタデータはローカルデータと完全に一致しています。マージは不要です。"
         }
-        I18nKey::LiteratureMergedTitle => "文献がマージされました",
         I18nKey::LiteratureMergedMsg => {
             "「{}」の複製は主文献と同一であり、自動的にゴミ箱に移動されました。"
         }
@@ -589,9 +669,9 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
 
-        I18nKey::AttachmentRestoring => "リモートから添付ファイルを復元中...",
+        I18nKey::AttachmentDownloading => "リモートから添付ファイルをダウンロード中...",
         I18nKey::AttachmentPendingDownloadNotice => {
-            "オンデマンドダウンロード待ちです。即時復元を試行しています"
+            "添付ファイルに未処理のオンデマンド同期状態があります"
         }
         I18nKey::AttachmentUnrecoverableMissingNotice => {
             "リモートオブジェクトが存在しないため、ファイルを復元できません"

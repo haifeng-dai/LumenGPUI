@@ -109,6 +109,61 @@ pub trait Translatable {
 
 #[derive(Debug, Clone, Copy)]
 pub enum I18nKey {
+    ReviewConference,
+    ReviewCustomFolder,
+    ReviewCCFRank,
+    ReviewJCRRank,
+    ReviewCASRank,
+
+    ReviewApply,
+    ReviewSelectSource,
+    ReviewWholeRecord,
+    ReviewWholeFile,
+    ReviewInvalidRecord,
+    ReviewUnavailable,
+    ReviewAnnotations,
+    ReviewRecordedFileSize,
+    ReviewRecordedHash,
+    ReviewSyncItems,
+    ReviewFilePreviewNote,
+    ReviewReferencesReadFailed,
+
+    ReviewMergeBusy,
+    ReviewMergeAcknowledged,
+    ReviewDuplicate,
+    ReviewA,
+    ReviewB,
+    ReviewMaster,
+    ReviewUseAsMaster,
+    ReviewMerge,
+    ReviewConfirmMerge,
+    ReviewMergeEffects,
+    ReviewMergeOmitted,
+    ReviewMergeKeepAll,
+    ReviewMergePartial,
+    ReviewMergeChanged,
+    ReviewReload,
+    ReviewMergeFailure,
+    ReviewRelations,
+    ReviewNoFieldDifferences,
+    ReviewComplexPlaceholder,
+    ReviewMembers,
+    ReviewProcessing,
+
+    ReviewSkip,
+    ReviewFailed,
+    ReviewTitle,
+    ReviewBack,
+    ReviewDifferences,
+    ReviewFetched,
+    ReviewUntitled,
+    ReviewEmpty,
+    ReviewOnlyDifferences,
+    ReviewPreviewUnavailable,
+    ReviewMetadata,
+    ReviewPending,
+    ReviewComplete,
+    ReviewSaveFailed,
     // Tab
     Library,
     Subscription,
@@ -143,7 +198,6 @@ pub enum I18nKey {
     DoiImport,
     ArXivImport,
     DblpSearch,
-    DuplicateGroups,
     SyncConflicts,
     NoDuplicatesFound,
     DuplicateSearch,
@@ -219,7 +273,6 @@ pub enum I18nKey {
     Day,
     Publisher,
     // Literature Compare
-    Field,
     LocalData,
     RemoteData,
     // Subscription Editor
@@ -526,7 +579,6 @@ pub enum I18nKey {
     FileNotFoundMsg,
     DataConsistentTitle,
     DataConsistentMsg,
-    LiteratureMergedTitle,
     LiteratureMergedMsg,
 
     // Fetch Error Tips
@@ -639,8 +691,8 @@ pub enum I18nKey {
 
     // File Library Sync Dialog
 
-    // Attachment Instant Restore & Conflict Notifications
-    AttachmentRestoring,
+    // Attachment Download & Conflict Notifications
+    AttachmentDownloading,
     AttachmentPendingDownloadNotice,
     AttachmentUnrecoverableMissingNotice,
     AttachmentFileConflictNotice,

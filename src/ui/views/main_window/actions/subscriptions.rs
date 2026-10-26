@@ -1,7 +1,11 @@
 use crate::ui::dialogs::SubscriptionDialog;
 use gpui::prelude::*;
 use gpui::{AppContext, Window, px};
-use gpui_component::{ActiveTheme, WindowExt, dialog::DialogButtonProps};
+use gpui_component::{
+    ActiveTheme, WindowExt,
+    button::{Button, ButtonVariants},
+    dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
+};
 use i18n::{I18nKey, t};
 use log::error;
 use models::Feed;
@@ -69,6 +73,27 @@ impl super::super::MainWindow {
                         }
                     }
                 })
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            DialogClose::new().child(
+                                Button::new("subscription-cancel")
+                                    .label(t(I18nKey::Cancel, lang))
+                                    .ghost(),
+                            ),
+                        )
+                        .child(
+                            DialogAction::new().child(
+                                Button::new("subscription-confirm")
+                                    .label(if is_edit {
+                                        t(I18nKey::Save, lang)
+                                    } else {
+                                        t(I18nKey::Add, lang)
+                                    })
+                                    .primary(),
+                            ),
+                        ),
+                )
                 .button_props(
                     DialogButtonProps::default()
                         .show_cancel(true)

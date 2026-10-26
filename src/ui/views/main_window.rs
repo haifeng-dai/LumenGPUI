@@ -67,8 +67,6 @@ pub struct MainWindow {
     tag_selector: Option<(Entity<TagSelector>, Point<Pixels>)>,
     /// 待处理的导入队列 (用于批量 BibTeX 导入)
     pending_imports: Vec<Literature>,
-    /// 待处理的对比队列 (原始文献, 新文献)
-    pending_compares: Vec<(Arc<Literature>, Literature)>,
     /// 待处理的选择器队列 (候选文献列表, 选择回调)
     #[allow(clippy::type_complexity)]
     pending_selectors: Vec<(
@@ -87,8 +85,6 @@ pub struct MainWindow {
     fetch_dialog: Option<Entity<crate::ui::dialogs::FetchDialog>>,
     /// 添加/编辑订阅对话框 (Dialog 内联版)
     subscription_dialog: Option<Entity<crate::ui::dialogs::SubscriptionDialog>>,
-    /// 重复文献组对话框
-    duplicate_dialog: Option<Entity<crate::ui::dialogs::DuplicateListDialog>>,
     /// 已弹过 Toast 的同步错误消息（去重，避免 UiChanged 反复广播时重复弹窗）
     /// 已弹过 Toast 的附件同步错误消息（去重）
     last_attach_error: Option<String>,

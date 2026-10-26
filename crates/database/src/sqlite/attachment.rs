@@ -269,67 +269,23 @@ impl Database {
         self.with_conn(|conn| {
             let now = chrono::Local::now().timestamp();
 
-            // 1. 获取目标文献的所有附件
-            let mut stmt = conn.prepare("SELECT file_path, file_name, file_size, is_main FROM attachments WHERE literature_id = ?1 AND is_deleted = 0")?;
-            let target_atts_iter = stmt.query_map([target_id], |row| {
-                Ok((
-                    row.get::<_, String>(0)?.nfc().collect::<String>(), // Normalize path
-                    row.get::<_, String>(1)?.nfc().collect::<String>(), // Normalize name
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, bool>(3)?,
-                ))
-            })?;
-
-            let mut target_has_main = false;
-            let mut target_paths = std::collections::HashSet::new();
-            let mut target_files = std::collections::HashSet::new();
-
-            for att in target_atts_iter {
-                let (path, name, size, is_main) = att?;
-                if is_main { target_has_main = true; }
-                target_paths.insert(path);
-                target_files.insert((name, size));
-            }
-
-            // 2. 获取源文献的所有附件
-            let mut stmt = conn.prepare("SELECT id, file_path, file_name, file_size, is_main FROM attachments WHERE literature_id = ?1 AND is_deleted = 0")?;
-            let source_atts_iter = stmt.query_map([source_id], |row| {
-                 Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?.nfc().collect::<String>(),
-                    row.get::<_, String>(2)?.nfc().collect::<String>(),
-                    row.get::<_, i64>(3)?,
-                    row.get::<_, bool>(4)?,
-                ))
-            })?;
-
-            let mut migrated_count = 0;
-
-            for att in source_atts_iter {
-                let (id, path, name, size, is_main) = att?;
-
-                // 3. 检查重复
-                if target_paths.contains(&path) || target_files.contains(&(name.clone(), size)) {
-                    debug!("数据库: 附件重复，标记删除源附件 (ID: {id}, Name: {name})");
-                    conn.execute(
-                        "UPDATE attachments SET is_deleted = 1, is_dirty = 1, version = version + 1, updated_at = ?1 WHERE id = ?2",
-                        params![now, id],
-                    )?;
-                    continue;
-                }
-
-                // 4. 迁移
-                let new_is_main = if target_has_main { false } else { is_main };
-                if new_is_main { target_has_main = true; }
-
+            // Keep every explicitly retained UUID. A matching name/size is not proof of identical content.
+            let mut target_has_main: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM attachments WHERE literature_id = ?1 AND is_main = 1 AND is_deleted = 0)",
+                [target_id], |row| row.get(0))?;
+            let source_atts = {
+                let mut stmt = conn.prepare("SELECT id, is_main FROM attachments WHERE literature_id = ?1 AND is_deleted = 0 ORDER BY id")?;
+                stmt.query_map([source_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)))?
+                    .collect::<Result<Vec<_>>>()?
+            };
+            for (id, is_main) in source_atts {
+                let new_is_main = !target_has_main && is_main;
+                target_has_main |= new_is_main;
                 conn.execute(
                     "UPDATE attachments SET literature_id = ?1, is_main = ?2, is_dirty = 1, version = version + 1, updated_at = ?3 WHERE id = ?4",
                     params![target_id, new_is_main, now, id],
                 )?;
-                migrated_count += 1;
             }
-
-            info!("数据库: 已迁移 {migrated_count} 个附件 ({source_id} -> {target_id})");
 
             // 5. 迁移注释：将 document_id 从 "source_id::附件ID" 重写为 "target_id::附件ID"
             let old_prefix = format!("{}::", source_id);
@@ -471,5 +427,103 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert!(all[0].is_deleted);
         assert_eq!(all[0].hash, Some("hash-reg".to_string()));
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+    use models::{
+        LiteratureType,
+        constructors::{create_attachment, create_literature},
+    };
+
+    fn pair(db: &Database) -> (models::Literature, models::Literature) {
+        let mut a = create_literature(
+            uuid::Uuid::new_v4().to_string(),
+            "A",
+            LiteratureType::Article,
+        );
+        let mut b = create_literature(
+            uuid::Uuid::new_v4().to_string(),
+            "B",
+            LiteratureType::Article,
+        );
+        for lit in [&mut a, &mut b] {
+            let id = uuid::Uuid::new_v4().to_string();
+            let mut att = create_attachment(
+                id.clone(),
+                lit.id.clone(),
+                format!("/test-only/{id}/same.pdf"),
+                "same.pdf".into(),
+                100,
+            );
+            att.is_main = true;
+            lit.attachments.push(att);
+            db.insert_literature(lit).unwrap();
+        }
+        (a, b)
+    }
+
+    #[test]
+    fn merge_keeps_same_name_and_size_attachments_and_advances_note_generation() {
+        let db = Database::new(":memory:").unwrap();
+        let (a, b) = pair(&db);
+        let note_id = db.create_note(&b.id, "Source note").unwrap();
+        let annotation_id = uuid::Uuid::new_v4().to_string();
+        db.with_conn(|conn| {
+            conn.execute("UPDATE literature_notes SET is_dirty=0,version=5 WHERE id=?1", [&note_id])?;
+            conn.execute("INSERT INTO annotations (id,document_id,page,kind,color,created_at,updated_at) VALUES (?1,?2,0,'Highlight','Yellow',1,1)",
+                params![annotation_id, format!("{}::{}", b.id, b.attachments[0].id)])?;
+            Ok(())
+        }).unwrap();
+        db.merge_literature_relations(&b.id, &a.id).unwrap();
+        let merged = db.get_literature(&a.id).unwrap().unwrap();
+        assert_eq!(merged.attachments.len(), 2);
+        assert_eq!(merged.attachments.iter().filter(|a| a.is_main).count(), 1);
+        assert!(merged.attachments.iter().all(|a| !a.is_deleted));
+        assert!(
+            db.get_literature(&b.id)
+                .unwrap()
+                .unwrap()
+                .attachments
+                .is_empty()
+        );
+        let notes = db.list_notes(&a.id).unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].id, note_id);
+        let (dirty, version) = db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT is_dirty, version FROM literature_notes WHERE id=?1",
+                    [&note_id],
+                    |row| Ok((row.get::<_, bool>(0)?, row.get::<_, i32>(1)?)),
+                )
+            })
+            .unwrap();
+        assert!(dirty);
+        assert_eq!(version, 6);
+        let annotations = db
+            .load_annotations(&format!("{}::{}", a.id, b.attachments[0].id))
+            .unwrap();
+        assert_eq!(annotations.len(), 1);
+        assert_eq!(annotations[0].id, annotation_id);
+        assert!(annotations[0].is_dirty);
+    }
+
+    #[test]
+    fn attachment_migration_failure_is_returned_and_later_notes_stay_with_source() {
+        let db = Database::new(":memory:").unwrap();
+        let (a, b) = pair(&db);
+        let note = db
+            .create_note(&b.id, "Keep with source on failure")
+            .unwrap();
+        db.with_conn(|conn| conn.execute_batch("CREATE TRIGGER reject_attachment_merge BEFORE UPDATE OF literature_id ON attachments BEGIN SELECT RAISE(ABORT, 'injected merge failure'); END;")).unwrap();
+        assert!(db.merge_literature_relations(&b.id, &a.id).is_err());
+        let source = db.get_literature(&b.id).unwrap().unwrap();
+        assert!(!source.is_deleted);
+        assert_eq!(source.attachments.len(), 1);
+        assert!(db.list_notes(&a.id).unwrap().is_empty());
+        assert_eq!(db.list_notes(&b.id).unwrap()[0].id, note);
     }
 }

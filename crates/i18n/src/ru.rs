@@ -2,6 +2,89 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::ReviewConference => "Конференция",
+        I18nKey::ReviewCustomFolder => "Пользовательская папка",
+        I18nKey::ReviewCCFRank => "Рейтинг CCF",
+        I18nKey::ReviewJCRRank => "Квартиль JCR",
+        I18nKey::ReviewCASRank => "Категория CAS",
+
+        I18nKey::ReviewApply => "Применить выбор",
+        I18nKey::ReviewSelectSource => "Выберите источник данных",
+        I18nKey::ReviewWholeRecord => {
+            "Выбор применяется ко всей записи, включая состояние удаления. Другие связанные записи обрабатываются отдельно."
+        }
+        I18nKey::ReviewWholeFile => {
+            "Выбор применяется только к этому вложению. Конфликты базы данных обрабатываются отдельно."
+        }
+        I18nKey::ReviewInvalidRecord => {
+            "Не удалось разобрать запись. Она сохранена. Перезагрузите данные или проверьте журнал."
+        }
+        I18nKey::ReviewUnavailable => "Отображение пока недоступно",
+        I18nKey::ReviewAnnotations => "Аннотации",
+        I18nKey::ReviewRecordedFileSize => "Размер в локальной записи",
+        I18nKey::ReviewRecordedHash => "Локальный хеш при обнаружении конфликта",
+        I18nKey::ReviewSyncItems => "Ожидающие элементы: {}",
+        I18nKey::ReviewFilePreviewNote => {
+            "Предпросмотр PDF пока недоступен. Неизвестные удалённые имена и размеры не означают отсутствие файла."
+        }
+        I18nKey::ReviewReferencesReadFailed => {
+            "Не удалось прочитать локальные связи. Предыдущее содержимое сохранено. Перезагрузите данные."
+        }
+
+        I18nKey::ReviewMergeBusy => {
+            "Объединение уже выполняется в фоне. Дождитесь завершения и перезагрузите данные."
+        }
+        I18nKey::ReviewMergeAcknowledged => "Подтверждаю указанные действия объединения и удаления",
+        I18nKey::ReviewDuplicate => "Объединение дубликатов",
+        I18nKey::ReviewA => "Публикация A",
+        I18nKey::ReviewB => "Публикация B",
+        I18nKey::ReviewMaster => "Основная запись",
+        I18nKey::ReviewUseAsMaster => "Сделать основной",
+        I18nKey::ReviewMerge => "Объединить записи",
+        I18nKey::ReviewConfirmMerge => "Подтвердить объединение",
+        I18nKey::ReviewMergeEffects => {
+            "Метки, папки, ссылки, заметки и аннотации переносятся в основную запись. Рейтинг и статус чтения следуют существующим правилам. Дубликат перемещается в корзину библиотеки, а невыбранные вложения удаляются."
+        }
+        I18nKey::ReviewMergeOmitted => {
+            "Эти невыбранные вложения будут перемещены в системную корзину, а их записи удалены:"
+        }
+        I18nKey::ReviewMergeKeepAll => "Все вложения будут сохранены",
+        I18nKey::ReviewMergePartial => {
+            "Некоторые операции могли завершиться. Автоматического отката и повтора нет. Закройте окно, проверьте библиотеку и повторите поиск дубликатов."
+        }
+        I18nKey::ReviewMergeChanged => {
+            "Не удалось проверить записи или выбор вложений. Перезагрузите и проверьте данные перед подтверждением. Объединение не начато."
+        }
+        I18nKey::ReviewReload => "Перезагрузить",
+        I18nKey::ReviewMergeFailure => "Объединение не завершено. Этап сбоя:",
+        I18nKey::ReviewRelations => "Перенос связанных данных",
+        I18nKey::ReviewNoFieldDifferences => {
+            "Метаданные совпадают; связанные данные требуют подтверждения"
+        }
+        I18nKey::ReviewComplexPlaceholder => {
+            "Предпросмотр заметок и аннотаций пока недоступен. При объединении действуют существующие правила переноса."
+        }
+        I18nKey::ReviewMembers => "В группе осталось записей: {}",
+        I18nKey::ReviewProcessing => "Обработка",
+
+        I18nKey::ReviewSkip => "Пропустить",
+        I18nKey::ReviewFailed => "Ошибка",
+
+        I18nKey::ReviewTitle => "Сравнение публикаций",
+        I18nKey::ReviewBack => "К списку",
+        I18nKey::ReviewDifferences => "Различающиеся поля",
+        I18nKey::ReviewFetched => "Полученные данные",
+        I18nKey::ReviewUntitled => "Без названия",
+        I18nKey::ReviewEmpty => "Нет",
+        I18nKey::ReviewOnlyDifferences => "Только различия",
+        I18nKey::ReviewPreviewUnavailable => "Предпросмотр пока недоступен",
+        I18nKey::ReviewMetadata => "Сравнение метаданных",
+        I18nKey::ReviewPending => "Ожидает обработки",
+        I18nKey::ReviewComplete => "Все сравнения в этом сеансе завершены",
+        I18nKey::ReviewSaveFailed => {
+            "Не удалось сохранить. Выбор сохранён. Проверьте журнал перед повторной попыткой."
+        }
+
         I18nKey::SyncDocumentOpen => {
             "PDF открыт. Обновление отложено; закройте документ и повторите попытку."
         }
@@ -87,7 +170,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DoiImport => "Импорт DOI",
         I18nKey::ArXivImport => "Импорт ArXiv",
         I18nKey::DblpSearch => "Поиск DBLP",
-        I18nKey::DuplicateGroups => "Duplicate Groups",
         I18nKey::SyncConflicts => "Version Conflicts",
         I18nKey::NoDuplicatesFound => "No duplicates found",
         I18nKey::DuplicateSearch => "Поиск дубликатов",
@@ -160,7 +242,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Month => "Месяц",
         I18nKey::Day => "День",
         I18nKey::Publisher => "Издатель",
-        I18nKey::Field => "Поле",
         I18nKey::LocalData => "Локальные данные",
         I18nKey::RemoteData => "Удаленные данные",
         I18nKey::SubscriptionEditor => "Редактор подписок",
@@ -465,7 +546,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DataConsistentMsg => {
             "Полученные метаданные полностью совпадают с локальными данными. Слияние не требуется."
         }
-        I18nKey::LiteratureMergedTitle => "Литература объединена",
         I18nKey::LiteratureMergedMsg => {
             "Дубликат \"{}\" идентичен основной записи и перемещён в корзину."
         }
@@ -599,9 +679,9 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
 
-        I18nKey::AttachmentRestoring => "Восстановление файла вложения из удалённого хранилища...",
+        I18nKey::AttachmentDownloading => "Загрузка файла вложения из удалённого хранилища...",
         I18nKey::AttachmentPendingDownloadNotice => {
-            "Вложение ожидает загрузки по требованию; попытка мгновенного восстановления"
+            "Для вложения ожидает обработки состояние синхронизации по запросу"
         }
         I18nKey::AttachmentUnrecoverableMissingNotice => {
             "Удалённый объект не существует; файл восстановить невозможно"

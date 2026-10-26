@@ -12,3 +12,4 @@ target/
 dist/
 assets/png_exports/
 examples/
+/upstream/

@@ -171,9 +171,10 @@ impl super::super::MainWindow {
         &mut self,
         lit: Arc<Literature>,
         source: FetchSource,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let window_handle = window.window_handle();
         let app = self.app.clone();
         let this_weak = cx.entity().downgrade();
 
@@ -187,11 +188,11 @@ impl super::super::MainWindow {
 
                 match fetch_res {
                     Ok(Ok(fetched)) => {
-                        if let Some(this) = this_weak.upgrade() {
-                            this.update(&mut cx, |this, cx| {
-                                this.show_literature_compare(lit, fetched, cx);
+                        let _ = cx.update_window(window_handle, |_, window, cx| {
+                            let _ = this_weak.update(cx, |this, cx| {
+                                this.show_literature_compare(lit, fetched, window, cx);
                             });
-                        }
+                        });
                     }
                     Ok(Err(e)) => {
                         error!("元数据获取失败: {e}");
@@ -208,9 +209,10 @@ impl super::super::MainWindow {
     pub(crate) fn start_fetch_openalex(
         &mut self,
         lit: Arc<Literature>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let window_handle = window.window_handle();
         let app = self.app.clone();
         let this_weak = cx.entity().downgrade();
 
@@ -229,11 +231,11 @@ impl super::super::MainWindow {
 
                 match fetch_res {
                     Ok(Ok(Some(fetched))) => {
-                        if let Some(this) = this_weak.upgrade() {
-                            this.update(&mut cx, |this, cx| {
-                                this.show_literature_compare(lit, fetched, cx);
+                        let _ = cx.update_window(window_handle, |_, window, cx| {
+                            let _ = this_weak.update(cx, |this, cx| {
+                                this.show_literature_compare(lit, fetched, window, cx);
                             });
-                        }
+                        });
                     }
                     Ok(Ok(None)) => {
                         if let Some(this) = this_weak.upgrade() {

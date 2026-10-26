@@ -3,9 +3,10 @@
 //! 前端服务层：负责基于对象键（objects/v1/<attachment_id>）的新协议文件同步流程编排。
 //! 底层文件操作和远端协议由 `crates/file/` 实现。
 
+use super::diagnostics::{error_details, error_message};
 use crate::runtime::RUNTIME;
 use crate::sync::SyncError;
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use database::Database;
 use file::{
     AttachmentBackend, DeleteObjectResult, LocalFileManager, UpdateObjectResult, UploadObjectResult,
@@ -210,6 +211,7 @@ pub(crate) struct FileSyncService {
     backend: Arc<tokio::sync::Mutex<Box<dyn AttachmentBackend>>>,
     on_demand: AtomicBool,
     notify_ui: Arc<dyn Fn() + Send + Sync>,
+    notify_download_started: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl std::fmt::Debug for FileSyncService {
@@ -228,6 +230,7 @@ impl FileSyncService {
         file_manager: LocalFileManager,
         backend: Box<dyn AttachmentBackend>,
         notify_ui: Arc<dyn Fn() + Send + Sync>,
+        notify_download_started: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         info!("存储管理: [File] 正在初始化文件同步服务 (新对象协议)...");
 
@@ -237,6 +240,7 @@ impl FileSyncService {
             backend: Arc::new(tokio::sync::Mutex::new(backend)),
             on_demand: AtomicBool::new(false),
             notify_ui,
+            notify_download_started,
         }
     }
 
@@ -292,6 +296,17 @@ impl FileSyncService {
         }
 
         Ok(None)
+    }
+
+    /// 本地附件打开时只读持久化目标状态，避免为诊断信息等待正在执行的后端请求。
+    fn sync_issue_for_active_target(&self, attachment_id: &str) -> Option<AttachmentSyncIssue> {
+        let target = self.db.get_sync_meta("active_file_target").ok().flatten()?;
+        if target.is_empty() {
+            return None;
+        }
+        self.sync_issue_for_target(attachment_id, &target)
+            .ok()
+            .flatten()
     }
 
     async fn current_target(&self) -> Result<Option<FileTarget>> {
@@ -426,7 +441,16 @@ impl FileSyncService {
         {
             return Ok(None);
         }
-        let result = self.sync_file_round_for(Some(id)).await?;
+        let run_id = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
+        let result = self
+            .sync_file_round_for(Some(id), &run_id)
+            .await
+            .inspect_err(|error| {
+                error!(
+                    "[Sync][run={run_id}][stage=on_demand] attachment_id={id} {}",
+                    error_details(error)
+                );
+            })?;
         if result.failed > 0 || result.unrecoverable_missing > 0 {
             anyhow::bail!(SyncError::LocalUnavailable);
         }
@@ -743,7 +767,8 @@ impl FileSyncService {
             }
         };
 
-        super::landing::restore_pending(&self.db, &target_fingerprint)?;
+        super::landing::restore_pending(&self.db, &target_fingerprint)
+            .context("file operation=restore_pending")?;
         let target = self
             .current_target()
             .await?
@@ -799,14 +824,20 @@ impl FileSyncService {
                 Ok(true) => {
                     return FilePreflight::InitializationRequired;
                 }
-                Err(error) => return FilePreflight::Error(error.to_string()),
+                Err(error) => {
+                    error!("File preflight failed: {}", error_message(&error));
+                    return FilePreflight::Error(format!("{error:#}"));
+                }
                 Ok(false) => {}
             }
         }
 
         let target = match backend.configuration_fingerprint().await {
             Ok(target) => target,
-            Err(error) => return FilePreflight::Error(error.to_string()),
+            Err(error) => {
+                error!("File preflight failed: {}", error_message(&error));
+                return FilePreflight::Error(format!("{error:#}"));
+            }
         };
         let prepared = async {
             self.db.set_sync_meta("active_file_target", &target)?;
@@ -821,7 +852,13 @@ impl FileSyncService {
                 target_fingerprint: target,
             },
             Ok(false) => FilePreflight::InitializationRequired,
-            Err(error) => FilePreflight::Error(error.to_string()),
+            Err(error) => {
+                error!(
+                    "File preflight target state failed: {}",
+                    error_details(&error)
+                );
+                FilePreflight::Error(format!("{error:#}"))
+            }
         }
     }
 
@@ -890,11 +927,15 @@ impl FileSyncService {
     /// 执行一轮完整的文件资料库同步。
     ///
     /// 依据本地有效记录和文件基线执行，不依赖 MySQL 同步结果。
-    pub(crate) async fn sync_file_round(&self) -> Result<FileRoundSummary> {
-        self.sync_file_round_for(None).await
+    pub(crate) async fn sync_file_round(&self, run_id: &str) -> Result<FileRoundSummary> {
+        self.sync_file_round_for(None, run_id).await
     }
 
-    async fn sync_file_round_for(&self, only_attachment: Option<&str>) -> Result<FileRoundSummary> {
+    async fn sync_file_round_for(
+        &self,
+        only_attachment: Option<&str>,
+        run_id: &str,
+    ) -> Result<FileRoundSummary> {
         let preflight = self.preflight().await;
         let target_fingerprint = match &preflight {
             FilePreflight::Ready { target_fingerprint } => target_fingerprint.clone(),
@@ -925,7 +966,11 @@ impl FileSyncService {
 
         super::landing::restore_pending(&self.db, &target_fingerprint)?;
         let backend = self.backend().await;
-        let remote_entries = backend.list_objects().await?;
+        let backend_name = backend.name().to_string();
+        let remote_entries = backend
+            .list_objects()
+            .await
+            .with_context(|| format!("file operation=list_objects backend={}", backend.name()))?;
         drop(backend);
 
         let remote_objects: HashMap<String, String> = remote_entries
@@ -936,7 +981,8 @@ impl FileSyncService {
         // One metadata snapshot feeds planning, conflict gating, and execution.
         let snapshots: Vec<_> = self
             .db
-            .attachment_sync_snapshots()?
+            .attachment_sync_snapshots()
+            .context("file operation=read_attachment_snapshots")?
             .into_iter()
             .filter(|snapshot| only_attachment.is_none_or(|id| snapshot.id == id))
             .collect();
@@ -944,13 +990,17 @@ impl FileSyncService {
         for att in &snapshots {
             if let Some(b) = self
                 .db
-                .get_attachment_file_baseline(&att.id, &target_fingerprint)?
+                .get_attachment_file_baseline(&att.id, &target_fingerprint)
+                .with_context(|| format!("file operation=read_baseline attachment_id={}", att.id))?
             {
                 baselines.insert(att.id.clone(), b);
             }
         }
         // 3. 元数据冲突仅阻挡相关附件。
-        let conflicts = self.db.list_sync_conflicts()?;
+        let conflicts = self
+            .db
+            .list_sync_conflicts()
+            .context("file operation=read_metadata_conflicts")?;
         let mut blocked: std::collections::HashSet<String> = snapshots
             .iter()
             .filter(|attachment| {
@@ -962,7 +1012,10 @@ impl FileSyncService {
             })
             .map(|attachment| attachment.id.clone())
             .collect();
-        let file_conflicts = self.db.list_file_conflicts(&target_fingerprint)?;
+        let file_conflicts = self
+            .db
+            .list_file_conflicts(&target_fingerprint)
+            .context("file operation=read_file_conflicts")?;
         blocked.extend(
             file_conflicts
                 .iter()
@@ -1031,7 +1084,18 @@ impl FileSyncService {
                 waiting += 1;
                 continue;
             };
-            let current = self.db.attachment_sync_snapshot(attachment_id)?;
+            let record_context = || {
+                format!(
+                    "[Sync][run={run_id}][stage=transfer] backend={backend_name} target={target_fingerprint} attachment_id={} literature_id={} local_path={}",
+                    expected.id,
+                    expected.literature_id,
+                    error_message(&expected.file_path)
+                )
+            };
+            let current = self
+                .db
+                .attachment_sync_snapshot(attachment_id)
+                .with_context(|| format!("{} operation=read_current_snapshot", record_context()))?;
             if !matches!(current.as_ref(), Some(current)
                 if expected.version == current.version && expected.is_deleted == current.is_deleted && expected.file_path == current.file_path && expected.literature_id == current.literature_id && expected.literature_deleted == current.literature_deleted)
             {
@@ -1047,7 +1111,11 @@ impl FileSyncService {
                     let local_sha256 = match compute_file_hash(&local_path) {
                         Ok(h) => h,
                         Err(e) => {
-                            error!("存储管理: [UploadObject] 读取本地哈希失败: {e}");
+                            error!(
+                                "存储管理: [UploadObject] 读取本地哈希失败 {}: {}",
+                                record_context(),
+                                error_message(&e)
+                            );
                             failure.get_or_insert_with(|| {
                                 super::error::failure("transfer", &anyhow::anyhow!(e))
                             });
@@ -1082,7 +1150,11 @@ impl FileSyncService {
                                     uploaded += 1;
                                 }
                                 Err(e) => {
-                                    error!("存储管理: [UploadObject] 写入 baseline 失败: {e}");
+                                    error!(
+                                        "存储管理: [UploadObject] 写入 baseline 失败 {}: {}",
+                                        record_context(),
+                                        error_message(&e)
+                                    );
                                     failure.get_or_insert_with(|| {
                                         super::error::failure("transfer", &anyhow::anyhow!(e))
                                     });
@@ -1095,7 +1167,11 @@ impl FileSyncService {
                             skipped += 1;
                         }
                         Err(e) => {
-                            error!("存储管理: [UploadObject] 上传失败: {e}");
+                            error!(
+                                "存储管理: [UploadObject] 上传失败 {}: {}",
+                                record_context(),
+                                error_message(&e)
+                            );
                             failure.get_or_insert_with(|| {
                                 super::error::failure("transfer", &anyhow::anyhow!(e))
                             });
@@ -1114,7 +1190,11 @@ impl FileSyncService {
                     let hash_before = match compute_file_hash(&local_path) {
                         Ok(h) => h,
                         Err(e) => {
-                            error!("存储管理: [UpdateObject] 读取本地哈希失败: {e}");
+                            error!(
+                                "存储管理: [UpdateObject] 读取本地哈希失败 {}: {}",
+                                record_context(),
+                                error_message(&e)
+                            );
                             failure.get_or_insert_with(|| {
                                 super::error::failure("transfer", &anyhow::anyhow!(e))
                             });
@@ -1141,7 +1221,11 @@ impl FileSyncService {
                             let hash_after = match compute_file_hash(&local_path) {
                                 Ok(h) => h,
                                 Err(e) => {
-                                    error!("存储管理: [UpdateObject] 上传后复核哈希失败: {e}");
+                                    error!(
+                                        "存储管理: [UpdateObject] 上传后复核哈希失败 {}: {}",
+                                        record_context(),
+                                        error_message(&e)
+                                    );
                                     failure.get_or_insert_with(|| {
                                         super::error::failure("transfer", &anyhow::anyhow!(e))
                                     });
@@ -1178,7 +1262,11 @@ impl FileSyncService {
                                     uploaded += 1;
                                 }
                                 Err(e) => {
-                                    error!("存储管理: [UpdateObject] 写入 baseline 失败: {e}");
+                                    error!(
+                                        "存储管理: [UpdateObject] 写入 baseline 失败 {}: {}",
+                                        record_context(),
+                                        error_message(&e)
+                                    );
                                     failure.get_or_insert_with(|| {
                                         super::error::failure("transfer", &anyhow::anyhow!(e))
                                     });
@@ -1197,7 +1285,11 @@ impl FileSyncService {
                                 created_at: chrono::Utc::now().timestamp(),
                             };
                             if let Err(e) = self.db.upsert_file_conflict(&conflict) {
-                                error!("存储管理: [UpdateObject] 写入冲突失败: {e}");
+                                error!(
+                                    "存储管理: [UpdateObject] 写入冲突失败 {}: {}",
+                                    record_context(),
+                                    error_message(&e)
+                                );
                                 failure.get_or_insert_with(|| {
                                     super::error::failure("transfer", &anyhow::anyhow!(e))
                                 });
@@ -1207,11 +1299,18 @@ impl FileSyncService {
                             }
                         }
                         Ok(UpdateObjectResult::Unsupported) => {
-                            error!("存储管理: [UpdateObject] 后端不支持安全条件更新，零写入");
+                            error!(
+                                "{} operation=update_object unsupported: zero writes",
+                                record_context()
+                            );
                             failed += 1;
                         }
                         Err(e) => {
-                            error!("存储管理: [UpdateObject] 条件更新失败: {e}");
+                            error!(
+                                "存储管理: [UpdateObject] 条件更新失败 {}: {}",
+                                record_context(),
+                                error_message(&e)
+                            );
                             failure.get_or_insert_with(|| {
                                 super::error::failure("transfer", &anyhow::anyhow!(e))
                             });
@@ -1246,7 +1345,11 @@ impl FileSyncService {
                                 file_path: expected.file_path.clone(),
                             },
                         ) {
-                            error!("存储管理: [PendingDownload] 写入数据库失败: {e}");
+                            error!(
+                                "存储管理: [PendingDownload] 写入数据库失败 {}: {}",
+                                record_context(),
+                                error_message(&e)
+                            );
                             failure.get_or_insert_with(|| {
                                 super::error::failure("transfer", &anyhow::anyhow!(e))
                             });
@@ -1274,7 +1377,11 @@ impl FileSyncService {
                         ) {
                             Ok(path) => path,
                             Err(error) => {
-                                error!("Attachment download target failed: {error:#}");
+                                error!(
+                                    "Attachment download target failed {}: {}",
+                                    record_context(),
+                                    error_message(&error)
+                                );
                                 failure.get_or_insert_with(|| {
                                     super::error::failure("transfer", &anyhow::anyhow!(error))
                                 });
@@ -1338,13 +1445,19 @@ impl FileSyncService {
                                     }
                                 }
                                 SafeDownloadLandOutcome::Deferred => waiting += 1,
-                                SafeDownloadLandOutcome::VersionMismatch => failed += 1,
+                                outcome @ (SafeDownloadLandOutcome::VersionMismatch
+                                | SafeDownloadLandOutcome::Failed
+                                | SafeDownloadLandOutcome::BaselineWriteFailed) => {
+                                    error!(
+                                        "{} operation=download_landing outcome={outcome:?}",
+                                        record_context()
+                                    );
+                                    failed += 1;
+                                }
                                 SafeDownloadLandOutcome::Conflict => conflicts += 1,
                                 SafeDownloadLandOutcome::UnknownDivergence => {
                                     unknown_divergence += 1
                                 }
-                                SafeDownloadLandOutcome::Failed => failed += 1,
-                                SafeDownloadLandOutcome::BaselineWriteFailed => failed += 1,
                             }
                         }
                         Ok(None) => {
@@ -1371,7 +1484,11 @@ impl FileSyncService {
                             }
                         }
                         Err(e) => {
-                            error!("存储管理: [DownloadObject] 下载失败: {e}");
+                            error!(
+                                "存储管理: [DownloadObject] 下载失败 {}: {}",
+                                record_context(),
+                                error_message(&e)
+                            );
                             failure.get_or_insert_with(|| {
                                 super::error::failure("download", &anyhow::anyhow!(e))
                             });
@@ -1397,7 +1514,11 @@ impl FileSyncService {
                         created_at: chrono::Utc::now().timestamp(),
                     };
                     if let Err(e) = self.db.upsert_file_conflict(&conflict) {
-                        error!("存储管理: [FileConflict] 写入数据库失败: {e}");
+                        error!(
+                            "存储管理: [FileConflict] 写入数据库失败 {}: {}",
+                            record_context(),
+                            error_message(&e)
+                        );
                         failure.get_or_insert_with(|| {
                             super::error::failure("transfer", &anyhow::anyhow!(e))
                         });
@@ -1423,7 +1544,11 @@ impl FileSyncService {
                         created_at: chrono::Utc::now().timestamp(),
                     };
                     if let Err(e) = self.db.upsert_file_conflict(&conflict) {
-                        error!("存储管理: [UnknownVersionDivergence] 写入数据库失败: {e}");
+                        error!(
+                            "存储管理: [UnknownVersionDivergence] 写入数据库失败 {}: {}",
+                            record_context(),
+                            error_message(&e)
+                        );
                         failure.get_or_insert_with(|| {
                             super::error::failure("transfer", &anyhow::anyhow!(e))
                         });
@@ -1457,7 +1582,11 @@ impl FileSyncService {
                                     deleted += 1;
                                 }
                                 Err(e) => {
-                                    error!("存储管理: [DeleteObject] 删除 baseline 失败: {e}");
+                                    error!(
+                                        "存储管理: [DeleteObject] 删除 baseline 失败 {}: {}",
+                                        record_context(),
+                                        error_message(&e)
+                                    );
                                     failure.get_or_insert_with(|| {
                                         super::error::failure("transfer", &anyhow::anyhow!(e))
                                     });
@@ -1469,11 +1598,18 @@ impl FileSyncService {
                             waiting += 1;
                         }
                         Ok(DeleteObjectResult::Unsupported) => {
-                            error!("存储管理: [DeleteObject] 后端不支持条件删除，零写入");
+                            error!(
+                                "{} operation=delete_object unsupported: zero writes",
+                                record_context()
+                            );
                             failed += 1;
                         }
                         Err(e) => {
-                            error!("存储管理: [DeleteObject] 删除失败: {e}");
+                            error!(
+                                "存储管理: [DeleteObject] 删除失败 {}: {}",
+                                record_context(),
+                                error_message(&e)
+                            );
                             failure.get_or_insert_with(|| {
                                 super::error::failure("transfer", &anyhow::anyhow!(e))
                             });
@@ -1496,7 +1632,11 @@ impl FileSyncService {
                             skipped += 1;
                         }
                         Err(e) => {
-                            error!("存储管理: [ClearBaseline] 清除 baseline 失败: {e}");
+                            error!(
+                                "存储管理: [ClearBaseline] 清除 baseline 失败 {}: {}",
+                                record_context(),
+                                error_message(&e)
+                            );
                             failure.get_or_insert_with(|| {
                                 super::error::failure("transfer", &anyhow::anyhow!(e))
                             });
@@ -1602,12 +1742,7 @@ impl FileSyncService {
         if Path::new(&att.file_path).is_absolute()
             && classify_local_file(&att.file_path) == LocalFileState::RegularFile
         {
-            let issue = match self.current_target().await? {
-                Some(target) => {
-                    self.sync_issue_for_target(attachment_id, &target.target_fingerprint)?
-                }
-                None => None,
-            };
+            let issue = self.sync_issue_for_active_target(attachment_id);
             return Ok(PreparedAttachment {
                 attachment_id: attachment_id.to_string(),
                 local_path: PathBuf::from(att.file_path),
@@ -1621,7 +1756,12 @@ impl FileSyncService {
             .map_err(|_| prepare_error(PrepareAttachmentErrorKind::InvalidState, "无效对象键"))?;
 
         let backend = self.checked_backend(&ready).await?;
-        let remote_entries = backend.list_objects().await.map_err(|_| {
+        let remote_entries = backend.list_objects().await.map_err(|error| {
+            error!(
+                "[AttachmentOpen][stage=remote_index_fetch] attachment_id={} {}",
+                attachment_id,
+                error_details(&error)
+            );
             prepare_error(
                 PrepareAttachmentErrorKind::BackendUnavailable,
                 "远端清单读取失败",
@@ -1633,6 +1773,10 @@ impl FileSyncService {
             .into_iter()
             .filter(|entry| entry.object_key == object_key);
         let remote_entry = matched_entries.next().ok_or_else(|| {
+            warn!(
+                "[AttachmentOpen][stage=remote_index_fetch] attachment_id={} event=remote_object_missing",
+                attachment_id
+            );
             prepare_error(
                 PrepareAttachmentErrorKind::UnrecoverableMissing,
                 "远端对象不存在，文件无法恢复",
@@ -1764,6 +1908,7 @@ impl FileSyncService {
 
         let temp_path = download_temp_path(&target_path)?;
         let backend = self.checked_backend(&ready).await?;
+        (self.notify_download_started)();
         let downloaded_version = match backend
             .download_object(object_key.clone(), temp_path.clone())
             .await
@@ -1771,13 +1916,22 @@ impl FileSyncService {
             Ok(Some(v)) => v,
             Ok(None) => {
                 let _ = tokio::fs::remove_file(&temp_path).await;
+                warn!(
+                    "[AttachmentOpen][stage=download] attachment_id={} event=remote_object_missing",
+                    attachment_id
+                );
                 return Err(prepare_error(
                     PrepareAttachmentErrorKind::UnrecoverableMissing,
                     "远端对象不存在，文件无法恢复",
                 ));
             }
-            Err(_) => {
+            Err(error) => {
                 let _ = tokio::fs::remove_file(&temp_path).await;
+                error!(
+                    "[AttachmentOpen][stage=download] attachment_id={} {}",
+                    attachment_id,
+                    error_details(&error)
+                );
                 return Err(prepare_error(
                     PrepareAttachmentErrorKind::BackendUnavailable,
                     "下载远端对象失败",
@@ -1804,6 +1958,10 @@ impl FileSyncService {
             .await
         {
             SafeDownloadLandOutcome::Replaced | SafeDownloadLandOutcome::AdoptedExisting => {
+                info!(
+                    "[AttachmentOpen][stage=download] attachment_id={} event=complete",
+                    attachment_id
+                );
                 (self.notify_ui)();
                 Ok(PreparedAttachment {
                     attachment_id: attachment_id.to_string(),
@@ -1846,9 +2004,16 @@ impl FileSyncService {
             let target = request.target_fingerprint.clone();
             let attachment_id = request.attachment_id.clone();
             let result = super::landing::land(&db, request);
+            if let Err(error) = &result {
+                error!(
+                    "[Sync][stage=landing] attachment_id={attachment_id} target={target} {}",
+                    error_details(error)
+                );
+            }
             if result.is_err() || matches!(result, Ok(SafeDownloadLandOutcome::BaselineWriteFailed))
             {
-                super::landing::restore_pending(&db, &target)?;
+                super::landing::restore_pending(&db, &target)
+                    .context("file operation=restore_after_failed_landing")?;
                 if result.is_err()
                     && db
                         .get_attachment_file_conflicts(&attachment_id, &target)?
@@ -1864,11 +2029,14 @@ impl FileSyncService {
         {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(error)) => {
-                error!("Safe file landing failed, retained files require inspection: {error:#}");
+                error!(
+                    "Safe file landing failed, retained files require inspection: {}",
+                    error_details(&error)
+                );
                 SafeDownloadLandOutcome::Failed
             }
             Err(error) => {
-                error!("File landing task interrupted: {error}");
+                error!("File landing task interrupted: {}", error_message(&error));
                 SafeDownloadLandOutcome::Failed
             }
         }
@@ -1886,7 +2054,7 @@ impl FileSyncService {
             anyhow::bail!("后端未启用，请先填写配置");
         }
         let handle = RUNTIME.spawn(async move { backend.test_connection().await });
-        handle.await.map_err(|e| anyhow!("任务失败: {e}"))?
+        handle.await.context("任务失败")?
     }
 
     /// 清空远端文件（仅限开发工具，严格顺序传播错误）
@@ -1905,7 +2073,7 @@ impl FileSyncService {
         let entries = backend
             .list_objects()
             .await
-            .map_err(|e| anyhow!("列出远端对象失败，清空已中止: {e}"))?;
+            .context("列出远端对象失败，清空已中止")?;
 
         let total = entries.len();
         info!("存储管理: 发现 {total} 个远端对象待删除");
@@ -1916,7 +2084,7 @@ impl FileSyncService {
             match backend
                 .delete_object(entry.object_key.clone(), entry.remote_version.clone())
                 .await
-                .map_err(|e| anyhow!("删除远端对象失败，清空已中止: {e}"))?
+                .context("删除远端对象失败，清空已中止")?
             {
                 DeleteObjectResult::Deleted | DeleteObjectResult::AlreadyAbsent => {}
                 DeleteObjectResult::VersionConflict => {
@@ -1943,7 +2111,7 @@ impl FileSyncService {
             } => {
                 self.db
                     .reset_file_target_state(&target_fingerprint)
-                    .map_err(|e| anyhow!("删除本地资料库状态失败，清空已中止: {e}"))?;
+                    .context("删除本地资料库状态失败，清空已中止")?;
                 info!("存储管理: 远端文件清空完成，共删除 {total} 个对象");
                 Ok(())
             }
@@ -3166,7 +3334,14 @@ mod tests {
             .unwrap();
         let file_manager = LocalFileManager::new(dir).unwrap();
         let notify_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-        FileSyncService::new(db, file_manager, Box::new(backend), notify_ui)
+        let notify_download_started: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        FileSyncService::new(
+            db,
+            file_manager,
+            Box::new(backend),
+            notify_ui,
+            notify_download_started,
+        )
     }
 
     #[tokio::test]
@@ -3222,7 +3397,14 @@ mod tests {
             .unwrap();
         let file_manager = LocalFileManager::new(dir).unwrap();
         let notify_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-        FileSyncService::new(db, file_manager, Box::new(backend), notify_ui)
+        let notify_download_started: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        FileSyncService::new(
+            db,
+            file_manager,
+            Box::new(backend),
+            notify_ui,
+            notify_download_started,
+        )
     }
 
     #[tokio::test]
@@ -3252,17 +3434,23 @@ mod tests {
         .unwrap();
         b.db.insert_attachment(&sample_attachment(&id, false, false, ""))
             .unwrap();
-        assert_eq!(a.sync_file_round().await.unwrap().uploaded, 1);
+        assert_eq!(a.sync_file_round("test-round").await.unwrap().uploaded, 1);
         b.set_on_demand(true);
-        assert_eq!(b.sync_file_round().await.unwrap().pending_download, 1);
+        assert_eq!(
+            b.sync_file_round("test-round")
+                .await
+                .unwrap()
+                .pending_download,
+            1
+        );
         b.prepare_attachment_for_open(&id).await.unwrap();
         let b_path = PathBuf::from(b.db.get_attachment(&id).unwrap().unwrap().file_path);
         assert!(b_path.starts_with(&b_dir));
         assert_eq!(std::fs::read(&b_path).unwrap(), original);
         std::fs::write(&a_path, b"new client a bytes").unwrap();
-        assert_eq!(a.sync_file_round().await.unwrap().uploaded, 1);
+        assert_eq!(a.sync_file_round("test-round").await.unwrap().uploaded, 1);
         std::fs::write(&b_path, b"independent client b edit").unwrap();
-        assert_eq!(b.sync_file_round().await.unwrap().conflicts, 1);
+        assert_eq!(b.sync_file_round("test-round").await.unwrap().conflicts, 1);
         assert_eq!(
             std::fs::read(&b_path).unwrap(),
             b"independent client b edit"
@@ -3270,10 +3458,10 @@ mod tests {
         assert_eq!(objects.lock().unwrap()[&key].content, b"new client a bytes");
         // Deletion is explicit metadata intent, not inferred from file absence.
         a.db.delete_attachment(&id).unwrap();
-        assert_eq!(a.sync_file_round().await.unwrap().deleted, 1);
+        assert_eq!(a.sync_file_round("test-round").await.unwrap().deleted, 1);
         assert!(!objects.lock().unwrap().contains_key(&key));
         // A normal record still missing one side supplements it instead of deleting local bytes.
-        let result = b.sync_file_round().await.unwrap();
+        let result = b.sync_file_round("test-round").await.unwrap();
         assert_eq!(result.uploaded, 1);
         assert_eq!(
             objects.lock().unwrap()[&key].content,
@@ -3393,7 +3581,7 @@ mod tests {
             assert!(!service.db.webdav_setup_pending().unwrap());
             assert!(!service.db.get_attachment(&id).unwrap().unwrap().is_deleted);
 
-            let summary = service.sync_file_round().await.unwrap();
+            let summary = service.sync_file_round("test-round").await.unwrap();
             assert_eq!(summary.failed, 0);
             if on_demand {
                 assert_eq!(summary.pending_download, 1);
@@ -3444,7 +3632,7 @@ mod tests {
                 .is_err()
         );
         assert!(service.db.webdav_setup_pending().unwrap());
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
         assert!(matches!(
             summary.preflight,
             FilePreflight::InitializationRequired
@@ -3850,7 +4038,7 @@ mod tests {
         service.db.insert_attachment(&att).unwrap();
 
         // 策略禁止变更：既有对象的安全恢复（Download）不受上传/删除开关限制
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
 
         assert_eq!(
             summary.preflight,
@@ -3904,7 +4092,7 @@ mod tests {
         let att = sample_attachment(&att_id, false, false, &formal.to_string_lossy());
         service.db.insert_attachment(&att).unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
 
         assert_eq!(summary.unknown_divergence, 1);
         assert_eq!(summary.downloaded, 0);
@@ -3953,7 +4141,7 @@ mod tests {
         let att = sample_attachment(&att_id, false, false, &formal.to_string_lossy());
         service.db.insert_attachment(&att).unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
 
         assert_eq!(summary.failed, 1);
         assert_eq!(summary.downloaded, 0);
@@ -3996,7 +4184,7 @@ mod tests {
         let att = sample_attachment(&att_id, false, false, &formal.to_string_lossy());
         service.db.insert_attachment(&att).unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
 
         assert_eq!(summary.failed, 1);
         assert_eq!(summary.downloaded, 0);
@@ -4039,7 +4227,7 @@ mod tests {
         let att = sample_attachment(&att_id, false, false, &formal.to_string_lossy());
         service.db.insert_attachment(&att).unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
 
         assert_eq!(summary.unknown_divergence, 1);
         assert_eq!(summary.skipped, 0);
@@ -4085,7 +4273,7 @@ mod tests {
         service.db.insert_attachment(&att).unwrap();
 
         let summary = service
-            .sync_file_round()
+            .sync_file_round("test-round")
             .await
             .expect("轮次本身应完成，单对象失败不阻断");
 
@@ -4149,7 +4337,7 @@ mod tests {
         let att = sample_attachment(&att_id, false, false, &formal.to_string_lossy());
         service.db.insert_attachment(&att).unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
 
         // 空版本视为不确定：failed 加一，零覆盖、零 baseline
         assert_eq!(summary.failed, 1);
@@ -4196,7 +4384,7 @@ mod tests {
         // 篡改本地正式文件内容
         std::fs::write(&formal, b"modified content").unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
 
         // 由于本地文件内容已变，或在哈希阶段判定不匹配或复核阶段拒绝建立 baseline，
         // 最终均不得建立 baseline，临时文件必须清理
@@ -4373,7 +4561,7 @@ mod tests {
         att2.literature_id = "lit-2".to_string();
         service.db.insert_attachment(&att2).unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
         assert_eq!(summary.pending_download, 1);
         assert_eq!(summary.unrecoverable_missing, 1);
         assert_eq!(summary.downloaded, 0);
@@ -4590,7 +4778,7 @@ mod tests {
             })
             .unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
 
         assert_eq!(summary.uploaded, 1, "条件更新应计入 uploaded");
         assert_eq!(summary.failed, 0);
@@ -4642,7 +4830,7 @@ mod tests {
             })
             .unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
         assert_eq!(summary.conflicts, 1);
         assert_eq!(summary.uploaded, 0);
         let baseline = service
@@ -4692,7 +4880,7 @@ mod tests {
             })
             .unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
         assert_eq!(summary.failed, 1, "Unsupported 必须计为失败，零覆盖");
         assert_eq!(summary.uploaded, 0);
         let baseline = service
@@ -4734,7 +4922,7 @@ mod tests {
             )
             .unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
         assert_eq!(summary.downloaded, 1);
         assert_eq!(summary.failed, 0);
         assert_eq!(std::fs::read(&formal).unwrap(), b"remote bytes");
@@ -4774,7 +4962,7 @@ mod tests {
             )
             .unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
         assert_eq!(summary.failed, 1);
         assert_eq!(summary.downloaded, 0);
         assert!(!formal.exists(), "版本不一致不得写入正式文件");
@@ -4815,7 +5003,7 @@ mod tests {
             )
             .unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
         assert_eq!(summary.conflicts + summary.unknown_divergence, 1);
         assert_eq!(summary.downloaded, 0);
         assert_eq!(
@@ -4853,7 +5041,7 @@ mod tests {
             )
             .unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
         assert_eq!(summary.skipped, 1, "相同内容竞态应采用现有文件");
         assert_eq!(summary.conflicts, 0);
         assert_eq!(summary.unknown_divergence, 0);
@@ -4909,7 +5097,7 @@ mod tests {
             })
             .unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
         // 目标变为目录：未知分歧，不覆盖
         assert_eq!(summary.unknown_divergence, 1);
         assert_eq!(summary.downloaded, 0);
@@ -4957,7 +5145,7 @@ mod tests {
             })
             .unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
         assert_eq!(summary.deleted, 1);
         assert_eq!(summary.conflicts, 0);
         assert!(
@@ -5009,7 +5197,7 @@ mod tests {
             })
             .unwrap();
 
-        let summary = service.sync_file_round().await.unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
         assert_eq!(summary.deleted, 1);
         assert_eq!(summary.conflicts, 0);
         // Completed deletion clears the old baseline.

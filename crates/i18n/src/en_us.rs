@@ -2,6 +2,89 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::ReviewConference => "Conference",
+        I18nKey::ReviewCustomFolder => "Custom folder",
+        I18nKey::ReviewCCFRank => "CCF rank",
+        I18nKey::ReviewJCRRank => "JCR quartile",
+        I18nKey::ReviewCASRank => "CAS division",
+
+        I18nKey::ReviewApply => "Apply selection",
+        I18nKey::ReviewSelectSource => "Choose the source to use",
+        I18nKey::ReviewWholeRecord => {
+            "This choice applies to the entire record, including its deletion state. Other related records are handled separately."
+        }
+        I18nKey::ReviewWholeFile => {
+            "This choice applies only to this attachment. Database conflicts are handled separately."
+        }
+        I18nKey::ReviewInvalidRecord => {
+            "The record could not be parsed and has been retained. Reload or check the log."
+        }
+        I18nKey::ReviewUnavailable => "Not available for display yet",
+        I18nKey::ReviewAnnotations => "Annotations",
+        I18nKey::ReviewRecordedFileSize => "Size in local record",
+        I18nKey::ReviewRecordedHash => "Local hash at conflict detection",
+        I18nKey::ReviewSyncItems => "Pending items: {}",
+        I18nKey::ReviewFilePreviewNote => {
+            "PDF previews are not available yet. Unknown remote names and sizes do not mean the file is missing."
+        }
+        I18nKey::ReviewReferencesReadFailed => {
+            "Local reference information could not be read. Previous content is retained. Please reload."
+        }
+
+        I18nKey::ReviewMergeBusy => {
+            "A literature merge is already running in the background. Wait for it to finish, then reload."
+        }
+        I18nKey::ReviewMergeAcknowledged => "I confirm the merge and deletion actions above",
+        I18nKey::ReviewDuplicate => "Duplicate merge",
+        I18nKey::ReviewA => "Literature A",
+        I18nKey::ReviewB => "Literature B",
+        I18nKey::ReviewMaster => "Primary record",
+        I18nKey::ReviewUseAsMaster => "Use as primary",
+        I18nKey::ReviewMerge => "Merge selected records",
+        I18nKey::ReviewConfirmMerge => "Confirm merge",
+        I18nKey::ReviewMergeEffects => {
+            "Tags, folders, citations, notes and annotations move to the primary record. Ratings and reading status follow the existing merge rules. The duplicate moves to the library trash; unchecked attachments will be deleted."
+        }
+        I18nKey::ReviewMergeOmitted => {
+            "These unchecked attachments will move to the system trash and their attachment records will be deleted:"
+        }
+        I18nKey::ReviewMergeKeepAll => "All attachments will be kept",
+        I18nKey::ReviewMergePartial => {
+            "Some operations may have completed. There is no automatic rollback or retry. Close this view, inspect the library, then scan for duplicates again."
+        }
+        I18nKey::ReviewMergeChanged => {
+            "The current records or attachment choices could not be verified. Reload and review before confirming again. The merge has not started."
+        }
+        I18nKey::ReviewReload => "Reload",
+        I18nKey::ReviewMergeFailure => "Merge incomplete. Failed stage:",
+        I18nKey::ReviewRelations => "Move related data",
+        I18nKey::ReviewNoFieldDifferences => {
+            "Metadata matches; related content still needs confirmation"
+        }
+        I18nKey::ReviewComplexPlaceholder => {
+            "Note and annotation previews are not available yet. Existing migration rules apply when merging."
+        }
+        I18nKey::ReviewMembers => "{} records remaining in this group",
+        I18nKey::ReviewProcessing => "Processing",
+
+        I18nKey::ReviewSkip => "Skip item",
+        I18nKey::ReviewFailed => "Failed",
+
+        I18nKey::ReviewTitle => "Literature review",
+        I18nKey::ReviewBack => "Back to list",
+        I18nKey::ReviewDifferences => "Different fields",
+        I18nKey::ReviewFetched => "Fetched data",
+        I18nKey::ReviewUntitled => "Untitled",
+        I18nKey::ReviewEmpty => "None",
+        I18nKey::ReviewOnlyDifferences => "Differences only",
+        I18nKey::ReviewPreviewUnavailable => "Preview is not available yet",
+        I18nKey::ReviewMetadata => "Metadata comparison",
+        I18nKey::ReviewPending => "Pending",
+        I18nKey::ReviewComplete => "All comparisons in this session are complete",
+        I18nKey::ReviewSaveFailed => {
+            "Could not save. Your choices are retained. Check the log before retrying."
+        }
+
         I18nKey::SyncDocumentOpen => "PDF is open. Update deferred; close the document and retry.",
         I18nKey::SyncLegacyRecovery => {
             "The server for this legacy recovery record is unknown. Files are retained for inspection; overwriting the current server is disabled."
@@ -83,7 +166,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DoiImport => "DOI Import",
         I18nKey::ArXivImport => "ArXiv Import",
         I18nKey::DblpSearch => "DBLP Search",
-        I18nKey::DuplicateGroups => "Duplicate Groups",
         I18nKey::SyncConflicts => "Version Conflicts",
         I18nKey::NoDuplicatesFound => "No duplicates found",
         I18nKey::DuplicateSearch => "Find Duplicates",
@@ -156,7 +238,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Month => "Month",
         I18nKey::Day => "Day",
         I18nKey::Publisher => "Publisher",
-        I18nKey::Field => "Field",
         I18nKey::LocalData => "Local Data",
         I18nKey::RemoteData => "Remote Data",
         I18nKey::SubscriptionEditor => "Subscription Editor",
@@ -468,7 +549,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DataConsistentMsg => {
             "The fetched metadata is identical to the local data; no merge is required."
         }
-        I18nKey::LiteratureMergedTitle => "Literature Merged",
         I18nKey::LiteratureMergedMsg => {
             "The duplicate of \"{}\" is identical to the main literature and has been moved to trash."
         }
@@ -592,9 +672,9 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ShowAll => "Show All",
         I18nKey::Services => "Services",
 
-        I18nKey::AttachmentRestoring => "Restoring attachment file from remote...",
+        I18nKey::AttachmentDownloading => "Downloading attachment file from remote...",
         I18nKey::AttachmentPendingDownloadNotice => {
-            "Attachment is pending on-demand download; attempting instant restore"
+            "Attachment has a pending on-demand sync status"
         }
         I18nKey::AttachmentUnrecoverableMissingNotice => {
             "Remote object does not exist; file cannot be recovered"

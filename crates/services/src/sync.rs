@@ -8,6 +8,7 @@
 //! 通过注入的纯通知闭包发送 DataChanged / UiChanged，不依赖 GPUI。
 
 pub mod attachments;
+pub(crate) mod diagnostics;
 mod engine;
 pub(crate) mod error;
 mod landing;

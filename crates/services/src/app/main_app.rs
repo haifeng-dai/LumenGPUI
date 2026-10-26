@@ -16,10 +16,14 @@ mod data;
 mod files;
 mod library_backup;
 mod literature;
+mod merge;
+mod review;
 mod smart;
 mod subscription;
 
 pub use literature::{BatchRenameSaveError, BatchRenameSummary};
+pub use merge::{LiteratureMergeFailure, LiteratureMergeStage};
+pub use review::SyncConflictReferences;
 
 /// 主应用控制器
 ///
@@ -29,6 +33,8 @@ pub struct MainApp {
     pub sync_state: Arc<Mutex<SyncStateInner>>,
     /// OPS-001: 危险维护操作二次确认槽 (op_id, Instant)
     pub dangerous_op_confirm: Mutex<Option<(String, std::time::Instant)>>,
+    /// A background duplicate merge survives its UI session; a new session cannot overlap it.
+    duplicate_merge_lock: Mutex<()>,
     /// 应用配置
     pub config: Mutex<AppConfig>,
     /// 设置窗口的临时语言预览。只影响 UI 读取，绝不写入正式配置或同步候选。

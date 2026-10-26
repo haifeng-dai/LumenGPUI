@@ -387,12 +387,12 @@ pub(super) fn build_literature_menu(
                     hs.extend(sel_ids.clone());
                     hs
                 };
-                m = m.item(PopupMenuItem::new("ArXiv").on_click(move |_, _window, cx| {
+                m = m.item(PopupMenuItem::new("ArXiv").on_click(move |_, window, cx| {
                     if let Some(this) = this_weak_inner.upgrade() {
                         this.update(cx, |this, cx| {
                             let mut items = Vec::new();
                             items.extend(sel_ids_inner.clone());
-                            this.handle_batch_fetch_metadata(items, BatchSource::ArXiv, cx);
+                            this.handle_batch_fetch_metadata(items, BatchSource::ArXiv, window, cx);
                             this.close_menus(cx);
                         });
                     }
@@ -406,12 +406,17 @@ pub(super) fn build_literature_menu(
                     hs
                 };
                 m = m.item(
-                    PopupMenuItem::new("Crossref").on_click(move |_, _window, cx| {
+                    PopupMenuItem::new("Crossref").on_click(move |_, window, cx| {
                         if let Some(this) = this_weak_inner.upgrade() {
                             this.update(cx, |this, cx| {
                                 let mut items = Vec::new();
                                 items.extend(sel_ids_inner.clone());
-                                this.handle_batch_fetch_metadata(items, BatchSource::Doi, cx);
+                                this.handle_batch_fetch_metadata(
+                                    items,
+                                    BatchSource::Doi,
+                                    window,
+                                    cx,
+                                );
                                 this.close_menus(cx);
                             });
                         }
@@ -426,12 +431,17 @@ pub(super) fn build_literature_menu(
                     hs
                 };
                 m = m.item(
-                    PopupMenuItem::new("OpenAlex").on_click(move |_, _window, cx| {
+                    PopupMenuItem::new("OpenAlex").on_click(move |_, window, cx| {
                         if let Some(this) = this_weak_inner.upgrade() {
                             this.update(cx, |this, cx| {
                                 let mut items = Vec::new();
                                 items.extend(sel_ids_inner.clone());
-                                this.handle_batch_fetch_metadata(items, BatchSource::OpenAlex, cx);
+                                this.handle_batch_fetch_metadata(
+                                    items,
+                                    BatchSource::OpenAlex,
+                                    window,
+                                    cx,
+                                );
                                 this.close_menus(cx);
                             });
                         }

@@ -2,6 +2,91 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::ReviewConference => "Konferenz",
+        I18nKey::ReviewCustomFolder => "Benutzerordner",
+        I18nKey::ReviewCCFRank => "CCF-Einstufung",
+        I18nKey::ReviewJCRRank => "JCR-Quartil",
+        I18nKey::ReviewCASRank => "CAS-Kategorie",
+
+        I18nKey::ReviewApply => "Auswahl anwenden",
+        I18nKey::ReviewSelectSource => "Wählen Sie die gewünschte Quelle",
+        I18nKey::ReviewWholeRecord => {
+            "Die Auswahl gilt für den gesamten Eintrag einschließlich seines Löschstatus. Andere verknüpfte Einträge werden getrennt behandelt."
+        }
+        I18nKey::ReviewWholeFile => {
+            "Die Auswahl gilt nur für diesen Anhang. Datenbankkonflikte werden getrennt behandelt."
+        }
+        I18nKey::ReviewInvalidRecord => {
+            "Der Eintrag konnte nicht gelesen werden und bleibt erhalten. Laden Sie neu oder prüfen Sie das Protokoll."
+        }
+        I18nKey::ReviewUnavailable => "Anzeige noch nicht verfügbar",
+        I18nKey::ReviewAnnotations => "Anmerkungen",
+        I18nKey::ReviewRecordedFileSize => "Größe im lokalen Eintrag",
+        I18nKey::ReviewRecordedHash => "Lokaler Hash bei Konflikterkennung",
+        I18nKey::ReviewSyncItems => "Ausstehende Vorgänge: {}",
+        I18nKey::ReviewFilePreviewNote => {
+            "PDF-Vorschauen sind noch nicht verfügbar. Unbekannte entfernte Namen und Größen bedeuten nicht, dass die Datei fehlt."
+        }
+        I18nKey::ReviewReferencesReadFailed => {
+            "Lokale Verweise konnten nicht gelesen werden. Der vorherige Inhalt bleibt erhalten. Bitte neu laden."
+        }
+
+        I18nKey::ReviewMergeBusy => {
+            "Eine Zusammenführung läuft bereits im Hintergrund. Warten Sie auf den Abschluss und laden Sie dann neu."
+        }
+        I18nKey::ReviewMergeAcknowledged => {
+            "Ich bestätige die oben genannten Zusammenführungs- und Löschaktionen"
+        }
+        I18nKey::ReviewDuplicate => "Duplikate zusammenführen",
+        I18nKey::ReviewA => "Publikation A",
+        I18nKey::ReviewB => "Publikation B",
+        I18nKey::ReviewMaster => "Haupteintrag",
+        I18nKey::ReviewUseAsMaster => "Als Haupteintrag verwenden",
+        I18nKey::ReviewMerge => "Einträge zusammenführen",
+        I18nKey::ReviewConfirmMerge => "Zusammenführung bestätigen",
+        I18nKey::ReviewMergeEffects => {
+            "Tags, Ordner, Zitate, Notizen und Anmerkungen werden zum Haupteintrag übertragen. Bewertung und Lesestatus folgen den bisherigen Regeln. Das Duplikat wandert in den Bibliothekspapierkorb; nicht ausgewählte Anhänge werden gelöscht."
+        }
+        I18nKey::ReviewMergeOmitted => {
+            "Diese nicht ausgewählten Anhänge werden in den Systempapierkorb verschoben und ihre Einträge gelöscht:"
+        }
+        I18nKey::ReviewMergeKeepAll => "Alle Anhänge werden behalten",
+        I18nKey::ReviewMergePartial => {
+            "Einige Vorgänge können bereits abgeschlossen sein. Es gibt kein automatisches Zurücksetzen oder Wiederholen. Schließen Sie die Ansicht, prüfen Sie die Bibliothek und suchen Sie erneut nach Duplikaten."
+        }
+        I18nKey::ReviewMergeChanged => {
+            "Die Einträge oder die Anhangsauswahl konnten nicht geprüft werden. Laden und prüfen Sie die Daten erneut. Die Zusammenführung wurde nicht gestartet."
+        }
+        I18nKey::ReviewReload => "Neu laden",
+        I18nKey::ReviewMergeFailure => "Zusammenführung unvollständig. Fehlgeschlagener Schritt:",
+        I18nKey::ReviewRelations => "Verknüpfte Daten übertragen",
+        I18nKey::ReviewNoFieldDifferences => {
+            "Metadaten stimmen überein; verknüpfte Inhalte müssen bestätigt werden"
+        }
+        I18nKey::ReviewComplexPlaceholder => {
+            "Die Vorschau von Notizen und Anmerkungen ist noch nicht verfügbar. Es gelten die bisherigen Übertragungsregeln."
+        }
+        I18nKey::ReviewMembers => "{} Einträge in dieser Gruppe verbleibend",
+        I18nKey::ReviewProcessing => "Wird verarbeitet",
+
+        I18nKey::ReviewSkip => "Eintrag überspringen",
+        I18nKey::ReviewFailed => "Fehlgeschlagen",
+
+        I18nKey::ReviewTitle => "Literaturvergleich",
+        I18nKey::ReviewBack => "Zurück zur Liste",
+        I18nKey::ReviewDifferences => "Abweichende Felder",
+        I18nKey::ReviewFetched => "Abgerufene Daten",
+        I18nKey::ReviewUntitled => "Ohne Titel",
+        I18nKey::ReviewEmpty => "Keine",
+        I18nKey::ReviewOnlyDifferences => "Nur Unterschiede",
+        I18nKey::ReviewPreviewUnavailable => "Vorschau noch nicht verfügbar",
+        I18nKey::ReviewMetadata => "Metadatenvergleich",
+        I18nKey::ReviewPending => "Ausstehend",
+        I18nKey::ReviewComplete => "Alle Vergleiche dieser Sitzung sind abgeschlossen",
+        I18nKey::ReviewSaveFailed => {
+            "Speichern fehlgeschlagen. Ihre Auswahl bleibt erhalten. Prüfen Sie das Protokoll vor einem erneuten Versuch."
+        }
+
         I18nKey::SyncDocumentOpen => {
             "PDF ist geöffnet. Aktualisierung zurückgestellt; Dokument schließen und erneut versuchen."
         }
@@ -87,7 +172,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DoiImport => "DOI Import",
         I18nKey::ArXivImport => "ArXiv Import",
         I18nKey::DblpSearch => "DBLP Suche",
-        I18nKey::DuplicateGroups => "Duplicate Groups",
         I18nKey::SyncConflicts => "Version Conflicts",
         I18nKey::NoDuplicatesFound => "No duplicates found",
         I18nKey::DuplicateSearch => "Duplikate suchen",
@@ -162,7 +246,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Month => "Monat",
         I18nKey::Day => "Tag",
         I18nKey::Publisher => "Verlag",
-        I18nKey::Field => "Feld",
         I18nKey::LocalData => "Lokale Daten",
         I18nKey::RemoteData => "Remote-Daten",
         I18nKey::SubscriptionEditor => "Abonnement-Editor",
@@ -470,7 +553,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DataConsistentMsg => {
             "Die abgerufenen Metadaten sind identisch mit den lokalen Daten. Keine Zusammenführung erforderlich."
         }
-        I18nKey::LiteratureMergedTitle => "Literatur zusammengeführt",
         I18nKey::LiteratureMergedMsg => {
             "Das Duplikat von \"{}\" ist identisch mit der Hauptliteratur und wurde in den Papierkorb verschoben."
         }
@@ -606,11 +688,11 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
 
-        I18nKey::AttachmentRestoring => {
-            "Anhangsdatei wird aus dem Remote-Speicher wiederhergestellt..."
+        I18nKey::AttachmentDownloading => {
+            "Anhangsdatei wird aus dem Remotespeicher heruntergeladen..."
         }
         I18nKey::AttachmentPendingDownloadNotice => {
-            "Anhang wartet auf On-Demand-Download; Sofortwiederherstellung wird versucht"
+            "Für den Anhang liegt ein ausstehender On-Demand-Synchronisierungsstatus vor"
         }
         I18nKey::AttachmentUnrecoverableMissingNotice => {
             "Remote-Objekt existiert nicht; Datei kann nicht wiederhergestellt werden"

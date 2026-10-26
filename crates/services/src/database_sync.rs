@@ -6,12 +6,13 @@ mod conflict;
 mod validation;
 
 use crate::sync::SyncError;
-use crate::sync::error::{error_category, failure};
+use crate::sync::diagnostics::{error_details, error_message};
+use crate::sync::error::failure;
 use crate::sync::progress::{DatabaseSyncStatus, SyncStateInner};
 use anyhow::Result;
 use conflict::{UploadOne, apply_upload_outcome, decide_download};
 use database::{Database, LocalDirtyRecord, MySqlManager};
-use log::{info, warn};
+use log::warn;
 use models::sync::{DatabaseSyncSummary, RemoteRecord, SyncEntityType};
 use sha2::{Digest, Sha256};
 use std::{future::Future, sync::Arc, time::Instant};
@@ -42,12 +43,22 @@ impl SyncLogContext {
     fn event(&self, stage: &str, event: &str, fields: &str) {
         let elapsed_ms = self.started_at.elapsed().as_millis();
         if fields.is_empty() {
-            info!(
+            log::log!(
+                if event == "failed" {
+                    log::Level::Error
+                } else {
+                    log::Level::Info
+                },
                 "[Sync][run={}][stage={stage}] event={event} elapsed_ms={elapsed_ms}",
                 self.run_id
             );
         } else {
-            info!(
+            log::log!(
+                if event == "failed" {
+                    log::Level::Error
+                } else {
+                    log::Level::Info
+                },
                 "[Sync][run={}][stage={stage}] event={event} elapsed_ms={elapsed_ms} {fields}",
                 self.run_id
             );
@@ -61,16 +72,6 @@ impl SyncLogContext {
             self.run_id
         );
     }
-}
-
-fn invalid_record_detail(error: &anyhow::Error) -> Option<String> {
-    for cause in error.chain() {
-        let text = cause.to_string();
-        if let Some(pos) = text.find("invalid_remote_record") {
-            return Some(text[pos..].trim().to_string());
-        }
-    }
-    None
 }
 
 fn should_log_upload_progress(completed: usize, elapsed: Duration) -> bool {
@@ -98,14 +99,11 @@ where
                 match &result {
                     Ok(_) => context.event(stage, "complete", &fields()),
                     Err(error) => {
-                        let category = error_category(error);
-                        let detail = invalid_record_detail(error)
-                            .map(|d| format!(" {d}"))
-                            .unwrap_or_default();
+                        let details = error_details(error);
                         context.event(
                             stage,
                             "failed",
-                            &format!("{} operation={stage} error_category={category}{detail}", fields()),
+                            &format!("{} operation={stage} {details}", fields()),
                         );
                     }
                 }
@@ -254,7 +252,10 @@ impl DatabaseSyncService {
             let mysql = self.mysql.clone();
             crate::runtime::RUNTIME.spawn(async move {
                 if let Err(error) = mysql.disconnect_retired_pools().await {
-                    log::error!("MySQL: failed to disconnect retired pools: {error}");
+                    log::error!(
+                        "MySQL: failed to disconnect retired pools: {}",
+                        error_details(&error)
+                    );
                 }
             });
         }
@@ -296,7 +297,10 @@ impl DatabaseSyncService {
         let needs_setup = match self.needs_setup() {
             Ok(pending) => pending,
             Err(error) => {
-                log::error!("Database sync setup state read failed: {error:#}");
+                log::error!(
+                    "Database sync setup state read failed: {}",
+                    error_details(&error)
+                );
                 self.set_status(DatabaseSyncStatus::Error(error.to_string()));
                 return Err(error);
             }
@@ -307,7 +311,11 @@ impl DatabaseSyncService {
             match self.download_from_remote(&context).await {
                 Ok(value) => result.download = Some(value),
                 Err(error) => {
-                    warn!("database sync download failed: {error:#}");
+                    context.event(
+                        "remote_download",
+                        "failed",
+                        &format!("operation=download_round {}", error_details(&error)),
+                    );
                     result.failure = Some(failure("download", &error));
                     result.remote_missing =
                         SyncError::from_error(&error) == SyncError::RemoteRecordMissing;
@@ -321,7 +329,11 @@ impl DatabaseSyncService {
                         result.upload = Some(value);
                     }
                     Err(error) => {
-                        warn!("database sync upload failed: {error}");
+                        context.event(
+                            "remote_upload",
+                            "failed",
+                            &format!("operation=upload_round {}", error_details(&error)),
+                        );
                         result.failure = Some(failure("upload", &error));
                         result.failures += 1;
                     }
@@ -332,7 +344,10 @@ impl DatabaseSyncService {
         let persistent = match self.persist_round_summary(&result) {
             Ok(count) => count,
             Err(error) => {
-                log::error!("Database sync finalization failed: {error:#}");
+                log::error!(
+                    "Database sync finalization failed: {}",
+                    error_details(&error)
+                );
                 self.set_status(DatabaseSyncStatus::Error(error.to_string()));
                 return Err(error);
             }
@@ -369,7 +384,10 @@ impl DatabaseSyncService {
         match &restored {
             Ok(status) => self.set_status(status.clone()),
             Err(error) => {
-                log::error!("Database sync state restoration failed: {error:#}");
+                log::error!(
+                    "Database sync state restoration failed: {}",
+                    error_details(error)
+                );
                 self.set_status(DatabaseSyncStatus::Error(error.to_string()));
             }
         }
@@ -461,7 +479,7 @@ impl DatabaseSyncService {
             Err(error) => context.event(
                 "database_setup",
                 "failed",
-                &format!("operation={phase} error_category={}", error_category(error)),
+                &format!("operation={phase} {}", error_details(error)),
             ),
         }
         let summary = DatabaseSyncSummary {
@@ -474,7 +492,10 @@ impl DatabaseSyncService {
             ..Default::default()
         };
         if let Err(save_error) = self.save_summary(summary) {
-            log::error!("Database setup summary could not be saved: {save_error:#}");
+            log::error!(
+                "Database setup summary could not be saved: {}",
+                error_details(&save_error)
+            );
             if result.is_ok() {
                 self.set_status(DatabaseSyncStatus::Error(save_error.to_string()));
                 return Err(save_error);
@@ -566,6 +587,7 @@ impl DatabaseSyncService {
         let mut last_progress = Instant::now();
         for record in records {
             let entity_type = record.entity.as_str();
+            let entity_key = error_message(models::sync::canonical_key(&record.key));
             match self.upload_one(mysql, record, context).await {
                 Ok(UploadOne::Uploaded) => result.uploaded += 1,
                 Ok(UploadOne::Superseded) => {
@@ -578,8 +600,8 @@ impl DatabaseSyncService {
                         "remote_upload",
                         "failed",
                         &format!(
-                            "operation=upload_one entity_type={entity_type} error_category={}",
-                            error_category(&error)
+                            "operation=upload_one entity_type={entity_type} entity_key={entity_key} {}",
+                            error_details(&error)
                         ),
                     );
                     result
@@ -739,14 +761,11 @@ impl DatabaseSyncService {
         )
         .await
         .inspect_err(|error| {
-            let category = error_category(error);
-            let detail = invalid_record_detail(error)
-                .map(|value| format!(" {value}"))
-                .unwrap_or_default();
+            let details = error_details(error);
             context.event(
                 "remote_download",
                 "failed",
-                &format!("operation=sqlite_apply_remote_batch error_category={category}{detail}"),
+                &format!("operation=sqlite_apply_remote_batch {details}"),
             );
         })?;
         let (applied, conflicts) = match &result {

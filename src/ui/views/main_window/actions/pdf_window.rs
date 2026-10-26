@@ -80,12 +80,6 @@ impl super::super::MainWindow {
         };
 
         let lang = self.app.current_language();
-        show_notification(
-            NotificationType::Info,
-            t(I18nKey::AttachmentRestoring, lang).to_string(),
-            cx,
-        );
-
         let app = self.app.clone();
         let att_id = att.id.clone();
         let lit_clone = lit.clone();

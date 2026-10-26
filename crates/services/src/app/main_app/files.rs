@@ -184,8 +184,8 @@ impl MainApp {
         info!("MainApp: 删除附件文件 (id={id}, name='{}')", att.file_name);
         let path = att.file_path;
         self.op_notify(|| {
-            if let Err(e) = self.file_manager.trash_file(&path) {
-                warn!("文件系统: 移入回收站失败 [{}]: {e}", path);
+            if Path::new(&path).try_exists()? {
+                self.file_manager.trash_file(&path)?;
             }
             self.db.delete_attachment(id)?;
             Ok(())

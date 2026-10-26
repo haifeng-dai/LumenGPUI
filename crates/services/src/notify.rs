@@ -28,6 +28,8 @@ pub enum RefreshMsg {
     DataChanged,
     /// UI 状态变更（仅触发 cx.notify，无需刷新 DB）
     UiChanged,
+    /// 用户打开附件时，已确认即将发起实际远端下载
+    AttachmentDownloadStarted,
     /// 附件打开流程的诊断/错误上行（由 `AttachmentOpenNotice` 携带脱敏枚举）
     AttachmentOpenNotice(AttachmentOpenNotice),
 }

@@ -261,3 +261,63 @@ async fn loopback_two_clients_preserve_bytes_under_create_update_delete_races() 
         DeleteObjectResult::AlreadyAbsent
     );
 }
+
+#[tokio::test]
+async fn loopback_list_failure_keeps_http_context_and_truncated_body_source_chain() {
+    for (response, status) in [
+        (
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            503,
+        ),
+        (
+            "HTTP/1.1 207 Multi-Status\r\nContent-Length: 4096\r\nContent-Type: application/xml\r\nConnection: close\r\n\r\n<incomplete",
+            207,
+        ),
+    ] {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let mut chunk = [0; 2048];
+                let n = stream.read(&mut chunk).await.unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&chunk[..n]);
+            }
+            assert!(request.starts_with(b"PROPFIND "));
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+        });
+        let backend = WebDavBackend {
+            client: Client::builder()
+                .no_proxy()
+                .timeout(std::time::Duration::from_secs(5))
+                .build()
+                .unwrap(),
+            config: RwLock::new(WebDavConfig {
+                enabled: true,
+                endpoint: endpoint.clone(),
+                username: "test".into(),
+                password: "test-password".into(),
+                remote_path: "diagnostics".into(),
+            }),
+        };
+        let error = backend.list_objects().await.unwrap_err();
+        server.await.unwrap();
+        let full = format!("{error:#}");
+        assert!(full.contains(&endpoint));
+        assert!(full.contains("PROPFIND"));
+        assert!(full.contains(&format!("status={status}")));
+        assert!(!full.contains("test-password"));
+        if status == 207 {
+            assert!(error.chain().count() >= 3, "{full}");
+            assert!(
+                error.chain().any(|cause| cause.is::<reqwest::Error>()),
+                "{full}"
+            );
+        }
+    }
+}

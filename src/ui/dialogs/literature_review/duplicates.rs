@@ -1,0 +1,361 @@
+mod view;
+
+use super::{fields::ComparisonField, metadata, open_review_dialog};
+use gpui::{App, ScrollHandle, Window, prelude::*};
+use i18n::{I18nKey, Language, t, tf};
+use models::Literature;
+use services::app::{LiteratureMergeFailure, LiteratureMergeStage, MainApp};
+use std::{collections::HashSet, sync::Arc};
+
+struct Pair {
+    left: Literature,
+    right: Literature,
+    fields: Vec<ComparisonField>,
+    master_right: bool,
+    keep: HashSet<String>,
+    confirming: bool,
+    acknowledged: bool,
+}
+
+impl Pair {
+    fn new(left: Literature, right: Literature, lang: Language) -> Self {
+        let fields = metadata::fields(&left, &right, lang);
+        let keep = left
+            .attachments
+            .iter()
+            .chain(&right.attachments)
+            .filter(|a| !a.is_deleted)
+            .map(|a| a.id.clone())
+            .collect();
+        Self {
+            left,
+            right,
+            fields,
+            master_right: false,
+            keep,
+            confirming: false,
+            acknowledged: false,
+        }
+    }
+
+    fn master_and_source(&self) -> (&Literature, &Literature) {
+        if self.master_right {
+            (&self.right, &self.left)
+        } else {
+            (&self.left, &self.right)
+        }
+    }
+}
+
+struct Group {
+    id: String,
+    title: String,
+    members: Vec<Literature>,
+    pair: Option<Pair>,
+    error: Option<LiteratureMergeFailure>,
+}
+
+impl Group {
+    fn advance(&mut self, merged: Literature, source_id: &str) {
+        self.members
+            .retain(|lit| lit.id != merged.id && lit.id != source_id);
+        self.members.insert(0, merged);
+        self.pair = None;
+        self.error = None;
+    }
+
+    fn blocked(&self) -> bool {
+        self.error.is_some_and(|e| e.may_have_changes)
+    }
+}
+
+struct DuplicateReview {
+    app: Arc<MainApp>,
+    groups: Vec<Group>,
+    selected: Option<String>,
+    running: Option<String>,
+    only_differences: bool,
+    list_scroll: ScrollHandle,
+    detail_scroll: ScrollHandle,
+}
+
+pub(crate) fn open_duplicate_review(
+    app: Arc<MainApp>,
+    groups: Vec<Vec<Literature>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let lang = app.current_language();
+    let groups = groups
+        .into_iter()
+        .filter(|g| g.len() >= 2)
+        .map(|mut members| {
+            // Deterministic primary suggestion; it is displayed and can be changed before confirmation.
+            members.sort_by(|a, b| {
+                b.attachments
+                    .len()
+                    .cmp(&a.attachments.len())
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            Group {
+                id: members[0].id.clone(),
+                title: members[0].title.clone(),
+                members,
+                pair: None,
+                error: None,
+            }
+        })
+        .collect();
+    let view = cx.new(|_| DuplicateReview {
+        app,
+        groups,
+        selected: None,
+        running: None,
+        only_differences: true,
+        list_scroll: ScrollHandle::new(),
+        detail_scroll: ScrollHandle::new(),
+    });
+    open_review_dialog(view, lang, window, cx);
+}
+
+impl DuplicateReview {
+    fn prepare_pair(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(group) = self.groups.iter_mut().find(|g| g.id == id) else {
+            return;
+        };
+        if group.blocked() {
+            return;
+        }
+        if group.pair.is_none() && group.members.len() >= 2 {
+            let result = self
+                .app
+                .literature_for_review(&group.members[0].id)
+                .and_then(|left| {
+                    self.app
+                        .literature_for_review(&group.members[1].id)
+                        .map(|right| (left, right))
+                });
+            match result {
+                Ok((left, right)) => {
+                    group.pair = Some(Pair::new(left, right, self.app.current_language()));
+                    group.error = None;
+                }
+                Err(error) => {
+                    log::error!("Could not load duplicate pair: {error:#}");
+                    group.error = Some(LiteratureMergeFailure {
+                        stage: LiteratureMergeStage::Check,
+                        may_have_changes: false,
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn merge(&mut self, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some(group) = self
+            .groups
+            .iter_mut()
+            .find(|g| Some(&g.id) == self.selected.as_ref())
+        else {
+            return;
+        };
+        if group.blocked() || group.error.is_some() {
+            return;
+        }
+        let Some(pair) = group
+            .pair
+            .as_mut()
+            .filter(|p| p.confirming && p.acknowledged)
+        else {
+            return;
+        };
+        let (master, source) = pair.master_and_source();
+        let merged = metadata::apply_to(master, &pair.left, &pair.right, &pair.fields);
+        let (master, source, keep) = (master.clone(), source.clone(), pair.keep.clone());
+        pair.confirming = false;
+        let id = group.id.clone();
+        self.running = Some(id.clone());
+        let app = self.app.clone();
+        let lang = app.current_language();
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            // Domain work completes independently of whether this view stays open.
+            let source_id = source.id.clone();
+            let source_title = source.title.clone();
+            let result = crate::RUNTIME
+                .spawn_blocking(move || {
+                    app.merge_duplicate_literature(&master, &source, merged, &keep)
+                })
+                .await
+                .unwrap_or_else(|error| {
+                    log::error!("Duplicate merge task interrupted: {error}");
+                    Err(LiteratureMergeFailure {
+                        stage: LiteratureMergeStage::Interrupted,
+                        may_have_changes: true,
+                    })
+                });
+            let message = match &result {
+                Ok(_) => (
+                    gpui_component::notification::NotificationType::Success,
+                    tf(I18nKey::LiteratureMergedMsg, lang, &[&source_title]),
+                ),
+                Err(error) => (
+                    gpui_component::notification::NotificationType::Error,
+                    failure_text(*error, lang),
+                ),
+            };
+            let _ = view.update(cx, |view, cx| {
+                view.running = None;
+                if let Some(group) = view.groups.iter_mut().find(|g| g.id == id) {
+                    match result {
+                        Ok(merged) => group.advance(merged, &source_id),
+                        Err(error) => group.error = Some(error),
+                    }
+                }
+                view.groups.retain(|g| g.members.len() >= 2);
+                if !view
+                    .groups
+                    .iter()
+                    .any(|g| Some(&g.id) == view.selected.as_ref())
+                {
+                    view.selected = None;
+                }
+                if let Some(id) = view.selected.clone() {
+                    view.prepare_pair(&id, cx);
+                }
+                cx.notify();
+            });
+            cx.update(|cx| crate::ui::notification::show_notification(message.0, message.1, cx));
+        })
+        .detach();
+    }
+
+    fn edit_pair(&mut self, edit: impl FnOnce(&mut Pair), cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
+        if let Some(group) = self
+            .groups
+            .iter_mut()
+            .find(|g| Some(&g.id) == self.selected.as_ref())
+            && !group.blocked()
+            && group.error.is_none()
+            && let Some(pair) = &mut group.pair
+        {
+            edit(pair);
+            pair.confirming = false;
+            pair.acknowledged = false;
+            cx.notify();
+        }
+    }
+}
+
+fn failure_text(error: LiteratureMergeFailure, lang: Language) -> String {
+    if error.stage == LiteratureMergeStage::Busy {
+        return t(I18nKey::ReviewMergeBusy, lang).to_string();
+    }
+    if !error.may_have_changes {
+        return t(I18nKey::ReviewMergeChanged, lang).to_string();
+    }
+    let stage = match error.stage {
+        LiteratureMergeStage::Check | LiteratureMergeStage::Reload => I18nKey::ReviewReload,
+        LiteratureMergeStage::Attachments => I18nKey::Attachment,
+        LiteratureMergeStage::Metadata => I18nKey::Save,
+        LiteratureMergeStage::Relations => I18nKey::ReviewRelations,
+        LiteratureMergeStage::RetireSource => I18nKey::Trash,
+        LiteratureMergeStage::Interrupted | LiteratureMergeStage::Busy => I18nKey::ReviewProcessing,
+    };
+    format!(
+        "{} {}\n{}",
+        t(I18nKey::ReviewMergeFailure, lang),
+        t(stage, lang),
+        t(I18nKey::ReviewMergePartial, lang)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use models::{
+        LiteratureType,
+        constructors::{create_attachment, create_literature},
+    };
+
+    #[test]
+    fn primary_identity_and_field_sources_are_independent_and_all_attachments_start_retained() {
+        let mut a = create_literature(
+            uuid::Uuid::new_v4().to_string(),
+            "A",
+            LiteratureType::Article,
+        );
+        let mut b = create_literature(
+            uuid::Uuid::new_v4().to_string(),
+            "B",
+            LiteratureType::Article,
+        );
+        for lit in [&mut a, &mut b] {
+            lit.attachments.push(create_attachment(
+                uuid::Uuid::new_v4().to_string(),
+                lit.id.clone(),
+                String::new(),
+                "same.pdf".into(),
+                100,
+            ));
+        }
+        let mut pair = Pair::new(a, b, Language::En);
+        assert_eq!(pair.keep.len(), 2);
+        assert!(!pair.confirming && !pair.acknowledged);
+        pair.master_right = true;
+        let (master, source) = pair.master_and_source();
+        assert_eq!(master.id, pair.right.id);
+        assert_eq!(source.id, pair.left.id);
+        let merged = metadata::apply_to(master, &pair.left, &pair.right, &pair.fields);
+        assert_eq!(merged.id, pair.right.id);
+        assert_eq!(merged.title, pair.left.title);
+        assert_eq!(merged.attachments, pair.right.attachments);
+    }
+
+    #[test]
+    fn three_member_group_keeps_stable_list_identity_and_uses_the_reloaded_primary() {
+        let a = create_literature(
+            uuid::Uuid::new_v4().to_string(),
+            "A",
+            LiteratureType::Article,
+        );
+        let b = create_literature(
+            uuid::Uuid::new_v4().to_string(),
+            "B",
+            LiteratureType::Article,
+        );
+        let c = create_literature(
+            uuid::Uuid::new_v4().to_string(),
+            "C",
+            LiteratureType::Article,
+        );
+        let mut group = Group {
+            id: a.id.clone(),
+            title: a.title.clone(),
+            members: vec![a.clone(), b.clone(), c.clone()],
+            pair: None,
+            error: None,
+        };
+        let mut saved_b = b.clone();
+        saved_b.title = "Reloaded merged title".into();
+        saved_b.version = 8;
+        group.advance(saved_b.clone(), &a.id);
+        assert_eq!(group.id, a.id);
+        assert_eq!(group.title, a.title);
+        assert_eq!(group.members, vec![saved_b.clone(), c.clone()]);
+        let next_pair = Pair::new(
+            group.members[0].clone(),
+            group.members[1].clone(),
+            Language::En,
+        );
+        assert_eq!(next_pair.left, saved_b);
+        assert_eq!(next_pair.right, c);
+    }
+}

@@ -171,7 +171,9 @@ impl SubscriptionPanel {
             .py_0p5()
             .mx_2()
             .rounded_md()
-            .hover(move |s| s.bg(theme_hover.primary.opacity(0.15)))
+            .when(!is_selected, move |s| {
+                s.hover(move |s| s.bg(theme_hover.primary.opacity(0.15)))
+            })
             .when(is_selected, move |s| {
                 s.bg(theme_selected.primary)
                     .text_color(theme_selected.primary_foreground)
@@ -264,6 +266,23 @@ impl Render for SubscriptionPanel {
             .border_r_1()
             .border_color(cx.theme().sidebar_border)
             .relative()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(main_window) = this.parent_view.upgrade() {
+                        let position = event.position;
+                        main_window.update(cx, |main_window, cx| {
+                            main_window.show_context_menu(
+                                position,
+                                ContextMenuType::Subscription(None),
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                }),
+            )
             .child({
                 let all_subs_feed = feeds.iter().find(|f| f.id == models::ids::FEED_ALL);
                 let unread_feed = feeds.iter().find(|f| f.id == models::ids::FEED_UNREAD);

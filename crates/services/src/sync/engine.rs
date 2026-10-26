@@ -9,7 +9,7 @@
 //! `notify_data` 仅发 `DataChanged`（与 `MainApp::data_changed_notify` 语义一致，
 //! 不再顺带 `request_sync`，避免同步成功后无限重触发）。
 
-use super::error::error_category as sync_error_category;
+use super::diagnostics::error_details;
 use crate::database_sync::{DatabaseSetupDirection, DatabaseSyncService, DatabaseSyncTarget};
 use crate::runtime::RUNTIME;
 use crate::sync::SyncError;
@@ -73,7 +73,11 @@ impl SyncRunLog {
                 self.run_id
             )
         };
-        info!("{line}");
+        if event == "failed" {
+            error!("{line}");
+        } else {
+            info!("{line}");
+        }
         #[cfg(test)]
         if let Some(recorded) = &self.recorded
             && let Ok(mut entries) = recorded.lock()
@@ -219,6 +223,7 @@ impl SyncService {
         sync_state: Arc<std::sync::Mutex<SyncStateInner>>,
         notify_ui: Arc<dyn Fn() + Send + Sync>,
         notify_data: Arc<dyn Fn() + Send + Sync>,
+        notify_download_started: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(Self, mpsc::Receiver<()>)> {
         info!("存储管理: 正在初始化同步协调器...");
         let db = Arc::new(Database::new(config.get_database_path())?);
@@ -231,12 +236,17 @@ impl SyncService {
 
         if let Err(error) = select_file_target(&db, backend_name, backend_config_json) {
             db.set_sync_meta("active_file_target", "")?;
-            error!("Invalid configured file target: {error:#}");
+            error!("Invalid configured file target: {}", error_details(&error));
         }
         let backend = file::create_backend(backend_name, backend_config_json);
 
-        let file_sync =
-            FileSyncService::new(db.clone(), file_manager.clone(), backend, notify_ui.clone());
+        let file_sync = FileSyncService::new(
+            db.clone(),
+            file_manager.clone(),
+            backend,
+            notify_ui.clone(),
+            notify_download_started,
+        );
         file_sync.set_on_demand(on_demand);
 
         let manager = Arc::new(database::MySqlManager::new(config.database.clone()));
@@ -635,7 +645,7 @@ impl SyncService {
                 self.enqueue_automatic(true);
             }
             if let Err(error) = &result {
-                error!("Sync operation failed: {error:#}");
+                error!("Sync operation failed: {}", error_details(error));
             }
             let _ = request
                 .completion
@@ -742,11 +752,28 @@ impl SyncService {
             st.file_sync_status = FileSyncStatus::Syncing;
         }
         (self.notify_ui)();
-        let status = match self.file_sync.sync_file_round().await {
+        let status = match self.file_sync.sync_file_round(&run_log.run_id).await {
             Ok(summary) => {
+                if let FilePreflight::Error(error) = &summary.preflight {
+                    run_log.event(
+                        "preflight",
+                        "failed",
+                        &format!(
+                            "operation=preflight {}",
+                            error_details(&anyhow::anyhow!(error.clone()))
+                        ),
+                    );
+                }
+                let event = if summary.failed > 0
+                    || matches!(&summary.preflight, FilePreflight::Error(_))
+                {
+                    "failed"
+                } else {
+                    "complete"
+                };
                 run_log.event(
                     "file",
-                    "complete",
+                    event,
                     &format!(
                         "uploaded={} downloaded={} deleted={} skipped={} waiting={} pending={} conflicts={} unknown={} unrecoverable={} failed={}",
                         summary.uploaded,
@@ -767,10 +794,7 @@ impl SyncService {
                 run_log.event(
                     "file",
                     "failed",
-                    &format!(
-                        "operation=attachment_round error_category={}",
-                        sync_error_category(&error)
-                    ),
+                    &format!("operation=attachment_round {}", error_details(&error)),
                 );
                 let round = FileRoundSummary {
                     failure: Some(super::error::failure("file", &error)),
@@ -820,7 +844,7 @@ impl SyncService {
         let persistent_file_conflicts = match self.count_persistent_file_conflicts(round) {
             Ok(count) => count,
             Err(error) => {
-                error!("File sync state read failed: {error:#}");
+                error!("File sync state read failed: {}", error_details(&error));
                 let status = FileSyncStatus::Error(FileSyncErrorKind::StateReadFailed);
                 if let Ok(mut state) = self.sync_state.lock() {
                     state.file_sync_status = status.clone();
@@ -849,10 +873,7 @@ impl SyncService {
                 run_log.event(
                     "summary_persist",
                     "failed",
-                    &format!(
-                        "operation=summary_persist error_category={}",
-                        sync_error_category(&error)
-                    ),
+                    &format!("operation=summary_persist {}", error_details(&error)),
                 );
                 FileSyncStatus::Error(FileSyncErrorKind::SummaryPersistFailed)
             }
@@ -908,7 +929,10 @@ impl SyncService {
         let status = match &restored {
             Ok(status) => status.clone(),
             Err(error) => {
-                error!("File sync state restoration failed: {error:#}");
+                error!(
+                    "File sync state restoration failed: {}",
+                    error_details(error)
+                );
                 FileSyncStatus::Error(FileSyncErrorKind::StateReadFailed)
             }
         };
@@ -980,18 +1004,17 @@ impl SyncService {
             unrecoverable_missing: 0,
             problems: Vec::new(),
         };
-        run_log.event(
-            "setup",
-            "failed",
-            &format!("error_category={}", sync_error_category(error)),
-        );
+        run_log.event("setup", "failed", &error_details(error));
         if let Err(error) = self.persist_file_sync_summary(
             &run_log.run_id,
             &round,
             &FileSyncStatus::InitializationRequired,
             Some("setup_required"),
         ) {
-            error!("File setup failure summary could not be saved: {error:#}");
+            error!(
+                "File setup failure summary could not be saved: {}",
+                error_details(&error)
+            );
         }
     }
 
@@ -1491,11 +1514,13 @@ mod tests {
         let file_manager = LocalFileManager::new(&dir).unwrap();
         let notify_ui: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let notify_data: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let notify_download_started: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let file_sync = FileSyncService::new(
             db.clone(),
             file_manager.clone(),
             Box::new(file::noop::NoopBackend),
             notify_ui.clone(),
+            notify_download_started,
         );
         let sync_state = Arc::new(std::sync::Mutex::new(SyncStateInner::new()));
         let database_sync = DatabaseSyncService::new(
@@ -1583,8 +1608,14 @@ mod tests {
         db.set_sync_meta("active_file_target", "flib-1").unwrap();
         let file_manager = LocalFileManager::new(attachments_dir).unwrap();
         let backend = file::create_backend("noop", "");
-        let file_sync =
-            FileSyncService::new(db.clone(), file_manager.clone(), backend, notify.clone());
+        let notify_download_started: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let file_sync = FileSyncService::new(
+            db.clone(),
+            file_manager.clone(),
+            backend,
+            notify.clone(),
+            notify_download_started,
+        );
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
         SyncService {
             db: db.clone(),
@@ -2008,6 +2039,31 @@ mod tests {
     }
 
     // ---------- D：日志阶段与 run_id ----------
+
+    #[test]
+    fn failed_run_logs_full_redacted_cause_before_generic_ui_mapping() {
+        let (log, recorder) = SyncRunLog::with_recorder();
+        let error = anyhow::anyhow!("HTTP 502 upstream unavailable password=hidden-secret")
+            .context("file operation=list_objects backend=webdav");
+        log.event("file", "failed", &super::error_details(&error));
+        let entries = recorder.lock().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].contains(&format!("run={}", log.run_id)));
+        for detail in [
+            "stage=file",
+            "event=failed",
+            "operation=list_objects",
+            "HTTP 502",
+            "error_category=unknown",
+        ] {
+            assert!(entries[0].contains(detail), "{}", entries[0]);
+        }
+        assert!(!entries[0].contains("hidden-secret"));
+        assert_eq!(
+            SyncError::from_error(&anyhow::anyhow!(SyncError::FileSyncIncomplete)),
+            SyncError::FileSyncIncomplete
+        );
+    }
 
     #[test]
     fn run_log_events_share_run_id_across_attachment_stages() {

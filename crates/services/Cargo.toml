@@ -1,6 +1,6 @@
 [package]
 name = "services"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 
 [dependencies]
@@ -10,6 +10,7 @@ parser = { workspace = true }
 anyhow = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
+regex = "1.12.2"
 serde = { workspace = true, features = ["derive"] }
 reqwest = { workspace = true, features = ["json", "stream", "default-tls"] }
 phf = { version = "0.14", features = ["macros"] }

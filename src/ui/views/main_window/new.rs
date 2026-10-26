@@ -13,7 +13,7 @@ use crate::ui::{
     },
 };
 use gpui::{AppContext, Entity, KeyBinding, ReadGlobal, Window, px};
-use i18n::t;
+use i18n::{I18nKey, t};
 use services::notify::RefreshMsg;
 use services::{app::MainApp, sync::FileSyncStatus};
 use std::sync::Arc;
@@ -46,7 +46,7 @@ impl super::MainWindow {
         };
         if let Some((category, text)) = notice {
             if !has_details && self.last_attach_error.as_deref() != Some(category) {
-                show_notification(NotificationType::Error, text, cx);
+                show_notification(NotificationType::Warning, text, cx);
                 self.last_attach_error = Some(category.to_owned());
             }
         } else {
@@ -86,7 +86,7 @@ impl super::MainWindow {
                     })
                     .collect();
                 if !details.is_empty() {
-                    show_notification(NotificationType::Error, details.join("\n\n"), cx);
+                    show_notification(NotificationType::Warning, details.join("\n\n"), cx);
                 }
                 self.last_attachment_problems = current;
             }
@@ -223,6 +223,16 @@ impl super::MainWindow {
                                 this.notify_attachment_sync_errors(cx);
                             });
                         }
+                        Ok(RefreshMsg::AttachmentDownloadStarted) => {
+                            let _ = this_weak.update(&mut cx, |this, cx| {
+                                let lang = this.app.current_language();
+                                show_notification(
+                                    NotificationType::Info,
+                                    t(I18nKey::AttachmentDownloading, lang).to_string(),
+                                    cx,
+                                );
+                            });
+                        }
                         Ok(RefreshMsg::AttachmentOpenNotice(notice)) => {
                             // 翻译只发生在 UI 层，使用接收事件时的当前语言；
                             // 每次打开动作最多一个 issue/error Toast，不经 UiChanged 重复弹出。
@@ -276,14 +286,12 @@ impl super::MainWindow {
             pdf_window_handle: None,
             tag_selector: None,
             pending_imports: Vec::new(),
-            pending_compares: Vec::new(),
             pending_selectors: Vec::new(),
             bounds_subscription: None,
             close_subscription: None,
             self_handle,
             fetch_dialog: None,
             subscription_dialog: None,
-            duplicate_dialog: None,
             last_attach_error: None,
             last_attachment_problems: std::collections::HashSet::new(),
             toast_overlay: cx.new(|cx| ToastOverlay::new(window, cx)),

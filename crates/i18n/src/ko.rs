@@ -2,6 +2,87 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::ReviewConference => "학회",
+        I18nKey::ReviewCustomFolder => "사용자 폴더",
+        I18nKey::ReviewCCFRank => "CCF 등급",
+        I18nKey::ReviewJCRRank => "JCR 사분위",
+        I18nKey::ReviewCASRank => "CAS 구분",
+
+        I18nKey::ReviewApply => "선택 적용",
+        I18nKey::ReviewSelectSource => "사용할 데이터를 선택하세요",
+        I18nKey::ReviewWholeRecord => {
+            "삭제 상태를 포함한 전체 기록에 적용됩니다. 다른 관련 기록은 별도로 처리합니다."
+        }
+        I18nKey::ReviewWholeFile => {
+            "이 선택은 해당 첨부 파일에만 적용됩니다. 데이터베이스 충돌은 별도로 처리합니다."
+        }
+        I18nKey::ReviewInvalidRecord => {
+            "기록을 해석할 수 없어 원본을 유지했습니다. 다시 불러오거나 로그를 확인하세요."
+        }
+        I18nKey::ReviewUnavailable => "아직 표시할 수 없음",
+        I18nKey::ReviewAnnotations => "주석",
+        I18nKey::ReviewRecordedFileSize => "로컬 기록의 크기",
+        I18nKey::ReviewRecordedHash => "충돌 감지 시 로컬 해시",
+        I18nKey::ReviewSyncItems => "대기 항목: {}",
+        I18nKey::ReviewFilePreviewNote => {
+            "PDF 미리보기는 아직 지원되지 않습니다. 원격 이름과 크기를 알 수 없다고 파일이 없는 것은 아닙니다."
+        }
+        I18nKey::ReviewReferencesReadFailed => {
+            "로컬 관련 정보를 읽을 수 없습니다. 이전 내용은 유지됩니다. 다시 불러오세요."
+        }
+
+        I18nKey::ReviewMergeBusy => {
+            "다른 문헌 병합이 백그라운드에서 실행 중입니다. 완료 후 다시 불러오세요."
+        }
+        I18nKey::ReviewMergeAcknowledged => "위의 병합 및 삭제 작업을 확인했습니다",
+        I18nKey::ReviewDuplicate => "중복 문헌 병합",
+        I18nKey::ReviewA => "문헌 A",
+        I18nKey::ReviewB => "문헌 B",
+        I18nKey::ReviewMaster => "기본 문헌",
+        I18nKey::ReviewUseAsMaster => "기본 문헌으로 선택",
+        I18nKey::ReviewMerge => "선택한 문헌 병합",
+        I18nKey::ReviewConfirmMerge => "병합 확인",
+        I18nKey::ReviewMergeEffects => {
+            "태그, 폴더, 인용, 노트 및 주석을 기본 문헌으로 옮깁니다. 평점과 읽기 상태는 기존 병합 규칙을 따릅니다. 중복 문헌은 라이브러리 휴지통으로 이동하며 선택하지 않은 첨부 파일은 삭제됩니다."
+        }
+        I18nKey::ReviewMergeOmitted => {
+            "선택하지 않은 다음 첨부 파일은 시스템 휴지통으로 이동하고 첨부 기록이 삭제됩니다:"
+        }
+        I18nKey::ReviewMergeKeepAll => "모든 첨부 파일을 유지합니다",
+        I18nKey::ReviewMergePartial => {
+            "일부 작업이 완료되었을 수 있습니다. 자동 복원이나 재시도는 없습니다. 창을 닫고 라이브러리를 확인한 후 중복 검색을 다시 실행하세요."
+        }
+        I18nKey::ReviewMergeChanged => {
+            "현재 문헌 또는 첨부 파일 선택을 확인할 수 없습니다. 다시 불러와 확인하세요. 병합은 시작되지 않았습니다."
+        }
+        I18nKey::ReviewReload => "다시 불러오기",
+        I18nKey::ReviewMergeFailure => "병합 미완료. 실패 단계:",
+        I18nKey::ReviewRelations => "관련 데이터 이동",
+        I18nKey::ReviewNoFieldDifferences => "메타데이터는 같지만 관련 내용은 확인해야 합니다",
+        I18nKey::ReviewComplexPlaceholder => {
+            "노트 및 주석 미리보기는 아직 지원되지 않습니다. 병합 시 기존 이동 규칙을 따릅니다."
+        }
+        I18nKey::ReviewMembers => "이 그룹에 {}개 문헌 남음",
+        I18nKey::ReviewProcessing => "처리 중",
+
+        I18nKey::ReviewSkip => "이 항목 건너뛰기",
+        I18nKey::ReviewFailed => "실패",
+
+        I18nKey::ReviewTitle => "문헌 비교 및 처리",
+        I18nKey::ReviewBack => "목록으로 돌아가기",
+        I18nKey::ReviewDifferences => "다른 필드",
+        I18nKey::ReviewFetched => "가져온 데이터",
+        I18nKey::ReviewUntitled => "제목 없음",
+        I18nKey::ReviewEmpty => "없음",
+        I18nKey::ReviewOnlyDifferences => "차이만 표시",
+        I18nKey::ReviewPreviewUnavailable => "미리보기는 아직 지원되지 않습니다",
+        I18nKey::ReviewMetadata => "메타데이터 비교",
+        I18nKey::ReviewPending => "대기 중",
+        I18nKey::ReviewComplete => "이번 비교 처리가 모두 완료되었습니다",
+        I18nKey::ReviewSaveFailed => {
+            "저장하지 못했습니다. 선택은 유지됩니다. 로그를 확인한 후 다시 시도하세요."
+        }
+
         I18nKey::SyncDocumentOpen => {
             "PDF를 읽는 중이므로 업데이트를 보류했습니다. 문서를 닫고 다시 시도하세요."
         }
@@ -85,7 +166,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DoiImport => "DOI 가져오기",
         I18nKey::ArXivImport => "ArXiv 가져오기",
         I18nKey::DblpSearch => "DBLP 검색",
-        I18nKey::DuplicateGroups => "Duplicate Groups",
         I18nKey::SyncConflicts => "Version Conflicts",
         I18nKey::NoDuplicatesFound => "No duplicates found",
         I18nKey::DuplicateSearch => "중복 문헌 검색",
@@ -156,7 +236,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Month => "월",
         I18nKey::Day => "일",
         I18nKey::Publisher => "출판사",
-        I18nKey::Field => "필드",
         I18nKey::LocalData => "로컬 데이터",
         I18nKey::RemoteData => "원격 데이터",
         I18nKey::SubscriptionEditor => "구독 편집기",
@@ -451,7 +530,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DataConsistentMsg => {
             "가져온 메타데이터가 로컬 데이터와 완전히 일치합니다. 병합이 필요하지 않습니다."
         }
-        I18nKey::LiteratureMergedTitle => "문헌 병합됨",
         I18nKey::LiteratureMergedMsg => {
             "\"{}\"의 복사본이 원본 문헌과 동일하여 휴지통으로 이동되었습니다."
         }
@@ -579,9 +657,9 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
 
-        I18nKey::AttachmentRestoring => "원격에서 첨부파일 복원 중...",
+        I18nKey::AttachmentDownloading => "원격에서 첨부 파일을 다운로드 중...",
         I18nKey::AttachmentPendingDownloadNotice => {
-            "주문형 다운로드 대기 중입니다. 즉시 복원을 시도합니다"
+            "첨부 파일에 처리되지 않은 주문형 동기화 상태가 있습니다"
         }
         I18nKey::AttachmentUnrecoverableMissingNotice => {
             "원격 객체가 존재하지 않아 파일을 복원할 수 없습니다"

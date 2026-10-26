@@ -1,6 +1,6 @@
 use crate::backend::AttachmentBackend;
 use crate::types::WebDavConfig;
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use futures_util::StreamExt;
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
@@ -64,7 +64,7 @@ impl WebDavBackend {
             );
             let file = tokio::fs::File::open(&local_path)
                 .await
-                .map_err(|e| anyhow!("打开本地待上传文件 '{}' 失败: {e}", local_path.display()))?;
+                .with_context(|| format!("打开本地待上传文件 '{}' 失败", local_path.display()))?;
             let file_size = file.metadata().await?.len();
             let mut request = client
                 .request(Method::PUT, &target_url)
@@ -74,10 +74,7 @@ impl WebDavBackend {
             if let Some((name, value)) = condition {
                 request = request.header(name, value);
             }
-            let response = request
-                .send()
-                .await
-                .map_err(|e| anyhow!("WebDAV 上传对象请求失败: {e}"))?;
+            let response = request.send().await.context("WebDAV 上传对象请求失败")?;
             let status = response.status();
             if !status.is_success() {
                 return Ok((status, None));
@@ -144,7 +141,7 @@ impl AttachmentBackend for WebDavBackend {
                 .header("Depth", "0")
                 .send()
                 .await
-                .map_err(|e| anyhow!("连接 WebDAV 失败: {e}"))?;
+                .context("连接 WebDAV 失败")?;
 
             let status = resp.status().as_u16();
             if status == 207 || resp.status().is_success() || status == 404 {
@@ -212,23 +209,38 @@ impl AttachmentBackend for WebDavBackend {
                 .header("Depth", "1")
                 .send()
                 .await
-                .map_err(|e| anyhow!("WebDAV 列出对象请求失败: {e}"))?;
+                .with_context(|| {
+                    format!("WebDAV PROPFIND list request failed url={objects_v1_url}")
+                })?;
 
             let status = resp.status().as_u16();
             if status == 404 {
                 return Ok(Vec::new());
             }
             if status != 207 && !resp.status().is_success() {
-                return Err(anyhow!("WebDAV 列出对象失败，状态码: {status}"));
+                return Err(anyhow!(
+                    "WebDAV PROPFIND list failed url={objects_v1_url} status={status}"
+                ));
             }
 
-            let xml_body = resp
-                .text()
-                .await
-                .map_err(|e| anyhow!("读取 WebDAV 对象列表响应失败: {e}"))?;
-
-            let items = parse_webdav_propfind_items(&xml_body, &objects_v1_url)?;
-            parse_webdav_objects_list(&items)
+            let content_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("unknown")
+                .to_string();
+            let xml_body = resp.text().await.with_context(|| {
+                format!("WebDAV PROPFIND list body failed url={objects_v1_url} status={status}")
+            })?;
+            let parse_context = || {
+                format!(
+                    "WebDAV PROPFIND list parse failed url={objects_v1_url} status={status} content_type={content_type} bytes={}",
+                    xml_body.len()
+                )
+            };
+            let items = parse_webdav_propfind_items(&xml_body, &objects_v1_url)
+                .with_context(parse_context)?;
+            parse_webdav_objects_list(&items).with_context(parse_context)
         })
     }
 
@@ -324,7 +336,7 @@ impl AttachmentBackend for WebDavBackend {
                 .basic_auth(&username, Some(&password))
                 .send()
                 .await
-                .map_err(|e| anyhow!("WebDAV 下载对象请求失败: {e}"))?;
+                .context("WebDAV 下载对象请求失败")?;
 
             let status = resp.status().as_u16();
             if status == 404 {
@@ -343,18 +355,14 @@ impl AttachmentBackend for WebDavBackend {
 
             let mut file = tokio::fs::File::create(&temporary_path)
                 .await
-                .map_err(|e| anyhow!("创建临时下载文件失败: {e}"))?;
+                .context("创建临时下载文件失败")?;
 
             let mut stream = resp.bytes_stream();
             while let Some(chunk_result) = stream.next().await {
-                let chunk = chunk_result.map_err(|e| anyhow!("读取下载流数据块失败: {e}"))?;
-                file.write_all(&chunk)
-                    .await
-                    .map_err(|e| anyhow!("写入临时文件失败: {e}"))?;
+                let chunk = chunk_result.context("读取下载流数据块失败")?;
+                file.write_all(&chunk).await.context("写入临时文件失败")?;
             }
-            file.flush()
-                .await
-                .map_err(|e| anyhow!("刷新临时文件失败: {e}"))?;
+            file.flush().await.context("刷新临时文件失败")?;
             drop(file);
 
             // 若 GET 响应缺失 ETag，HEAD 补查
@@ -366,7 +374,7 @@ impl AttachmentBackend for WebDavBackend {
                     .basic_auth(&username, Some(&password))
                     .send()
                     .await
-                    .map_err(|e| anyhow!("WebDAV 下载后 HEAD 补查 ETag 请求失败: {e}"))?;
+                    .context("WebDAV 下载后 HEAD 补查 ETag 请求失败")?;
                 let head_etag = head_resp
                     .headers()
                     .get("ETag")
@@ -426,7 +434,7 @@ impl AttachmentBackend for WebDavBackend {
                 .header("If-Match", expected_remote_version)
                 .send()
                 .await
-                .map_err(|e| anyhow!("WebDAV 删除对象请求失败: {e}"))?;
+                .context("WebDAV 删除对象请求失败")?;
 
             let status = resp.status().as_u16();
             if status == 412 {
@@ -600,7 +608,7 @@ pub(crate) fn parse_webdav_depth0_is_collection(xml: &str, expected_url: &str) -
                 _ => {}
             },
             Ok(Event::Eof) => break,
-            Err(e) => return Err(anyhow!("解析 WebDAV Depth:0 XML 失败: {e}")),
+            Err(e) => return Err(anyhow!(e).context("解析 WebDAV Depth:0 XML 失败")),
             _ => {}
         }
     }
@@ -626,7 +634,7 @@ pub(crate) async fn create_or_verify_collection(
         .basic_auth(username, Some(password))
         .send()
         .await
-        .map_err(|e| anyhow!("MKCOL 网络请求失败: {e}"))?;
+        .context("MKCOL 网络请求失败")?;
 
     let status = mkcol_resp.status().as_u16();
     if status != 201 && status != 405 && status != 200 {
@@ -640,7 +648,7 @@ pub(crate) async fn create_or_verify_collection(
         .header("Depth", "0")
         .send()
         .await
-        .map_err(|e| anyhow!("PROPFIND Depth: 0 网络请求失败: {e}"))?;
+        .context("PROPFIND Depth: 0 网络请求失败")?;
 
     let p_status = propfind_resp.status().as_u16();
     if p_status != 207 && !propfind_resp.status().is_success() {
@@ -650,7 +658,7 @@ pub(crate) async fn create_or_verify_collection(
     let xml = propfind_resp
         .text()
         .await
-        .map_err(|e| anyhow!("读取 PROPFIND XML 失败: {e}"))?;
+        .context("读取 PROPFIND XML 失败")?;
 
     let is_collection = parse_webdav_depth0_is_collection(&xml, url)?;
     if !is_collection {
@@ -838,7 +846,7 @@ pub(crate) fn parse_webdav_propfind_items(
                 _ => {}
             },
             Ok(Event::Eof) => break,
-            Err(e) => return Err(anyhow!("解析 WebDAV PROPFIND XML 失败: {e}")),
+            Err(e) => return Err(anyhow!(e).context("解析 WebDAV PROPFIND XML 失败")),
             _ => {}
         }
     }

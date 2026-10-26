@@ -413,7 +413,7 @@ impl ToolbarView {
                                 )
                                 .child(
                                     Button::new("find-duplicates-trigger")
-                                        .icon(IconName::Clear)
+                                        .icon(IconName::DuplicateSearch)
                                         .ghost()
                                         .h(rems(1.5))
                                         .w(rems(1.5))

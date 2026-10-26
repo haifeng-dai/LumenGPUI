@@ -1,7 +1,7 @@
 use super::Database;
 use anyhow::anyhow;
 use chrono::Local;
-use log::{debug, error, info, warn};
+use log::{debug, info, warn};
 use models::constructors::*;
 use models::{
     Attachment, Author, DEFAULT_TAG_COLOR, Literature, LiteratureType, Publication, PublicationType,
@@ -897,24 +897,16 @@ impl Database {
         info!("数据库: 开始合并文献关联关系 ({source_id} -> {target_id})");
 
         // 1. 合并标签
-        if let Err(e) = self.merge_literature_tags(source_id, target_id) {
-            error!("合并标签失败: {e}");
-        }
+        self.merge_literature_tags(source_id, target_id)?;
 
         // 2. 合并文件夹
-        if let Err(e) = self.merge_literature_folders(source_id, target_id) {
-            error!("合并文件夹失败: {e}");
-        }
+        self.merge_literature_folders(source_id, target_id)?;
 
         // 3. 合并附件
-        if let Err(e) = self.merge_attachments(source_id, target_id) {
-            error!("合并附件失败: {e}");
-        }
+        self.merge_attachments(source_id, target_id)?;
 
         // 4. 合并引用关系
-        if let Err(e) = self.merge_citations(source_id, target_id) {
-            error!("合并引用关系失败: {e}");
-        }
+        self.merge_citations(source_id, target_id)?;
 
         // 5. 合并元数据 (Rating, ReadingStatus)
         self.with_conn(|conn| {
@@ -956,8 +948,8 @@ impl Database {
 
             // 6. 合并笔记：将源文献的所有笔记改挂到目标文献
             conn.execute(
-                "UPDATE literature_notes SET literature_id = ?1 WHERE literature_id = ?2",
-                params![target_id, source_id],
+                "UPDATE literature_notes SET literature_id = ?1, is_dirty = 1, version = version + 1, updated_at = ?3 WHERE literature_id = ?2",
+                params![target_id, source_id, Local::now().timestamp()],
             )?;
 
             Ok(())

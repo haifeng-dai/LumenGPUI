@@ -1,0 +1,289 @@
+use super::fields::ComparisonField;
+use i18n::{I18nKey, Language, LiteratureTypeExt, t};
+use models::Literature;
+
+/// Compare business values, not IDs or the metadata fetcher's recommendations.
+pub(super) fn fields(
+    left: &Literature,
+    right: &Literature,
+    lang: Language,
+) -> Vec<ComparisonField> {
+    let mut rows = Vec::new();
+    macro_rules! row {
+        ($key:literal, $label:ident, $left:expr, $right:expr, $fmt:expr) => {{
+            let (a, b) = ($left, $right);
+            rows.push(ComparisonField {
+                key: $key.into(),
+                label: I18nKey::$label,
+                left: ($fmt)(a),
+                right: ($fmt)(b),
+                different: a != b,
+                choice: Some(false),
+            });
+        }};
+    }
+    row!(
+        "type",
+        Type,
+        &left.literature_type,
+        &right.literature_type,
+        |v: &models::LiteratureType| t(v.i18n_key(), lang).to_string()
+    );
+    row!("title", Title, &left.title, &right.title, |v: &String| v
+        .clone());
+    let author_values = |lit: &Literature| {
+        lit.authors
+            .iter()
+            .map(|a| {
+                (
+                    a.last_name.clone(),
+                    a.first_name.clone(),
+                    a.middle_name.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (author_values(left), author_values(right));
+    row!("authors", Authors, &a, &b, |v: &Vec<(
+        String,
+        String,
+        Option<String>
+    )>| v
+        .iter()
+        .map(|(last, first, middle)| [
+            first.as_str(),
+            middle.as_deref().unwrap_or(""),
+            last.as_str()
+        ]
+        .into_iter()
+        .filter(|v| !v.is_empty())
+        .collect::<Vec<_>>()
+        .join(" "))
+        .collect::<Vec<_>>()
+        .join("; "));
+    for (key, label, a, b) in [
+        ("year", I18nKey::Year, left.year, right.year),
+        ("month", I18nKey::Month, left.month, right.month),
+        ("day", I18nKey::Day, left.day, right.day),
+    ] {
+        rows.push(ComparisonField {
+            key: key.into(),
+            label,
+            left: a.map(|n| n.to_string()).unwrap_or_default(),
+            right: b.map(|n| n.to_string()).unwrap_or_default(),
+            different: a != b,
+            choice: Some(false),
+        });
+    }
+    let publication = |lit: &Literature| lit.publication.as_ref().map(|p| p.name.clone());
+    let publisher = |lit: &Literature| lit.publication.as_ref().and_then(|p| p.publisher.clone());
+    for (key, label, a, b) in [
+        (
+            "publication",
+            I18nKey::Publication,
+            publication(left),
+            publication(right),
+        ),
+        (
+            "volume",
+            I18nKey::Volume,
+            left.volume.clone(),
+            right.volume.clone(),
+        ),
+        (
+            "issue",
+            I18nKey::Issue,
+            left.issue.clone(),
+            right.issue.clone(),
+        ),
+        (
+            "pages",
+            I18nKey::Pages,
+            left.pages.clone(),
+            right.pages.clone(),
+        ),
+        (
+            "publisher",
+            I18nKey::Publisher,
+            publisher(left),
+            publisher(right),
+        ),
+        (
+            "abstract",
+            I18nKey::Abstract,
+            left.abstract_text.clone(),
+            right.abstract_text.clone(),
+        ),
+        ("doi", I18nKey::Doi, left.doi.clone(), right.doi.clone()),
+        (
+            "arxiv",
+            I18nKey::ArXiv,
+            left.arxiv_id.clone(),
+            right.arxiv_id.clone(),
+        ),
+        ("url", I18nKey::Url, left.url.clone(), right.url.clone()),
+    ] {
+        let different = a != b;
+        rows.push(ComparisonField {
+            key: key.into(),
+            label,
+            left: a.unwrap_or_default(),
+            right: b.unwrap_or_default(),
+            different,
+            choice: Some(false),
+        });
+    }
+    rows
+}
+
+/// Apply only explicitly chosen fields; local identity and associations stay local.
+pub(super) fn apply(
+    left: &Literature,
+    right: &Literature,
+    fields: &[ComparisonField],
+) -> Literature {
+    apply_to(left, left, right, fields)
+}
+
+pub(super) fn apply_to(
+    base: &Literature,
+    left: &Literature,
+    right: &Literature,
+    fields: &[ComparisonField],
+) -> Literature {
+    let mut result = base.clone();
+    for field in fields.iter().filter(|f| f.different) {
+        let source = if field.choice == Some(true) {
+            right
+        } else {
+            left
+        };
+        match field.key.as_str() {
+            "type" => result.literature_type = source.literature_type.clone(),
+            "title" => result.title = source.title.clone(),
+            "authors" => result.authors = source.authors.clone(),
+            "year" => result.year = source.year,
+            "month" => result.month = source.month,
+            "day" => result.day = source.day,
+            "publication" => {
+                let publisher = left.publication.as_ref().and_then(|p| p.publisher.clone());
+                result.publication = source.publication.clone();
+                if let Some(publication) = result.publication.as_mut() {
+                    publication.publisher = publisher;
+                }
+            }
+            "volume" => result.volume = source.volume.clone(),
+            "issue" => result.issue = source.issue.clone(),
+            "pages" => result.pages = source.pages.clone(),
+            "publisher" => {
+                let value = source
+                    .publication
+                    .as_ref()
+                    .and_then(|p| p.publisher.clone());
+                if let Some(publication) = result.publication.as_mut() {
+                    publication.publisher = value;
+                } else if value.is_some() {
+                    let mut publication = models::constructors::create_publication(
+                        String::new(),
+                        models::PublicationType::Journal,
+                    );
+                    publication.publisher = value;
+                    result.publication = Some(publication);
+                }
+            }
+            "abstract" => result.abstract_text = source.abstract_text.clone(),
+            "doi" => result.doi = source.doi.clone(),
+            "arxiv" => result.arxiv_id = source.arxiv_id.clone(),
+            "url" => result.url = source.url.clone(),
+            _ => unreachable!("unknown metadata field"),
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use models::{LiteratureType, constructors::create_literature};
+
+    #[test]
+    fn empty_values_and_shorter_abstracts_are_differences_but_never_implicitly_applied() {
+        let mut left = create_literature("local", "Local title", LiteratureType::Article);
+        left.abstract_text = Some("Long local abstract".into());
+        left.doi = Some("local-doi".into());
+        let mut right = create_literature("fetched", "Fetched title", LiteratureType::Article);
+        right.abstract_text = Some("Short".into());
+        let mut rows = fields(&left, &right, Language::En);
+        assert!(rows.iter().any(|r| r.key == "doi" && r.different));
+        assert!(rows.iter().any(|r| r.key == "abstract" && r.different));
+        assert_eq!(apply(&left, &right, &rows), left);
+        rows.iter_mut().find(|r| r.key == "doi").unwrap().choice = Some(true);
+        let merged = apply(&left, &right, &rows);
+        assert_eq!(merged.doi, None);
+        assert_eq!(merged.id, left.id);
+        assert_eq!(merged.title, left.title);
+        assert_eq!(merged.abstract_text, left.abstract_text);
+    }
+
+    #[test]
+    fn choosing_a_publication_does_not_choose_its_publisher() {
+        let mut left = create_literature("local", "Title", LiteratureType::Article);
+        let mut local = models::constructors::create_publication(
+            "Local journal",
+            models::PublicationType::Journal,
+        );
+        local.publisher = Some("Local publisher".into());
+        left.publication = Some(local);
+        let mut right = left.clone();
+        right.publication.as_mut().unwrap().name = "Fetched journal".into();
+        right.publication.as_mut().unwrap().publisher = Some("Fetched publisher".into());
+        let mut rows = fields(&left, &right, Language::En);
+        rows.iter_mut()
+            .find(|r| r.key == "publication")
+            .unwrap()
+            .choice = Some(true);
+        let merged = apply(&left, &right, &rows);
+        let publication = merged.publication.unwrap();
+        assert_eq!(publication.name, "Fetched journal");
+        assert_eq!(publication.publisher.as_deref(), Some("Local publisher"));
+        rows.iter_mut()
+            .find(|r| r.key == "publisher")
+            .unwrap()
+            .choice = Some(true);
+        assert_eq!(
+            apply(&left, &right, &rows)
+                .publication
+                .unwrap()
+                .publisher
+                .as_deref(),
+            Some("Fetched publisher")
+        );
+    }
+
+    #[test]
+    fn author_identity_is_not_a_display_difference_but_order_is() {
+        let mut left = create_literature("local", "Title", LiteratureType::Article);
+        left.authors
+            .push(models::constructors::create_author("Last", "First"));
+        let mut right = left.clone();
+        right.authors[0].id = "different-device-id".into();
+        assert!(
+            !fields(&left, &right, Language::En)
+                .iter()
+                .find(|r| r.key == "authors")
+                .unwrap()
+                .different
+        );
+        left.authors
+            .push(models::constructors::create_author("Other", "Name"));
+        right.authors = left.authors.clone();
+        right.authors.swap(0, 1);
+        assert!(
+            fields(&left, &right, Language::En)
+                .iter()
+                .find(|r| r.key == "authors")
+                .unwrap()
+                .different
+        );
+    }
+}

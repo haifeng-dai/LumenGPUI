@@ -76,6 +76,14 @@ impl MainApp {
                 }
             })
         };
+        let notify_download_started: Arc<dyn Fn() + Send + Sync> = {
+            let tx = refresh_tx.clone();
+            Arc::new(move || {
+                if let Some(tx) = tx.lock().unwrap().as_ref() {
+                    let _ = tx.send(crate::notify::RefreshMsg::AttachmentDownloadStarted);
+                }
+            })
+        };
         let sync_state: Arc<Mutex<SyncStateInner>> = Arc::new(Mutex::new(SyncStateInner::new()));
 
         let (sync_service, sync_rx) = SyncService::new(
@@ -86,6 +94,7 @@ impl MainApp {
             sync_state.clone(),
             notify_ui,
             notify_data,
+            notify_download_started,
         )
         .expect("Failed to initialize sync_service");
         let sync_service = Arc::new(sync_service);
@@ -102,6 +111,7 @@ impl MainApp {
             Self {
                 sync_state,
                 dangerous_op_confirm: Mutex::new(None),
+                duplicate_merge_lock: Mutex::new(()),
                 refresh_tx,
                 literature_service: Arc::new(LiteratureService::new()),
                 attachment_service: Arc::new(AttachmentService::new()),
@@ -469,14 +479,28 @@ impl MainApp {
     pub fn list_database_sync_conflicts(
         &self,
     ) -> Result<Vec<models::sync::SyncConflictConfirmation>> {
-        self.sync_service.list_database_sync_conflicts()
+        self.sync_service
+            .list_database_sync_conflicts()
+            .inspect_err(|error| {
+                log::error!(
+                    "Database conflict list read failed: {}",
+                    crate::sync::diagnostics::error_details(error)
+                );
+            })
     }
 
     /// UI-002: 文件冲突列表
     pub fn list_attachment_file_conflicts(
         &self,
     ) -> Result<Vec<models::file_sync::AttachmentFileConflict>> {
-        self.sync_service.list_all_file_conflicts()
+        self.sync_service
+            .list_all_file_conflicts()
+            .inspect_err(|error| {
+                log::error!(
+                    "File conflict list read failed: {}",
+                    crate::sync::diagnostics::error_details(error)
+                );
+            })
     }
 
     pub async fn resolve_attachment_file_conflict_keep_local(
@@ -487,7 +511,9 @@ impl MainApp {
     ) -> Result<()> {
         self.sync_service
             .resolve_file_conflict_keep_local(attachment_id, target_fingerprint, reason)
-            .await
+            .await.inspect_err(|error| {
+                log::error!("File conflict operation=keep_local attachment_id={attachment_id} target={target_fingerprint} reason={reason} {}", crate::sync::diagnostics::error_details(error));
+            })
     }
 
     pub async fn resolve_attachment_file_conflict_take_remote(
@@ -498,7 +524,9 @@ impl MainApp {
     ) -> Result<()> {
         self.sync_service
             .resolve_file_conflict_take_remote(attachment_id, target_fingerprint, reason)
-            .await
+            .await.inspect_err(|error| {
+                log::error!("File conflict operation=take_remote attachment_id={attachment_id} target={target_fingerprint} reason={reason} {}", crate::sync::diagnostics::error_details(error));
+            })
     }
 
     pub async fn recheck_attachment_file_conflict(
@@ -509,7 +537,9 @@ impl MainApp {
     ) -> Result<bool> {
         self.sync_service
             .recheck_file_conflict(attachment_id, target_fingerprint, reason)
-            .await
+            .await.inspect_err(|error| {
+                log::error!("File conflict operation=recheck attachment_id={attachment_id} target={target_fingerprint} reason={reason} {}", crate::sync::diagnostics::error_details(error));
+            })
     }
 
     /// OBS-001: 读取复合 flags（冲突计数等）

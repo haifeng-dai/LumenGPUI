@@ -9,12 +9,14 @@ impl super::MainWindow {
         &mut self,
         lit_ids: Vec<String>,
         source_type: crate::ui::views::main_window::types::BatchSource,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if lit_ids.is_empty() {
             return;
         }
 
+        let window_handle = window.window_handle();
         let app = self.app.clone();
         let data_store = self.data_store.clone();
         let total = lit_ids.len();
@@ -111,28 +113,21 @@ impl super::MainWindow {
                     }
                 }
 
-                let _ = this.update(&mut cx_inner, |this, cx: &mut Context<Self>| {
-                    this.loading_modal = None;
-                    this.pending_compares.extend(results);
-                    this.process_next_batch_compare(cx);
-                    this.app.notify_data_changed();
-                    cx.notify();
+                let _ = cx_inner.update_window(window_handle, |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.loading_modal = None;
+                        crate::ui::dialogs::literature_review::open_metadata_review(
+                            this.app.clone(),
+                            results,
+                            window,
+                            cx,
+                        );
+                        cx.notify();
+                    });
                 });
             }
         })
         .detach();
-    }
-
-    /// 处理对比队列中的下一项
-    pub fn process_next_batch_compare(&mut self, cx: &mut Context<Self>) {
-        if self.pending_compares.is_empty() {
-            return;
-        }
-
-        let (original, remote) = self.pending_compares.remove(0);
-        self.show_literature_compare_with_callback(original, remote, cx, |this, cx| {
-            this.process_next_batch_compare(cx);
-        });
     }
 
     // =========================================================================

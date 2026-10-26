@@ -2,6 +2,91 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::ReviewConference => "Conférence",
+        I18nKey::ReviewCustomFolder => "Dossier personnalisé",
+        I18nKey::ReviewCCFRank => "Classement CCF",
+        I18nKey::ReviewJCRRank => "Quartile JCR",
+        I18nKey::ReviewCASRank => "Division CAS",
+
+        I18nKey::ReviewApply => "Appliquer le choix",
+        I18nKey::ReviewSelectSource => "Choisissez la source à utiliser",
+        I18nKey::ReviewWholeRecord => {
+            "Ce choix concerne toute la notice, y compris son état de suppression. Les autres notices associées sont traitées séparément."
+        }
+        I18nKey::ReviewWholeFile => {
+            "Ce choix concerne uniquement cette pièce jointe. Les conflits de base de données sont traités séparément."
+        }
+        I18nKey::ReviewInvalidRecord => {
+            "La notice ne peut pas être analysée et a été conservée. Rechargez ou consultez le journal."
+        }
+        I18nKey::ReviewUnavailable => "Affichage pas encore disponible",
+        I18nKey::ReviewAnnotations => "Annotations",
+        I18nKey::ReviewRecordedFileSize => "Taille dans la notice locale",
+        I18nKey::ReviewRecordedHash => "Empreinte locale lors du conflit",
+        I18nKey::ReviewSyncItems => "Éléments en attente : {}",
+        I18nKey::ReviewFilePreviewNote => {
+            "Les aperçus PDF ne sont pas encore disponibles. Un nom ou une taille distante inconnus ne signifient pas que le fichier est absent."
+        }
+        I18nKey::ReviewReferencesReadFailed => {
+            "Les informations de référence locales sont illisibles. Le contenu précédent est conservé. Veuillez recharger."
+        }
+
+        I18nKey::ReviewMergeBusy => {
+            "Une fusion est déjà en cours en arrière-plan. Attendez sa fin, puis rechargez."
+        }
+        I18nKey::ReviewMergeAcknowledged => {
+            "Je confirme les opérations de fusion et de suppression ci-dessus"
+        }
+        I18nKey::ReviewDuplicate => "Fusion des doublons",
+        I18nKey::ReviewA => "Publication A",
+        I18nKey::ReviewB => "Publication B",
+        I18nKey::ReviewMaster => "Notice principale",
+        I18nKey::ReviewUseAsMaster => "Définir comme principale",
+        I18nKey::ReviewMerge => "Fusionner les notices",
+        I18nKey::ReviewConfirmMerge => "Confirmer la fusion",
+        I18nKey::ReviewMergeEffects => {
+            "Étiquettes, dossiers, citations, notes et annotations sont transférés vers la notice principale. Les évaluations et états de lecture suivent les règles existantes. Le doublon est placé dans la corbeille de la bibliothèque ; les pièces jointes non cochées seront supprimées."
+        }
+        I18nKey::ReviewMergeOmitted => {
+            "Ces pièces jointes non cochées seront placées dans la corbeille du système et leurs notices supprimées :"
+        }
+        I18nKey::ReviewMergeKeepAll => "Toutes les pièces jointes seront conservées",
+        I18nKey::ReviewMergePartial => {
+            "Certaines opérations ont pu aboutir. Aucun retour arrière ni nouvel essai automatique. Fermez cette vue, vérifiez la bibliothèque, puis relancez la recherche de doublons."
+        }
+        I18nKey::ReviewMergeChanged => {
+            "Impossible de vérifier les notices ou les pièces jointes sélectionnées. Rechargez et vérifiez avant de confirmer. La fusion n’a pas commencé."
+        }
+        I18nKey::ReviewReload => "Recharger",
+        I18nKey::ReviewMergeFailure => "Fusion incomplète. Étape en échec :",
+        I18nKey::ReviewRelations => "Transfert des données associées",
+        I18nKey::ReviewNoFieldDifferences => {
+            "Métadonnées identiques ; les données associées restent à confirmer"
+        }
+        I18nKey::ReviewComplexPlaceholder => {
+            "Les aperçus des notes et annotations ne sont pas encore disponibles. Les règles de transfert existantes sont appliquées."
+        }
+        I18nKey::ReviewMembers => "{} notices restantes dans ce groupe",
+        I18nKey::ReviewProcessing => "Traitement en cours",
+
+        I18nKey::ReviewSkip => "Ignorer cet élément",
+        I18nKey::ReviewFailed => "Échec",
+
+        I18nKey::ReviewTitle => "Comparaison des publications",
+        I18nKey::ReviewBack => "Retour à la liste",
+        I18nKey::ReviewDifferences => "Champs différents",
+        I18nKey::ReviewFetched => "Données récupérées",
+        I18nKey::ReviewUntitled => "Sans titre",
+        I18nKey::ReviewEmpty => "Aucun",
+        I18nKey::ReviewOnlyDifferences => "Différences uniquement",
+        I18nKey::ReviewPreviewUnavailable => "Aperçu pas encore disponible",
+        I18nKey::ReviewMetadata => "Comparaison des métadonnées",
+        I18nKey::ReviewPending => "En attente",
+        I18nKey::ReviewComplete => "Toutes les comparaisons de cette session sont terminées",
+        I18nKey::ReviewSaveFailed => {
+            "Enregistrement impossible. Vos choix sont conservés. Consultez le journal avant de réessayer."
+        }
+
         I18nKey::SyncDocumentOpen => {
             "Le PDF est ouvert. Mise à jour différée ; fermez le document puis réessayez."
         }
@@ -89,7 +174,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DoiImport => "Import DOI",
         I18nKey::ArXivImport => "Import ArXiv",
         I18nKey::DblpSearch => "Recherche DBLP",
-        I18nKey::DuplicateGroups => "Duplicate Groups",
         I18nKey::SyncConflicts => "Version Conflicts",
         I18nKey::NoDuplicatesFound => "No duplicates found",
         I18nKey::DuplicateSearch => "Rechercher les doublons",
@@ -164,7 +248,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Month => "Mois",
         I18nKey::Day => "Jour",
         I18nKey::Publisher => "Éditeur",
-        I18nKey::Field => "Champ",
         I18nKey::LocalData => "Données locales",
         I18nKey::RemoteData => "Données distantes",
         I18nKey::SubscriptionEditor => "Éditeur d'abonnement",
@@ -472,7 +555,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DataConsistentMsg => {
             "Les métadonnées récupérées sont identiques aux données locales. Aucune fusion nécessaire."
         }
-        I18nKey::LiteratureMergedTitle => "Littérature fusionnée",
         I18nKey::LiteratureMergedMsg => {
             "Le doublon de \"{}\" est identique à la littérature principale et a été déplacé vers la corbeille."
         }
@@ -608,11 +690,11 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ClearCloudDb => "Clear Cloud Database",
         I18nKey::ClearCloudFiles => "Clear Cloud Files",
 
-        I18nKey::AttachmentRestoring => {
-            "Restauration du fichier joint depuis le stockage distant..."
+        I18nKey::AttachmentDownloading => {
+            "Téléchargement du fichier joint depuis le serveur distant..."
         }
         I18nKey::AttachmentPendingDownloadNotice => {
-            "Pièce jointe en attente de téléchargement à la demande ; restauration immédiate en cours"
+            "La pièce jointe a un état de synchronisation à la demande en attente"
         }
         I18nKey::AttachmentUnrecoverableMissingNotice => {
             "L'objet distant n'existe pas ; le fichier ne peut pas être récupéré"

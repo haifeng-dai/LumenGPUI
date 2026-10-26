@@ -10,4 +10,7 @@
 mod main_app;
 
 pub use crate::library::{BatchRenameFailure, BatchRenameFailureKind};
-pub use main_app::{BatchRenameSaveError, BatchRenameSummary, MainApp};
+pub use main_app::{
+    BatchRenameSaveError, BatchRenameSummary, LiteratureMergeFailure, LiteratureMergeStage,
+    MainApp, SyncConflictReferences,
+};

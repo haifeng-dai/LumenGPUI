@@ -2,6 +2,73 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::ReviewConference => "會議",
+        I18nKey::ReviewCustomFolder => "自訂資料夾",
+        I18nKey::ReviewCCFRank => "CCF 分級",
+        I18nKey::ReviewJCRRank => "JCR 分區",
+        I18nKey::ReviewCASRank => "中科院分區",
+
+        I18nKey::ReviewApply => "套用選擇",
+        I18nKey::ReviewSelectSource => "請選擇要採用的來源",
+        I18nKey::ReviewWholeRecord => {
+            "目前選擇適用於整筆記錄，包括刪除狀態；不會同時處理其他關聯記錄。"
+        }
+        I18nKey::ReviewWholeFile => "目前選擇僅適用於此附件，不會同時處理資料庫衝突。",
+        I18nKey::ReviewInvalidRecord => "無法解析記錄內容，原記錄已保留。請重新載入或查看日誌。",
+        I18nKey::ReviewUnavailable => "暫時無法顯示",
+        I18nKey::ReviewAnnotations => "註解",
+        I18nKey::ReviewRecordedFileSize => "本機記錄大小",
+        I18nKey::ReviewRecordedHash => "衝突時的本機雜湊",
+        I18nKey::ReviewSyncItems => "待處理事項：{}",
+        I18nKey::ReviewFilePreviewNote => {
+            "PDF 預覽尚未實作；未取得的遠端名稱與大小不代表檔案遺失。"
+        }
+        I18nKey::ReviewReferencesReadFailed => "無法讀取本機關聯資訊，先前內容已保留。請重新載入。",
+
+        I18nKey::ReviewMergeBusy => "已有文獻合併正在背景執行，請等待完成後重新載入。",
+        I18nKey::ReviewMergeAcknowledged => "我已確認上述合併及刪除操作",
+        I18nKey::ReviewDuplicate => "重複文獻合併",
+        I18nKey::ReviewA => "文獻 A",
+        I18nKey::ReviewB => "文獻 B",
+        I18nKey::ReviewMaster => "主要文獻",
+        I18nKey::ReviewUseAsMaster => "設為主要文獻",
+        I18nKey::ReviewMerge => "合併所選文獻",
+        I18nKey::ReviewConfirmMerge => "確認合併",
+        I18nKey::ReviewMergeEffects => {
+            "標籤、資料夾、引用、筆記及註解將移至主要文獻；評分及閱讀狀態沿用現有規則。副本文獻將移至回收站，未勾選的附件將被刪除。"
+        }
+        I18nKey::ReviewMergeOmitted => "以下未勾選附件將移至系統回收站並刪除附件記錄：",
+        I18nKey::ReviewMergeKeepAll => "已選擇保留所有附件",
+        I18nKey::ReviewMergePartial => {
+            "部分操作可能已完成，不會自動復原或重試。請關閉介面檢查資料庫，再重新檢查重複文獻。"
+        }
+        I18nKey::ReviewMergeChanged => {
+            "無法確認目前的文獻或附件選擇，請重新載入並檢查後再次確認。尚未開始合併。"
+        }
+        I18nKey::ReviewReload => "重新載入",
+        I18nKey::ReviewMergeFailure => "合併未完成，失敗階段：",
+        I18nKey::ReviewRelations => "關聯資料遷移",
+        I18nKey::ReviewNoFieldDifferences => "中繼資料一致，關聯內容仍需確認",
+        I18nKey::ReviewComplexPlaceholder => "筆記與註解預覽尚未實作，合併時沿用現有遷移規則。",
+        I18nKey::ReviewMembers => "本組剩餘 {} 篇文獻",
+        I18nKey::ReviewProcessing => "處理中",
+
+        I18nKey::ReviewSkip => "略過此項",
+        I18nKey::ReviewFailed => "處理失敗",
+
+        I18nKey::ReviewTitle => "文獻對比與處理",
+        I18nKey::ReviewBack => "返回清單",
+        I18nKey::ReviewDifferences => "差異欄位",
+        I18nKey::ReviewFetched => "取得的資料",
+        I18nKey::ReviewUntitled => "無標題",
+        I18nKey::ReviewEmpty => "無",
+        I18nKey::ReviewOnlyDifferences => "只顯示差異",
+        I18nKey::ReviewPreviewUnavailable => "預覽尚未實作",
+        I18nKey::ReviewMetadata => "中繼資料對比",
+        I18nKey::ReviewPending => "待處理",
+        I18nKey::ReviewComplete => "本次對比已處理完成",
+        I18nKey::ReviewSaveFailed => "儲存失敗，目前選擇已保留，請檢查日誌後重試",
+
         I18nKey::SyncDocumentOpen => "PDF 正在閱讀，更新已延後；關閉文件後重試",
         I18nKey::SyncLegacyRecovery => {
             "舊復原記錄無法確認所屬伺服器，檔案已保留；請查看保留檔案，不會對目前伺服器執行覆寫。"
@@ -79,7 +146,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DoiImport => "DOI 導入",
         I18nKey::ArXivImport => "ArXiv 導入",
         I18nKey::DblpSearch => "DBLP 搜尋",
-        I18nKey::DuplicateGroups => "重複文獻組",
         I18nKey::SyncConflicts => "版本衝突",
         I18nKey::NoDuplicatesFound => "未發現重複文獻",
         I18nKey::DuplicateSearch => "重複文獻搜尋",
@@ -150,7 +216,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Month => "月",
         I18nKey::Day => "日",
         I18nKey::Publisher => "出版商",
-        I18nKey::Field => "屬性",
         I18nKey::LocalData => "庫內數據",
         I18nKey::RemoteData => "新獲取數據",
         I18nKey::SubscriptionEditor => "訂閱編輯器",
@@ -411,7 +476,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::FileNotFoundMsg => "路徑 {:?} 不存在",
         I18nKey::DataConsistentTitle => "資料一致",
         I18nKey::DataConsistentMsg => "獲取到的元數據與本地現有資料完全一致，無需進行合併操作。",
-        I18nKey::LiteratureMergedTitle => "文獻已合併",
         I18nKey::LiteratureMergedMsg => {
             "文獻《{}》的副本內容與主文獻完全一致，已自動將其移至回收站。"
         }
@@ -535,8 +599,8 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ClearCloudDb => "清空雲端數據庫",
         I18nKey::ClearCloudFiles => "清空雲端檔案",
 
-        I18nKey::AttachmentRestoring => "正在從遠端復原附件檔案...",
-        I18nKey::AttachmentPendingDownloadNotice => "該附件處於隨選下載佇列中，正在嘗試即時復原",
+        I18nKey::AttachmentDownloading => "正在從遠端下載附件檔案...",
+        I18nKey::AttachmentPendingDownloadNotice => "該附件仍有待處理的隨選同步狀態",
         I18nKey::AttachmentUnrecoverableMissingNotice => "遠端物件不存在，該檔案無法復原",
         I18nKey::AttachmentFileConflictNotice => "本機與遠端檔案均發生變更，已阻止自動覆蓋",
         I18nKey::AttachmentUnknownDivergenceNotice => {
