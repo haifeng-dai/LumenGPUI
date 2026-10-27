@@ -99,12 +99,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncLocalPathLabel => "로컬 경로",
         I18nKey::SyncRemoteTargetLabel => "원격 대상",
         I18nKey::SyncObjectPathLabel => "객체 경로",
-        I18nKey::SyncAttentionBreakdown => {
-            "확인 필요: 데이터베이스 충돌 {database} · 첨부 파일 충돌 {files} · 누락된 첨부 파일 {missing}"
-        }
-        I18nKey::SyncAttentionCountNote => {
-            "누락 수는 마지막 동기화 확인 결과입니다. 합계는 고유 문헌 수가 아닌 문제 건수입니다."
-        }
         I18nKey::SyncRunLabel => "동기화 실행",
         I18nKey::SyncRecoveryRequired => {
             "파일 업데이트가 완료되지 않았습니다. 원본과 다운로드 파일이 보존되어 있습니다. 복구 폴더를 확인하세요."

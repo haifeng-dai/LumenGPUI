@@ -1,5 +1,4 @@
 use crate::app_state::theme::surface;
-use crate::ui::dialogs::sync_status::{format_file_sync_summary, status_text};
 use crate::ui::views::literature::{FolderDragInfo, LiteratureDragInfo};
 use crate::ui::{
     components::muted_input,
@@ -64,8 +63,6 @@ impl Render for LiteraturePanel {
         let config = &cx.global::<crate::app_state::config::ConfigStore>().inner;
         let db_enabled = config.database.use_remote;
         let enabled = db_enabled || config.webdav.enabled || config.google_drive.enabled;
-        let (database_label, file_label) =
-            status_text(&sync_status, &file_status, db_enabled, lang);
         let flags = self.app.sync_composite_flags();
         let running = matches!(sync_status, DatabaseSyncStatus::Syncing)
             || matches!(file_status, FileSyncStatus::Syncing);
@@ -95,17 +92,6 @@ impl Render for LiteraturePanel {
         let waiting = queued
             || matches!(sync_status, DatabaseSyncStatus::PendingLocalChanges)
             || matches!(file_status, FileSyncStatus::Waiting);
-        // 最近一次文件同步摘要（经 services 只读接口，UI 不直接访问 database）
-        let file_sync_tooltip: Option<SharedString> = match self.app.file_sync_summary() {
-            Ok(Some(view)) => Some(format_file_sync_summary(&view, lang).into()),
-            Ok(None) => None,
-            // 记录损坏：显示安全的不可用状态，不降级为成功
-            Err(_) => Some(SharedString::from(t(
-                I18nKey::FileSyncSummaryUnavailable,
-                lang,
-            ))),
-        };
-
         // 按名称排序标签
         tags.sort_by_key(|a| a.0.name.to_lowercase());
 
@@ -849,22 +835,11 @@ impl Render for LiteraturePanel {
                         } else {
                             Icon::new(IconName::Cloud).small().text_color(theme.muted_foreground)
                         };
-                        let mut tooltip = format!("{}: {}\n{}: {}{}",
-                            t(I18nKey::SyncMetadataTab, lang), database_label,
-                            t(I18nKey::Attachments, lang), file_label,
-                            file_sync_tooltip.map(|summary| format!("\n{summary}")).unwrap_or_default());
                         let count = flags.database_conflict_count + flags.file_conflict_count + flags.unrecoverable_count;
-                        if count > 0 {
-                            let breakdown = t(I18nKey::SyncAttentionBreakdown, lang)
-                                .replace("{database}", &flags.database_conflict_count.to_string())
-                                .replace("{files}", &flags.file_conflict_count.to_string())
-                                .replace("{missing}", &flags.unrecoverable_count.to_string());
-                            tooltip.push_str(&format!("\n{breakdown}\n{}", t(I18nKey::SyncAttentionCountNote, lang)));
-                        }
                         Button::new("btn-sync")
                             .child(icon)
                             .when(count > 0, |button| button.child(div().text_xs().child(count.to_string())))
-                            .ghost().xsmall().tooltip(SharedString::from(tooltip))
+                            .ghost().xsmall()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(parent) = this.parent_view.upgrade() {
                                     parent.update(cx, |main, cx| main.open_sync_action(window, cx));

@@ -268,7 +268,6 @@ impl SettingsWindow {
                                                     Button::new("cancel-edit-ai")
                                                         .ghost()
                                                         .icon(IconName::Close)
-                                                        .tooltip(t(I18nKey::Cancel, l))
                                                         .on_click({
                                                             let weak = weak.clone();
                                                             move |_, _, cx| {
@@ -286,7 +285,6 @@ impl SettingsWindow {
                                                     Button::new("save-edit-ai")
                                                         .primary()
                                                         .icon(IconName::Check)
-                                                        .tooltip(t(I18nKey::Save, l))
                                                         .on_click({
                                                             let weak = weak.clone();
                                                             move |_, _, cx| {

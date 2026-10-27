@@ -105,12 +105,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncLocalPathLabel => "Lokaler Pfad",
         I18nKey::SyncRemoteTargetLabel => "Remote-Ziel",
         I18nKey::SyncObjectPathLabel => "Objektpfad",
-        I18nKey::SyncAttentionBreakdown => {
-            "Offene Punkte: Datenbankkonflikte {database} · Anhangkonflikte {files} · fehlende Anhänge {missing}"
-        }
-        I18nKey::SyncAttentionCountNote => {
-            "Fehlende Anhänge stammen aus der letzten Synchronisierungsprüfung. Die Summe zählt Probleme, nicht eindeutige Dokumente."
-        }
         I18nKey::SyncRunLabel => "Synchronisationslauf",
         I18nKey::SyncRecoveryRequired => {
             "Dateiaktualisierung unvollständig. Original und Download bleiben erhalten; Wiederherstellungsordner prüfen."

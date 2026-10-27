@@ -103,12 +103,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncLocalPathLabel => "Локальный путь",
         I18nKey::SyncRemoteTargetLabel => "Удалённое хранилище",
         I18nKey::SyncObjectPathLabel => "Путь объекта",
-        I18nKey::SyncAttentionBreakdown => {
-            "Требуют внимания: конфликты базы {database} · конфликты вложений {files} · отсутствующие вложения {missing}"
-        }
-        I18nKey::SyncAttentionCountNote => {
-            "Число отсутствующих вложений взято из последней проверки. Итог — число проблем, а не уникальных документов."
-        }
         I18nKey::SyncRunLabel => "Сеанс синхронизации",
         I18nKey::SyncRecoveryRequired => {
             "Обновление не завершено. Исходный и загруженный файлы сохранены; проверьте папку восстановления."

@@ -105,12 +105,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncLocalPathLabel => "Chemin local",
         I18nKey::SyncRemoteTargetLabel => "Destination distante",
         I18nKey::SyncObjectPathLabel => "Chemin de l’objet",
-        I18nKey::SyncAttentionBreakdown => {
-            "Points à traiter : conflits de base {database} · conflits de pièces jointes {files} · pièces jointes manquantes {missing}"
-        }
-        I18nKey::SyncAttentionCountNote => {
-            "Les pièces jointes manquantes proviennent de la dernière vérification. Le total compte les problèmes, pas les documents uniques."
-        }
         I18nKey::SyncRunLabel => "Synchronisation",
         I18nKey::SyncRecoveryRequired => {
             "Mise à jour incomplète. Original et téléchargement conservés ; consultez le dossier de récupération."

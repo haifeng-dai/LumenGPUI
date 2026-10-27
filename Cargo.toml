@@ -24,10 +24,10 @@ latex = { path = "crates/latex" }
 anyhow = "1.0.100"
 chrono = "0.4"
 futures-util = "0.3"
-gpui = { git = "https://github.com/zed-industries/zed" }
-gpui-component = { git = "https://github.com/longbridge/gpui-component" }
-gpui-component-assets = { git = "https://github.com/longbridge/gpui-component" }
-gpui_platform = { git = "https://github.com/zed-industries/zed", features = ["font-kit", "wayland", "x11"] }
+gpui = { package = "gpui-pre", version = "=0.3.10" }
+gpui-component = { git = "https://github.com/longbridge/gpui-kit" }
+gpui-kit-assets = { git = "https://github.com/longbridge/gpui-kit" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
 log = "0.4.29"
 quick-xml = "0.42"
 reqwest = { version = "0.13.1", default-features = false }
@@ -59,7 +59,7 @@ env_logger = "0.11.8"
 futures-util = { workspace = true }
 gpui = { workspace = true }
 gpui-component = { workspace = true }
-gpui-component-assets = { workspace = true }
+gpui-kit-assets = { workspace = true }
 gpui_platform = { workspace = true }
 libc = "0.2"
 log = { workspace = true }

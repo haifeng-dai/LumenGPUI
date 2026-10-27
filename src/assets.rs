@@ -32,7 +32,7 @@ impl AssetSource for Assets {
             return Ok(Some(file.data));
         }
         // 2) 回退到 gpui-component 内置图标
-        if let Ok(Some(data)) = gpui_component_assets::Assets::new("").load(path) {
+        if let Ok(Some(data)) = gpui_kit_assets::Assets::new("").load(path) {
             return Ok(Some(data));
         }
         Ok(None)
@@ -43,7 +43,7 @@ impl AssetSource for Assets {
             .filter(|p| p.starts_with(path))
             .map(|p| p.into())
             .collect();
-        if let Ok(mut more) = gpui_component_assets::Assets::new("").list(path) {
+        if let Ok(mut more) = gpui_kit_assets::Assets::new("").list(path) {
             files.append(&mut more);
         }
         Ok(files)

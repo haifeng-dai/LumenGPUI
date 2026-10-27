@@ -131,10 +131,6 @@ impl super::super::MainWindow {
                                             .ghost()
                                             .small()
                                             .icon(IconName::Check)
-                                            .tooltip(t(
-                                                I18nKey::ConfirmFetch,
-                                                app.current_language(),
-                                            ))
                                             .on_click(move |_, _, cx| {
                                                 if let Some(this) = confirm_weak.upgrade() {
                                                     this.update(cx, |this, cx| {
@@ -152,7 +148,6 @@ impl super::super::MainWindow {
                                             .ghost()
                                             .small()
                                             .icon(IconName::Close)
-                                            .tooltip(t(I18nKey::Cancel, app.current_language()))
                                             .on_click(move |_, window, cx| {
                                                 if let Some(this) = close_weak.upgrade() {
                                                     this.update(cx, |this, cx| {

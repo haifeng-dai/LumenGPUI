@@ -101,12 +101,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncLocalPathLabel => "Local path",
         I18nKey::SyncRemoteTargetLabel => "Remote target",
         I18nKey::SyncObjectPathLabel => "Object path",
-        I18nKey::SyncAttentionBreakdown => {
-            "Items requiring attention: database conflicts {database} · attachment conflicts {files} · missing attachments {missing}"
-        }
-        I18nKey::SyncAttentionCountNote => {
-            "Missing attachment counts come from the last sync check. The total counts issues, not unique documents."
-        }
         I18nKey::SyncRunLabel => "Sync run",
         I18nKey::SyncRecoveryRequired => {
             "File update is incomplete. Original and downloaded files are retained; inspect the recovery folder."

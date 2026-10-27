@@ -103,7 +103,6 @@ impl SettingsWindow {
                                     store.inner.base_dir = v.to_string().into();
                                 });
                             },
-                            "Browse...".into(),
                             t(I18nKey::DatabaseDir, l).into(),
                             t(I18nKey::DatabaseDir, l),
                             t(I18nKey::DatabaseDirDesc, l),
@@ -131,7 +130,6 @@ impl SettingsWindow {
                                     store.inner.attachment_path = v.to_string().into();
                                 });
                             },
-                            "Browse...".into(),
                             t(I18nKey::AttachmentDir, l).into(),
                             t(I18nKey::AttachmentDir, l),
                             t(I18nKey::AttachmentDirDesc, l),
@@ -390,7 +388,6 @@ impl SettingsWindow {
                                 move |cx| cfg_get(cx),
                                 move |v, cx| cfg_set(v, cx),
                                 t(I18nKey::SelectMacosPdfReader, lang(cx)).into(),
-                                t(I18nKey::SelectMacosPdfReader, lang(cx)).into(),
                                 t(I18nKey::PdfViewerPathMacos, lang(cx)),
                                 "",
                                 window,
@@ -402,7 +399,6 @@ impl SettingsWindow {
                                 "pdf-windows",
                                 config_str(|c| &c.pdf_viewer.windows_app),
                                 set_config_str(|c| &mut c.pdf_viewer.windows_app),
-                                t(I18nKey::SelectWindowsPdfReader, lang(cx)).into(),
                                 t(I18nKey::SelectWindowsPdfReader, lang(cx)).into(),
                                 t(I18nKey::PdfViewerPathWindows, lang(cx)),
                                 "",

@@ -101,12 +101,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncLocalPathLabel => "ローカルパス",
         I18nKey::SyncRemoteTargetLabel => "同期先",
         I18nKey::SyncObjectPathLabel => "オブジェクトパス",
-        I18nKey::SyncAttentionBreakdown => {
-            "要対応：データベース競合 {database} · 添付ファイル競合 {files} · 添付ファイル欠落 {missing}"
-        }
-        I18nKey::SyncAttentionCountNote => {
-            "欠落数は前回の同期確認の結果です。合計は問題の件数で、重複を除いた文献数ではありません。"
-        }
         I18nKey::SyncRunLabel => "同期実行",
         I18nKey::SyncRecoveryRequired => {
             "ファイル更新が未完了です。元ファイルとダウンロードは保持されています。復旧フォルダーを確認してください。"

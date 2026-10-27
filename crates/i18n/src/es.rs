@@ -105,12 +105,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncLocalPathLabel => "Ruta local",
         I18nKey::SyncRemoteTargetLabel => "Destino remoto",
         I18nKey::SyncObjectPathLabel => "Ruta del objeto",
-        I18nKey::SyncAttentionBreakdown => {
-            "Pendientes: conflictos de base de datos {database} · conflictos de adjuntos {files} · adjuntos ausentes {missing}"
-        }
-        I18nKey::SyncAttentionCountNote => {
-            "Los adjuntos ausentes corresponden a la última comprobación. El total cuenta incidencias, no documentos únicos."
-        }
         I18nKey::SyncRunLabel => "Sincronización",
         I18nKey::SyncRecoveryRequired => {
             "Actualización incompleta. Se conservan el original y la descarga; revise la carpeta de recuperación."

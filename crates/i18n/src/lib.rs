@@ -444,8 +444,6 @@ pub enum I18nKey {
     SyncRemoteTargetLabel,
     SyncObjectPathLabel,
     SyncRunLabel,
-    SyncAttentionBreakdown,
-    SyncAttentionCountNote,
     SyncRecoveryRequired,
     SyncLegacyRecovery,
     SyncRetainedFiles,

@@ -81,12 +81,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SyncLocalPathLabel => "本機路徑",
         I18nKey::SyncRemoteTargetLabel => "遠端目標",
         I18nKey::SyncObjectPathLabel => "物件路徑",
-        I18nKey::SyncAttentionBreakdown => {
-            "待處理項目：資料庫衝突 {database} · 附件衝突 {files} · 附件缺失 {missing}"
-        }
-        I18nKey::SyncAttentionCountNote => {
-            "附件缺失數量來自最近一次同步檢查；合計為事項數，並非去重後的文獻數。"
-        }
         I18nKey::SyncRunLabel => "同步識別碼",
         I18nKey::SyncRecoveryRequired => "檔案更新未完成，原檔案與下載結果已保留，請檢查復原目錄",
         I18nKey::SyncRetainedFiles => "查看保留檔案",

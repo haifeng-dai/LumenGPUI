@@ -3,7 +3,7 @@ use crate::pdf::helpers;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, ScrollWheelEvent, Styled, Window, div, img, px,
+    MouseUpEvent, ParentElement, ScrollEvent, Styled, Window, div, img, px,
 };
 use gpui_component::{ActiveTheme, v_flex};
 use log::debug;
@@ -1325,7 +1325,7 @@ impl PdfReaderView {
                     this.handle_content_mouse_up(event.position, window, cx);
                 }),
             )
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                 if this.is_mouse_down {
                     return;
                 }

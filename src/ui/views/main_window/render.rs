@@ -322,6 +322,5 @@ impl Render for MainWindow {
                     None
                 }
             })
-            .children(gpui_component::Root::render_dialog_layer(window, cx))
     }
 }

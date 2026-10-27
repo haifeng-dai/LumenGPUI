@@ -145,7 +145,6 @@ fn path_picker_element(
     id: &'static str,
     get: impl Fn(&App) -> SharedString + 'static,
     set: impl Fn(SharedString, &mut App) + 'static,
-    browse_label: SharedString,
     prompt: SharedString,
     title: &'static str,
     desc: &'static str,
@@ -164,8 +163,8 @@ fn path_picker_element(
         let input = cx.new(|cx| InputState::new(w, cx).default_value(initial));
         let _sub = cx.subscribe(&input, move |_, emitter, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
-                let v = emitter.read(cx).value();
-                set(v, cx);
+                let value = emitter.read(cx).value();
+                set(value, cx);
             }
         });
         PickerState { input, _sub }
@@ -195,7 +194,6 @@ fn path_picker_element(
                 .child(
                     Button::new(SharedString::from(format!("browse-{id}")))
                         .icon(IconName::FolderSelect)
-                        .tooltip(browse_label)
                         .on_click({
                             let input = state.input.clone();
                             let prompt_str = prompt.clone();
@@ -621,7 +619,6 @@ impl gpui::Render for SettingsWindow {
                     ),
             )
             .child(self.toast_overlay.clone())
-            .children(gpui_component::Root::render_dialog_layer(window, cx))
             .into_any_element()
     }
 }
