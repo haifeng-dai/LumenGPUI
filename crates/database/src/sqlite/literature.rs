@@ -4,7 +4,8 @@ use chrono::Local;
 use log::{debug, info, warn};
 use models::constructors::*;
 use models::{
-    Attachment, Author, DEFAULT_TAG_COLOR, Literature, LiteratureType, Publication, PublicationType,
+    Attachment, Author, DEFAULT_TAG_COLOR, DuplicateCandidate, Literature, LiteratureType,
+    Publication, PublicationType,
 };
 use rusqlite::{Connection, OptionalExtension, Result, Row, params};
 use uuid::Uuid;
@@ -13,6 +14,34 @@ type AuthorRelationTuple = (String, String, Option<i32>, bool, i32);
 type CommonRelationTuple = (String, String, bool, i32);
 
 impl Database {
+    /// Load only the fields needed by duplicate detection, without expanding literature relations.
+    pub fn get_duplicate_candidates(&self) -> Result<Vec<DuplicateCandidate>> {
+        self.with_conn(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT l.id, l.title, l.doi, l.arxiv_id, l.url
+                 FROM literatures l
+                 WHERE l.is_deleted = 0
+                   AND NOT EXISTS (
+                       SELECT 1 FROM literature_folders lf
+                       WHERE lf.literature_id = l.id
+                         AND lf.folder_id = ?1
+                         AND lf.is_deleted = 0
+                   )",
+            )?;
+            statement
+                .query_map([models::ids::FOLDER_TRASH], |row| {
+                    Ok(DuplicateCandidate {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        doi: row.get(2)?,
+                        arxiv_id: row.get(3)?,
+                        url: row.get(4)?,
+                    })
+                })?
+                .collect()
+        })
+    }
+
     /// 插入或全量更新文献及其关联关系
     pub fn insert_literature(&self, lit: &Literature) -> Result<()> {
         info!(

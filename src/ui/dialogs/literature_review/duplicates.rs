@@ -1,7 +1,8 @@
 mod view;
 
 use super::{fields::ComparisonField, metadata, open_review_dialog};
-use gpui::{App, ScrollHandle, Window, prelude::*};
+use crate::ui::views::main_window::MainWindow;
+use gpui::{App, ScrollHandle, WeakEntity, Window, prelude::*};
 use i18n::{I18nKey, Language, t, tf};
 use models::Literature;
 use services::app::{LiteratureMergeFailure, LiteratureMergeStage, MainApp};
@@ -71,7 +72,10 @@ impl Group {
 
 struct DuplicateReview {
     app: Arc<MainApp>,
+    main_window: WeakEntity<MainWindow>,
     groups: Vec<Group>,
+    scanning: bool,
+    no_duplicates_found: bool,
     selected: Option<String>,
     running: Option<String>,
     only_differences: bool,
@@ -81,44 +85,48 @@ struct DuplicateReview {
 
 pub(crate) fn open_duplicate_review(
     app: Arc<MainApp>,
-    groups: Vec<Vec<Literature>>,
+    main_window: WeakEntity<MainWindow>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let lang = app.current_language();
-    let groups = groups
-        .into_iter()
-        .filter(|g| g.len() >= 2)
-        .map(|mut members| {
-            // Deterministic primary suggestion; it is displayed and can be changed before confirmation.
-            members.sort_by(|a, b| {
-                b.attachments
-                    .len()
-                    .cmp(&a.attachments.len())
-                    .then_with(|| a.id.cmp(&b.id))
-            });
-            Group {
-                id: members[0].id.clone(),
-                title: members[0].title.clone(),
-                members,
-                pair: None,
-                error: None,
-            }
-        })
-        .collect();
     let view = cx.new(|_| DuplicateReview {
         app,
-        groups,
+        main_window,
+        groups: Vec::new(),
+        scanning: true,
+        no_duplicates_found: false,
         selected: None,
         running: None,
         only_differences: true,
         list_scroll: ScrollHandle::new(),
         detail_scroll: ScrollHandle::new(),
     });
-    open_review_dialog(view, lang, window, cx);
+    open_review_dialog(view.clone(), lang, window, cx);
+    view.update(cx, |view, cx| view.start_scan(cx));
 }
 
 impl DuplicateReview {
+    fn start_scan(&mut self, cx: &mut Context<Self>) {
+        let app = self.app.clone();
+        cx.spawn(async move |view, cx| {
+            let groups = crate::RUNTIME
+                .spawn_blocking(move || app.find_duplicates())
+                .await
+                .unwrap_or_else(|error| {
+                    log::error!("Duplicate scan task failed: {error}");
+                    Vec::new()
+                });
+            let _ = view.update(cx, |view, cx| {
+                view.no_duplicates_found = groups.is_empty();
+                view.groups = duplicate_groups(groups);
+                view.scanning = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn prepare_pair(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(group) = self.groups.iter_mut().find(|g| g.id == id) else {
             return;
@@ -252,6 +260,28 @@ impl DuplicateReview {
             cx.notify();
         }
     }
+}
+
+fn duplicate_groups(groups: Vec<Vec<Literature>>) -> Vec<Group> {
+    groups
+        .into_iter()
+        .filter(|members| members.len() >= 2)
+        .map(|mut members| {
+            members.sort_by(|a, b| {
+                b.attachments
+                    .len()
+                    .cmp(&a.attachments.len())
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            Group {
+                id: members[0].id.clone(),
+                title: members[0].title.clone(),
+                members,
+                pair: None,
+                error: None,
+            }
+        })
+        .collect()
 }
 
 fn failure_text(error: LiteratureMergeFailure, lang: Language) -> String {

@@ -9,6 +9,7 @@ pub mod chat;
 pub mod citation;
 pub mod config;
 pub mod constructors;
+pub mod duplicate_candidate;
 pub mod feed;
 pub mod fetch;
 pub mod file_sync;
@@ -33,6 +34,7 @@ pub use config::{
     AppConfig, DatabaseConfig, GoogleDriveConfig, PdfViewerConfig, ProxyConfig, TranslationConfig,
     UiConfig, WebDavConfig,
 };
+pub use duplicate_candidate::DuplicateCandidate;
 pub use feed::{Feed, FeedItem, FeedType};
 pub use fetch::FetchSource;
 pub use folder::{Folder, FolderType};

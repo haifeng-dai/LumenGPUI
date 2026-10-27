@@ -359,6 +359,9 @@ impl PdfReaderView {
     /// 在静默 `STATE_SAVE_DEBOUNCE_MS` 后统一落盘，避免每帧同步 SQLite I/O。
     /// 视图销毁前的强一致保存请直接用 `save_current_state(None)`。
     pub(crate) fn request_state_save(&mut self, cx: &mut Context<Self>) {
+        if self.read_only_preview {
+            return;
+        }
         self.state_save_dirty = true;
         if self.state_save_scheduled {
             return;
@@ -384,6 +387,9 @@ impl PdfReaderView {
     }
 
     pub(crate) fn save_current_state(&self, cx: Option<&mut Context<Self>>) {
+        if self.read_only_preview {
+            return;
+        }
         if let Some(ref d) = self.delegate {
             d.save_state(
                 self.document_id.clone(),

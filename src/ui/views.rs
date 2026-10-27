@@ -1,5 +1,6 @@
 pub mod literature;
 pub mod main_window;
+pub(crate) mod pdf_preview;
 pub mod pdf_window;
 pub mod settings;
 pub mod subscription;

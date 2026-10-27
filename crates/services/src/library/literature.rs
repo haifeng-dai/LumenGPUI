@@ -7,10 +7,9 @@ use log::{debug, error, info, warn};
 /// 负责协调持久化存储与内存数据的同步
 use models::{Author, Literature, LiteratureNote, Publication, PublicationType};
 use parser::normalize::sanitize_arxiv_identifiers;
-use std::collections::HashSet;
+use std::fs;
 use std::path::Path;
 use std::sync::Arc;
-use std::{collections, fs};
 
 use crate::analysis::CCFService;
 use crate::utils::filename::{
@@ -275,81 +274,6 @@ impl Default for LiteratureService {
     }
 }
 
-/// 标题模糊匹配的相似度阈值（0~1）。越高越严格（误报少、漏报多）。
-const TITLE_SIMILARITY_THRESHOLD: f64 = 0.90;
-
-/// 标题模糊匹配归一化：转小写，非字母数字统一替换为空格并折叠空白。
-fn normalize_title_for_match(title: &str) -> String {
-    let mut out = String::with_capacity(title.len());
-    let mut prev_space = false;
-    for c in title.chars() {
-        if c.is_alphanumeric() {
-            for lc in c.to_lowercase() {
-                out.push(lc);
-            }
-            prev_space = false;
-        } else if !prev_space {
-            out.push(' ');
-            prev_space = true;
-        }
-    }
-    out.trim().to_string()
-}
-
-/// 归一化编辑距离相似度：1 - 距离 / max(长度)，区间 [0,1]。
-/// 长度差异超过 50% 直接剪枝返回 0，避免无谓计算。
-fn levenshtein_ratio(a: &str, b: &str) -> f64 {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let n = a.len();
-    let m = b.len();
-    if n == 0 && m == 0 {
-        return 1.0;
-    }
-    if n == 0 || m == 0 {
-        return 0.0;
-    }
-    let max_len = n.max(m);
-    let min_len = n.min(m);
-    if max_len - min_len > max_len / 2 {
-        return 0.0;
-    }
-    let mut prev: Vec<usize> = (0..=m).collect();
-    let mut cur = vec![0usize; m + 1];
-    for i in 1..=n {
-        cur[0] = i;
-        for j in 1..=m {
-            let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
-            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
-        }
-        std::mem::swap(&mut prev, &mut cur);
-    }
-    let dist = prev[m];
-    1.0 - (dist as f64) / (max_len as f64)
-}
-
-/// 词重叠系数（Szymkiewicz-Simpson）：|A∩B| / min(|A|,|B|)。
-/// 能捕捉“一个标题是另一个的子集”的情况（如带副标题的变体）。
-fn token_overlap(a: &str, b: &str) -> f64 {
-    let sa: HashSet<&str> = a.split_whitespace().collect();
-    let sb: HashSet<&str> = b.split_whitespace().collect();
-    if sa.is_empty() || sb.is_empty() {
-        return 0.0;
-    }
-    let inter = sa.intersection(&sb).count();
-    inter as f64 / sa.len().min(sb.len()) as f64
-}
-
-/// 标题相似度：取编辑距离与词重叠系数的最大值。
-fn title_similarity(a: &str, b: &str) -> f64 {
-    let na = normalize_title_for_match(a);
-    let nb = normalize_title_for_match(b);
-    if na.is_empty() || nb.is_empty() {
-        return 0.0;
-    }
-    levenshtein_ratio(&na, &nb).max(token_overlap(&na, &nb))
-}
-
 /// 若期刊的 abbreviation 缺失或为空，自动用词表计算并填充。
 fn fill_publication_abbreviation(pub_info: &mut Publication) {
     if pub_info.publication_type == PublicationType::Journal
@@ -365,104 +289,35 @@ fn fill_publication_abbreviation(pub_info: &mut Publication) {
 impl LiteratureService {
     /// 寻找重复文献
     pub fn find_duplicates(&self, db: &Database) -> Vec<Vec<Literature>> {
-        let literatures = db
-            .get_all_literatures()
-            .unwrap_or_default()
+        let candidates = match db.get_duplicate_candidates() {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                error!("读取查重候选文献失败: {error}");
+                return Vec::new();
+            }
+        };
+        let groups = super::duplicate_detection::find_duplicate_groups(&candidates);
+        info!(
+            "查重扫描 {} 篇文献，发现 {} 组",
+            candidates.len(),
+            groups.len()
+        );
+
+        groups
             .into_iter()
-            .filter(|l| !l.folder_ids.iter().any(|s| s == models::ids::FOLDER_TRASH))
-            .collect::<Vec<_>>();
-
-        debug!("查重: 扫描 {} 篇非回收站文献", literatures.len());
-
-        if literatures.len() < 2 {
-            debug!("查重: 文献数量不足，跳过");
-            return Vec::new();
-        }
-
-        let mut groups: Vec<HashSet<String>> = Vec::new();
-
-        // 1. 按 DOI 分组
-        let mut doi_map: collections::HashMap<String, Vec<String>> = collections::HashMap::new();
-        for lit in &literatures {
-            if let Some(doi) = &lit.doi {
-                let normalized_doi = doi.trim().to_lowercase();
-                if !normalized_doi.is_empty() {
-                    doi_map
-                        .entry(normalized_doi)
-                        .or_default()
-                        .push(lit.id.clone());
-                }
-            }
-        }
-        let doi_dup_count = doi_map.values().filter(|ids| ids.len() > 1).count();
-        for ids in doi_map.values() {
-            if ids.len() > 1 {
-                groups.push(ids.iter().cloned().collect());
-            }
-        }
-        debug!("查重: DOI 分组发现 {} 组重复", doi_dup_count);
-
-        // 2. 按标题模糊匹配分组（忽略年份，不使用作者）
-        let norm_titles: Vec<(String, String)> = literatures
-            .iter()
-            .map(|lit| (lit.id.clone(), normalize_title_for_match(&lit.title)))
-            .filter(|(_, t)| !t.is_empty())
-            .collect();
-        let mut title_pair_count = 0usize;
-        for (i, (id_a, title_a)) in norm_titles.iter().enumerate() {
-            for (id_b, title_b) in &norm_titles[(i + 1)..] {
-                if title_similarity(title_a, title_b) >= TITLE_SIMILARITY_THRESHOLD {
-                    let mut pair = HashSet::new();
-                    pair.insert(id_a.clone());
-                    pair.insert(id_b.clone());
-                    groups.push(pair);
-                    title_pair_count += 1;
-                }
-            }
-        }
-        debug!("查重: 标题模糊匹配发现 {} 对相似", title_pair_count);
-
-        // 合并相交的组 (Union-Find 思想)
-        let mut merged_groups: Vec<HashSet<String>> = Vec::new();
-        for group in groups {
-            let mut found = false;
-            for merged in &mut merged_groups {
-                if !merged.is_disjoint(&group) {
-                    merged.extend(group.iter().cloned());
-                    found = true;
-                    break;
-                }
-            }
-            if !found {
-                merged_groups.push(group);
-            }
-        }
-        debug!("查重: 初步合并后 {} 组", merged_groups.len());
-
-        // 再次检查是否有可进一步合并的组
-        let mut final_groups: Vec<HashSet<String>> = Vec::new();
-        for mut group in merged_groups {
-            let mut i = 0;
-            while i < final_groups.len() {
-                if final_groups[i].is_disjoint(&group) {
-                    i += 1;
-                } else {
-                    let other = final_groups.remove(i);
-                    group.extend(other);
-                }
-            }
-            final_groups.push(group);
-        }
-        debug!("查重: 最终合并后 {} 组", final_groups.len());
-
-        info!("查重完成: 发现 {} 组可能重复的文献", final_groups.len());
-
-        final_groups
-            .into_iter()
-            .map(|ids| {
-                ids.into_iter()
-                    .filter_map(|id| literatures.iter().find(|l| l.id == id).cloned())
-                    .collect()
+            .filter_map(|ids| {
+                let literatures = ids
+                    .iter()
+                    .filter_map(|id| match db.get_literature(id) {
+                        Ok(Some(literature)) => Some(literature),
+                        Ok(None) => None,
+                        Err(error) => {
+                            warn!("加载查重结果文献失败 id={id}: {error}");
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                (literatures.len() > 1).then_some(literatures)
             })
             .collect()
     }

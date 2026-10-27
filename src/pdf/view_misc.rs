@@ -84,6 +84,9 @@ impl super::PdfReaderView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only_preview {
+            return;
+        }
         if self.dragging_pin.is_some() || self.resizing_pin.is_some() {
             self.handle_pin_mouse_move(event, window, cx);
         } else if self.is_dragging_scrollbar || self.is_dragging_thumbnail_scrollbar {
@@ -99,6 +102,9 @@ impl super::PdfReaderView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.read_only_preview {
+            return;
+        }
         if self.dragging_pin.is_some() || self.resizing_pin.is_some() {
             self.handle_pin_mouse_up(cx);
         }

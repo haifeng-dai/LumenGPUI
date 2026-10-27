@@ -19,7 +19,16 @@ impl DuplicateReview {
             .track_scroll(&self.list_scroll)
             .gap_3()
             .when(self.groups.is_empty(), |el| {
-                el.child(div().py_8().child(t(I18nKey::ReviewComplete, lang)))
+                el.child(div().py_8().child(t(
+                    if self.scanning {
+                        I18nKey::ReviewProcessing
+                    } else if self.no_duplicates_found {
+                        I18nKey::NoDuplicatesFound
+                    } else {
+                        I18nKey::ReviewComplete
+                    },
+                    lang,
+                )))
             })
             .children(self.groups.iter().map(|group| {
                 let mut seen = HashSet::new();
@@ -243,107 +252,113 @@ impl DuplicateReview {
                         )
                     }),
             );
-        rows = rows
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(t(I18nKey::Attachment, lang))
-                    .child(
-                        h_flex().gap_3().w_full().items_start().children(
-                            [&pair.left, &pair.right]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(side, lit)| {
-                                    let weak = weak.clone();
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_2()
-                                        .when(lit.attachments.is_empty(), |el| {
-                                            el.child(t(I18nKey::ReviewEmpty, lang))
-                                        })
-                                        .children(
-                                            lit.attachments.iter().filter(|a| !a.is_deleted).map(
-                                                |att| {
-                                                    let weak = weak.clone();
-                                                    let id = att.id.clone();
-                                                    v_flex()
-                                                        .gap_1()
-                                                        .child(
-                                                            Checkbox::new(SharedString::from(
-                                                                format!("duplicate-keep-{id}"),
+        rows = rows.child(
+            v_flex().gap_2().child(t(I18nKey::Attachment, lang)).child(
+                h_flex().gap_3().w_full().items_start().children(
+                    [&pair.left, &pair.right]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(side, lit)| {
+                            let weak = weak.clone();
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_2()
+                                .child(div().text_sm().child(t(
+                                    if side == 0 {
+                                        I18nKey::ReviewA
+                                    } else {
+                                        I18nKey::ReviewB
+                                    },
+                                    lang,
+                                )))
+                                .when(lit.attachments.is_empty(), |el| {
+                                    el.child(t(I18nKey::ReviewEmpty, lang))
+                                })
+                                .children(lit.attachments.iter().filter(|a| !a.is_deleted).map(
+                                    |att| {
+                                        let weak = weak.clone();
+                                        let id = att.id.clone();
+                                        let main_window = self.main_window.clone();
+                                        let literature = Arc::new(lit.clone());
+                                        let preview_id = id.clone();
+                                        v_flex()
+                                            .gap_1()
+                                            .child(
+                                                h_flex()
+                                                    .justify_between()
+                                                    .gap_2()
+                                                    .child(
+                                                        Checkbox::new(SharedString::from(format!(
+                                                            "duplicate-keep-{id}"
+                                                        )))
+                                                        .label(att.file_name.clone())
+                                                        .checked(pair.keep.contains(&id))
+                                                        .disabled(!editable)
+                                                        .on_click(move |checked, _, cx| {
+                                                            let _ = weak.update(cx, |view, cx| {
+                                                                view.edit_pair(
+                                                                    |pair| {
+                                                                        if *checked {
+                                                                            pair.keep.insert(
+                                                                                id.clone(),
+                                                                            );
+                                                                        } else {
+                                                                            pair.keep.remove(&id);
+                                                                        }
+                                                                    },
+                                                                    cx,
+                                                                )
+                                                            });
+                                                        }),
+                                                    )
+                                                    .when(is_pdf_attachment(att), |row| {
+                                                        row.child(
+                                                            Button::new(SharedString::from(
+                                                                format!("duplicate-preview-{preview_id}"),
                                                             ))
-                                                            .label(att.file_name.clone())
-                                                            .checked(pair.keep.contains(&id))
+                                                            .ghost()
+                                                            .label(t(I18nKey::Preview, lang))
                                                             .disabled(!editable)
-                                                            .on_click(move |checked, _, cx| {
-                                                                let _ =
-                                                                    weak.update(cx, |view, cx| {
-                                                                        view.edit_pair(
-                                                                            |pair| {
-                                                                                if *checked {
-                                                                                    pair.keep
-                                                                                        .insert(
-                                                                                        id.clone(),
-                                                                                    );
-                                                                                } else {
-                                                                                    pair.keep
-                                                                                        .remove(
-                                                                                            &id,
-                                                                                        );
-                                                                                }
-                                                                            },
+                                                            .on_click(move |_, _, cx| {
+                                                                if let Some(main_window) =
+                                                                    main_window.upgrade()
+                                                                {
+                                                                    main_window.update(cx, |main, cx| {
+                                                                        main.open_pdf_preview_with_attachment(
+                                                                            literature.clone(),
+                                                                            preview_id.clone(),
                                                                             cx,
-                                                                        )
+                                                                        );
                                                                     });
+                                                                }
                                                             }),
                                                         )
-                                                        .child(
-                                                            div()
-                                                                .text_xs()
-                                                                .text_color(theme.muted_foreground)
-                                                                .child(format!(
-                                                                    "{} B{}",
-                                                                    att.file_size,
-                                                                    if att.is_main {
-                                                                        format!(
-                                                                            " · {}",
-                                                                            t(
-                                                                                I18nKey::MainFile,
-                                                                                lang
-                                                                            )
-                                                                        )
-                                                                    } else {
-                                                                        String::new()
-                                                                    }
-                                                                )),
-                                                        )
-                                                },
-                                            ),
-                                        )
-                                        .child(
-                                            Button::new(SharedString::from(format!(
-                                                "duplicate-preview-{side}"
-                                            )))
-                                            .label("PDF")
-                                            .disabled(true),
-                                        )
-                                }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(t(I18nKey::ReviewPreviewUnavailable, lang)),
-                    ),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(t(I18nKey::ReviewComplexPlaceholder, lang)),
-            );
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(format!(
+                                                        "{} B{}",
+                                                        att.file_size,
+                                                        if att.is_main {
+                                                            format!(
+                                                                " · {}",
+                                                                t(I18nKey::MainFile, lang)
+                                                            )
+                                                        } else {
+                                                            String::new()
+                                                        }
+                                                    )),
+                                            )
+                                    },
+                                ))
+                        }),
+                ),
+            ),
+        );
         if pair.confirming {
             let (master, source) = pair.master_and_source();
             let omitted = pair
@@ -450,6 +465,15 @@ impl DuplicateReview {
             )
             .into_any_element()
     }
+}
+
+fn is_pdf_attachment(attachment: &models::Attachment) -> bool {
+    attachment
+        .mime_type
+        .as_deref()
+        .is_some_and(|mime_type| mime_type.eq_ignore_ascii_case("application/pdf"))
+        || attachment.file_name.to_ascii_lowercase().ends_with(".pdf")
+        || attachment.file_path.to_ascii_lowercase().ends_with(".pdf")
 }
 
 impl Render for DuplicateReview {

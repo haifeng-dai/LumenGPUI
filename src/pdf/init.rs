@@ -267,6 +267,7 @@ impl super::PdfReaderView {
             tab_bar_offset_px: 0.0,
             hide_toolbar: false,
             hide_sidebars: false,
+            read_only_preview: false,
         };
 
         if !_cx.has_global::<GlobalPdfUiState>() {

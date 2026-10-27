@@ -86,6 +86,15 @@ impl super::PdfReaderView {
                                                 let mut page_map: HashMap<u16, Vec<Annotation>> =
                                                     HashMap::new();
                                                 for ann in annotations {
+                                                    if this.read_only_preview
+                                                        && !matches!(
+                                                            &ann.kind,
+                                                            &services::pdf::AnnotationKind::Highlight
+                                                                | &services::pdf::AnnotationKind::Rectangle { .. }
+                                                        )
+                                                    {
+                                                        continue;
+                                                    }
                                                     page_map.entry(ann.page).or_default().push(ann);
                                                 }
                                                 this.annotation_state.annotations = page_map;

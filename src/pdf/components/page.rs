@@ -345,7 +345,11 @@ impl PdfReaderView {
         let above_annotation_overlay = self.render_above_annotation_overlay(page_index, window, cx);
 
         // 链接层
-        let link_overlay = self.render_link_overlay(page_index, window, cx);
+        let link_overlay = if self.read_only_preview {
+            None
+        } else {
+            self.render_link_overlay(page_index, window, cx)
+        };
 
         // 选区层
         let selection_highlight = self.render_selection_highlight(page_index, window, cx);
@@ -373,6 +377,9 @@ impl PdfReaderView {
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    if this.read_only_preview {
+                                        return;
+                                    }
                                     if let Some((pid, px_x, px_y)) = this.content_to_page_coords(
                                         event.position.x,
                                         event.position.y,
@@ -1283,6 +1290,9 @@ impl PdfReaderView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, _cx| {
+                    if this.read_only_preview {
+                        return;
+                    }
                     if this.overlay_button_clicked {
                         this.overlay_button_clicked = false;
                         return;
@@ -1301,11 +1311,17 @@ impl PdfReaderView {
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if this.read_only_preview {
+                    return;
+                }
                 this.handle_content_mouse_move(event, window, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    if this.read_only_preview {
+                        return;
+                    }
                     this.handle_content_mouse_up(event.position, window, cx);
                 }),
             )

@@ -46,6 +46,75 @@ pub fn attachment_open_notice_kind(notice: AttachmentOpenNotice) -> (Notificatio
 }
 
 impl super::super::MainWindow {
+    pub(crate) fn open_pdf_preview_with_attachment(
+        &mut self,
+        literature: Arc<Literature>,
+        attachment_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(attachment) = literature
+            .attachments
+            .iter()
+            .find(|attachment| attachment.id == attachment_id)
+        else {
+            return;
+        };
+        if !is_pdf_attachment(attachment) {
+            return;
+        }
+
+        let app = self.app.clone();
+        let language = app.current_language();
+        let this_weak = cx.entity().downgrade();
+        cx.spawn(move |_, cx: &mut gpui::AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                match app.prepare_attachment_for_open(&attachment_id).await {
+                    Ok(prepared) => {
+                        if let Some(issue) = prepared.issue.clone() {
+                            cx.update(|cx| {
+                                let (notice, key) =
+                                    attachment_open_notice_kind(AttachmentOpenNotice::Issue(issue));
+                                show_notification(notice, t(key, language).to_string(), cx);
+                            });
+                        }
+                        let path = prepared.local_path;
+                        let _ = this_weak.update(&mut cx, |main, cx| {
+                            let app = main.app.clone();
+                            let literature = literature.clone();
+                            let attachment_id = attachment_id.clone();
+                            main.open_modal_window(
+                                size(px(1100.0), px(820.0)),
+                                cx,
+                                move |window, cx| {
+                                    crate::ui::views::pdf_preview::PdfPreviewWindow::new(
+                                        app,
+                                        literature,
+                                        attachment_id,
+                                        path,
+                                        window,
+                                        cx,
+                                    )
+                                },
+                            );
+                        });
+                    }
+                    Err(error) => {
+                        error!("MainWindow: PDF 预览准备附件失败: {error}");
+                        let kind = classify_prepare_attachment_error(&error);
+                        cx.update(|cx| {
+                            let (notice, key) = attachment_open_notice_kind(
+                                AttachmentOpenNotice::PrepareFailed(kind),
+                            );
+                            show_notification(notice, t(key, language).to_string(), cx);
+                        });
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
     pub fn open_pdf_viewer(&mut self, lit: Arc<Literature>, cx: &mut Context<Self>) {
         let preferred_att_id = lit
             .attachments
@@ -302,6 +371,15 @@ impl super::super::MainWindow {
             }
         }
     }
+}
+
+fn is_pdf_attachment(attachment: &models::Attachment) -> bool {
+    attachment
+        .mime_type
+        .as_deref()
+        .is_some_and(|mime_type| mime_type.eq_ignore_ascii_case("application/pdf"))
+        || attachment.file_name.to_ascii_lowercase().ends_with(".pdf")
+        || attachment.file_path.to_ascii_lowercase().ends_with(".pdf")
 }
 
 #[cfg(test)]

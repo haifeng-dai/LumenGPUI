@@ -8,6 +8,7 @@
 mod annotation;
 mod attachment;
 mod backup;
+mod duplicate_detection;
 mod folder;
 mod import;
 mod literature;

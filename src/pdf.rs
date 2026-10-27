@@ -221,6 +221,8 @@ pub struct PdfReaderView {
     pub(crate) hide_toolbar: bool,
     /// 简单预览模式：隐藏侧栏
     pub(crate) hide_sidebars: bool,
+    /// 只读预览：仅展示 PDF 页面和支持的批注覆盖层。
+    pub(crate) read_only_preview: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
