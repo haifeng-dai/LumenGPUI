@@ -25,7 +25,7 @@ actions!(
         AddSourceManual,   // 手动添加文献
         AddSourceBibtex,   // 通过 BibTeX 添加
         AddSourceDoi,      // 通过 DOI 添加
-        AddSourceArxiv,    // 通过 ArXiv 添加
+        AddSourceArxiv,    // 通过 arXiv 添加
         AddSourceDblp,     // 通过 DBLP 添加
         AddSourceOpenalex, // 通过 OpenAlex 添加
         DuplicateSearch,   // 重复文献搜索

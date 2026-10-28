@@ -40,12 +40,12 @@ impl DuplicateReview {
                         .filter(|f| f.different)
                     {
                         if seen.insert(field.key) {
-                            labels.push(t(field.label, lang));
+                            labels.push(field.label);
                         }
                     }
                 }
                 if group.members.iter().any(|lit| !lit.attachments.is_empty()) {
-                    labels.push(t(I18nKey::Attachment, lang));
+                    labels.push(t(I18nKey::Attachment, lang).to_string());
                 }
                 let differences = if labels.is_empty() {
                     t(I18nKey::ReviewNoFieldDifferences, lang).to_string()

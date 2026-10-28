@@ -102,7 +102,7 @@ impl super::super::MainWindow {
         // 4. 打开 Dialog
         let mode_text = match mode {
             FetchMode::Doi => "DOI",
-            FetchMode::ArXiv => "ArXiv",
+            FetchMode::ArXiv => "arXiv",
             FetchMode::BibTeX => "BibTeX",
             FetchMode::Dblp => "DBLP",
             FetchMode::OpenAlex => "OpenAlex",

@@ -151,7 +151,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ManualAdd => "Добавить вручную",
         I18nKey::BibTeXImport => "Импорт BibTeX",
         I18nKey::DoiImport => "Импорт DOI",
-        I18nKey::ArXivImport => "Импорт ArXiv",
+        I18nKey::ArXivImport => "Импорт arXiv",
         I18nKey::DblpSearch => "Поиск DBLP",
         I18nKey::SyncConflicts => "Version Conflicts",
         I18nKey::NoDuplicatesFound => "No duplicates found",
@@ -212,7 +212,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ConfirmFetch => "Получить",
         I18nKey::FetchFromSource => "Получить из {}",
         I18nKey::FetchPlaceholderDoi => "Введите DOI",
-        I18nKey::FetchPlaceholderArxiv => "Введите ArXiv ID",
+        I18nKey::FetchPlaceholderArxiv => "Введите arXiv ID",
         I18nKey::FetchPlaceholderBibtex => "Вставьте BibTeX",
         I18nKey::FetchPlaceholderDblp => "Поиск в DBLP",
         I18nKey::FetchPlaceholderOpenAlex => "Поиск в OpenAlex",
@@ -270,7 +270,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Pages => "Pages",
         I18nKey::Url => "URL",
         I18nKey::Doi => "DOI",
-        I18nKey::ArXiv => "ArXiv",
         I18nKey::Abstract => "Аннотация",
         I18nKey::Notes => "Заметки",
         I18nKey::Attachments => "Вложения",
@@ -533,7 +532,7 @@ pub fn translate(key: I18nKey) -> &'static str {
 
         // Fetch Error Tips
         I18nKey::FetchFailedArxiv => {
-            "У этой литературы нет ArXiv ID или связанной ссылки. Невозможно получить метаданные с ArXiv."
+            "У этой литературы нет arXiv ID или связанной ссылки. Невозможно получить метаданные с arXiv."
         }
         I18nKey::FetchFailedDblp => "Название литературы пусто. Невозможно выполнить поиск в DBLP.",
         I18nKey::FetchFailedCrossref => {

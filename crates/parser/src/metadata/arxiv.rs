@@ -37,7 +37,7 @@ pub struct ArxivParser;
 
 impl MetadataParser for ArxivParser {
     fn source_id(&self) -> &'static str {
-        "ArXiv"
+        "arXiv"
     }
 
     async fn parse(&self, input: &str) -> Result<Vec<Literature>> {
@@ -48,11 +48,11 @@ impl MetadataParser for ArxivParser {
 
 impl ArxivParser {
     pub async fn resolve(arxiv_id: &str) -> Result<Literature> {
-        let id = arxiv_id.trim().replace("arXiv:", "");
-        info!("解析器: [ArXiv] 正在解析 ID: {id}");
+        let id = arxiv_id.trim().replace("arXiv:", "").replace("ArXiv:", "");
+        info!("解析器: [arXiv] 正在解析 ID: {id}");
 
         let url = format!("https://export.arxiv.org/api/query?id_list={id}");
-        debug!("解析器: [ArXiv] 请求 URL: {url}");
+        debug!("解析器: [arXiv] 请求 URL: {url}");
 
         let client = Client::new();
         let resp = client
@@ -66,25 +66,25 @@ impl ArxivParser {
 
         if !status.is_success() {
             error!(
-                "解析器: [ArXiv] 请求失败，状态码: {}, 响应: {}",
+                "解析器: [arXiv] 请求失败，状态码: {}, 响应: {}",
                 status, text_content
             );
-            return Err(anyhow!("ArXiv 请求失败，状态码: {status}"));
+            return Err(anyhow!("arXiv 请求失败，状态码: {status}"));
         }
 
         debug!(
-            "解析器: [ArXiv] 响应状态码: {status}, 正文大小: {}, 前200字符: {}",
+            "解析器: [arXiv] 响应状态码: {status}, 正文大小: {}, 前200字符: {}",
             text_content.len(),
             &text_content[..text_content.len().min(200)]
         );
         let feed: Feed = from_str(&text_content).map_err(|e| {
             error!(
-                "解析器: [ArXiv] XML 解析失败: {e}, 响应体 (前500字符): {}",
+                "解析器: [arXiv] XML 解析失败: {e}, 响应体 (前500字符): {}",
                 &text_content[..text_content.len().min(500)]
             );
-            anyhow!("ArXiv 响应解析失败: {e}")
+            anyhow!("arXiv 响应解析失败: {e}")
         })?;
-        debug!("解析器: [ArXiv] 成功获取并解析 XML 响应");
+        debug!("解析器: [arXiv] 成功获取并解析 XML 响应");
 
         let entry = feed
             .entry
@@ -102,7 +102,7 @@ impl ArxivParser {
         let cleaned_arxiv_id = raw_id.split('v').next().unwrap_or(&raw_id).to_string();
         let doi = text::clean_optional_text(entry.doi.as_deref());
 
-        info!("解析器: [ArXiv] 成功获取标题: '{title}'");
+        info!("解析器: [arXiv] 成功获取标题: '{title}'");
 
         let mut lit =
             create_literature(Uuid::new_v4().to_string(), title, LiteratureType::Preprint);
@@ -119,7 +119,7 @@ impl ArxivParser {
         if entry.published.len() >= 4 {
             if let Ok(year) = entry.published[0..4].parse::<i32>() {
                 lit.year = Some(year);
-                debug!("解析器: [ArXiv] 解析出版年份: {year}");
+                debug!("解析器: [arXiv] 解析出版年份: {year}");
             }
             // Update created_at to use the actual publishing date if available
             lit.created_at = crate::time::parse_time_to_ts(&entry.published);
@@ -128,18 +128,18 @@ impl ArxivParser {
             && let Ok(month) = entry.published[5..7].parse::<i32>()
         {
             lit.month = Some(month);
-            debug!("解析器: [ArXiv] 解析出月份: {month}");
+            debug!("解析器: [arXiv] 解析出月份: {month}");
         }
         if entry.published.len() >= 10
             && let Ok(day) = entry.published[8..10].parse::<i32>()
         {
             lit.day = Some(day);
-            debug!("解析器: [ArXiv] 解析出日: {day}");
+            debug!("解析器: [arXiv] 解析出日: {day}");
         }
 
         // Try to parse journal_ref for publication info
         if let Some(ref jref) = entry.journal_ref {
-            debug!("解析器: [ArXiv] 发现期刊引用信息: {jref}");
+            debug!("解析器: [arXiv] 发现期刊引用信息: {jref}");
             let cleaned_journal = text::clean_publication_name(jref);
             if !cleaned_journal.is_empty() {
                 lit.publication = Some(create_publication(
@@ -156,9 +156,9 @@ impl ArxivParser {
                 .push(normalize::create_author_from_display_name(&cleaned_name));
             author_count += 1;
         }
-        debug!("解析器: [ArXiv] 成功解析出 {author_count} 位作者");
+        debug!("解析器: [arXiv] 成功解析出 {author_count} 位作者");
 
-        info!("解析器: [ArXiv] 解析完成，标题: '{}'", lit.title);
+        info!("解析器: [arXiv] 解析完成，标题: '{}'", lit.title);
         Ok(lit)
     }
 }

@@ -125,7 +125,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ManualAdd => "手动添加",
         I18nKey::BibTeXImport => "BibTeX 导入",
         I18nKey::DoiImport => "DOI 导入",
-        I18nKey::ArXivImport => "ArXiv 导入",
+        I18nKey::ArXivImport => "arXiv 导入",
         I18nKey::DblpSearch => "DBLP 搜索",
         I18nKey::SyncConflicts => "版本冲突",
         I18nKey::NoDuplicatesFound => "未发现重复文献",
@@ -189,7 +189,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ConfirmFetch => "立即抓取",
         I18nKey::FetchFromSource => "从 {} 获取",
         I18nKey::FetchPlaceholderDoi => "请输入 DOI (例如: 10.1000/xyz123)",
-        I18nKey::FetchPlaceholderArxiv => "请输入 ArXiv ID (例如: 2101.12345)",
+        I18nKey::FetchPlaceholderArxiv => "请输入 arXiv ID (例如: 2101.12345)",
         I18nKey::FetchPlaceholderBibtex => "请粘贴 BibTeX 文本内容",
         I18nKey::FetchPlaceholderDblp => "请输入文献标题或关键字从 DBLP 搜索",
         I18nKey::FetchPlaceholderOpenAlex => "请输入文献标题或关键字从 OpenAlex 搜索",
@@ -250,7 +250,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Pages => "页码",
         I18nKey::Url => "URL",
         I18nKey::Doi => "DOI",
-        I18nKey::ArXiv => "ArXiv",
         I18nKey::Abstract => "摘要",
         I18nKey::Notes => "笔记",
         I18nKey::Attachments => "附件",
@@ -474,7 +473,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::LiteratureMergedMsg => "《{}》已合并。",
 
         // Fetch Error Tips
-        I18nKey::FetchFailedArxiv => "该文献没有 ArXiv ID 或相关链接，无法从 ArXiv 获取元数据。",
+        I18nKey::FetchFailedArxiv => "该文献没有 arXiv ID 或相关链接，无法从 arXiv 获取元数据。",
         I18nKey::FetchFailedDblp => "文献标题为空，无法在 DBLP 进行搜索。",
         I18nKey::FetchFailedCrossref => {
             "该文献没有 DOI 字段或字段为空，无法从 Crossref 获取元数据。"

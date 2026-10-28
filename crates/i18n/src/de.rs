@@ -151,7 +151,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ManualAdd => "Manuell hinzufügen",
         I18nKey::BibTeXImport => "BibTeX Import",
         I18nKey::DoiImport => "DOI Import",
-        I18nKey::ArXivImport => "ArXiv Import",
+        I18nKey::ArXivImport => "arXiv Import",
         I18nKey::DblpSearch => "DBLP Suche",
         I18nKey::SyncConflicts => "Version Conflicts",
         I18nKey::NoDuplicatesFound => "No duplicates found",
@@ -214,7 +214,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ConfirmFetch => "Jetzt abrufen",
         I18nKey::FetchFromSource => "Abrufen von {}",
         I18nKey::FetchPlaceholderDoi => "DOI eingeben",
-        I18nKey::FetchPlaceholderArxiv => "ArXiv-ID eingeben",
+        I18nKey::FetchPlaceholderArxiv => "arXiv-ID eingeben",
         I18nKey::FetchPlaceholderBibtex => "BibTeX einfügen",
         I18nKey::FetchPlaceholderDblp => "In DBLP suchen",
         I18nKey::FetchPlaceholderOpenAlex => "In OpenAlex suchen",
@@ -272,7 +272,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Pages => "Pages",
         I18nKey::Url => "URL",
         I18nKey::Doi => "DOI",
-        I18nKey::ArXiv => "ArXiv",
         I18nKey::Abstract => "Zusammenfassung",
         I18nKey::Notes => "Notizen",
         I18nKey::Attachments => "Anhänge",
@@ -538,7 +537,7 @@ pub fn translate(key: I18nKey) -> &'static str {
 
         // Fetch Error Tips
         I18nKey::FetchFailedArxiv => {
-            "Diese Literatur hat keine ArXiv-ID oder verwandten Link. Metadaten können nicht von ArXiv abgerufen werden."
+            "Diese Literatur hat keine arXiv-ID oder verwandten Link. Metadaten können nicht von arXiv abgerufen werden."
         }
         I18nKey::FetchFailedDblp => {
             "Der Titel der Literatur ist leer. Suche auf DBLP nicht möglich."

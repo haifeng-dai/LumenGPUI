@@ -324,7 +324,6 @@ pub enum I18nKey {
     Pages,
     Url,
     Doi,
-    ArXiv,
     Abstract,
     Notes,
     Attachments,

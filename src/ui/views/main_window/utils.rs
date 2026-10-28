@@ -3,7 +3,7 @@ use gpui::{div, rems};
 use gpui_component::Theme;
 use models::Literature;
 
-/// 提取 `ArXiv` ID
+/// 提取 `arXiv` ID
 /// `注意：sanitize_arxiv_identifiers()` 已经在解析时规范化了 `arxiv_id（移除前缀、提取自` DOI/URL）
 pub fn extract_arxiv_id(lit: &Literature) -> Option<String> {
     lit.arxiv_id

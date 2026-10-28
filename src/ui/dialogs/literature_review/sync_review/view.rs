@@ -21,9 +21,14 @@ impl SyncReview {
                 let mut labels = Vec::new();
                 for item in &items {
                     if !matches!(&item.entry, Entry::Database(c) if c.conflict.entity_type == "literatures") {
-                        labels.push(t(item.kind, lang));
+                        labels.push(t(item.kind, lang).to_string());
                     }
-                    labels.extend(item.fields.iter().filter(|field| field.different).map(|field| t(field.label, lang)));
+                    labels.extend(
+                        item.fields
+                            .iter()
+                            .filter(|field| field.different)
+                            .map(|field| field.label.clone()),
+                    );
                 }
                 labels.sort_unstable(); labels.dedup();
                 let differences = if labels.is_empty() { t(I18nKey::DatabaseSyncVersionOnlyConflict, lang).to_string() } else { labels.join(" · ") };

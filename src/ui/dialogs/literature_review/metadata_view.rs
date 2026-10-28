@@ -122,7 +122,7 @@ impl MetadataReview {
                     .fields
                     .iter()
                     .filter(|field| field.different)
-                    .map(|field| t(field.label, lang))
+                    .map(|field| field.label.clone())
                     .collect::<Vec<_>>()
                     .join(" · ");
                 list::list_entry(

@@ -129,7 +129,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ManualAdd => "手動添加",
         I18nKey::BibTeXImport => "BibTeX 導入",
         I18nKey::DoiImport => "DOI 導入",
-        I18nKey::ArXivImport => "ArXiv 導入",
+        I18nKey::ArXivImport => "arXiv 導入",
         I18nKey::DblpSearch => "DBLP 搜尋",
         I18nKey::SyncConflicts => "版本衝突",
         I18nKey::NoDuplicatesFound => "未發現重複文獻",
@@ -188,7 +188,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ConfirmFetch => "立即抓取",
         I18nKey::FetchFromSource => "從 {} 抓取",
         I18nKey::FetchPlaceholderDoi => "請輸入 DOI",
-        I18nKey::FetchPlaceholderArxiv => "請輸入 ArXiv ID",
+        I18nKey::FetchPlaceholderArxiv => "請輸入 arXiv ID",
         I18nKey::FetchPlaceholderBibtex => "請粘貼 BibTeX 內容",
         I18nKey::FetchPlaceholderDblp => "搜尋 DBLP",
         I18nKey::FetchPlaceholderOpenAlex => "搜尋 OpenAlex",
@@ -246,7 +246,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Pages => "頁碼",
         I18nKey::Url => "URL",
         I18nKey::Doi => "DOI",
-        I18nKey::ArXiv => "ArXiv",
         I18nKey::Abstract => "摘要",
         I18nKey::Notes => "筆記",
         I18nKey::Attachments => "附件",
@@ -464,7 +463,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::LiteratureMergedMsg => "《{}》已合併。",
 
         // Fetch Error Tips
-        I18nKey::FetchFailedArxiv => "該文獻沒有 ArXiv ID 或相關連結，無法從 ArXiv 獲取元數據。",
+        I18nKey::FetchFailedArxiv => "該文獻沒有 arXiv ID 或相關連結，無法從 arXiv 獲取元數據。",
         I18nKey::FetchFailedDblp => "文獻標題為空，無法在 DBLP 進行搜尋。",
         I18nKey::FetchFailedCrossref => {
             "該文獻沒有 DOI 欄位或欄位為空，無法從 Crossref 獲取元數據。"

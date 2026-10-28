@@ -28,7 +28,7 @@ impl FetcherService {
         );
         match source_id {
             "DOI" => DoiParser.parse(input).await,
-            "ArXiv" => ArxivParser.parse(input).await,
+            "arXiv" => ArxivParser.parse(input).await,
             "DBLP" => DblpParser.parse(input).await,
             "OpenAlex" => OpenAlexParser.parse(input).await,
             "BibTeX" => Ok(BibTeXParser::parse(input)?),
@@ -61,7 +61,7 @@ impl FetcherService {
     /// 从 arXiv ID 解析文献信息
     pub async fn parse_arxiv(&self, arxiv_id: &str) -> Result<Literature> {
         info!("解析管理: 正在通过 arXiv ID 解析文献: {arxiv_id}");
-        let result = self.fetch_internal("ArXiv", arxiv_id).await;
+        let result = self.fetch_internal("arXiv", arxiv_id).await;
 
         match result {
             Ok(mut lits) => {

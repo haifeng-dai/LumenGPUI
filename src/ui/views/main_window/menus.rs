@@ -44,7 +44,7 @@ fn library_menu(lang: Language) -> Menu {
             MenuItem::separator(),
             MenuItem::action("BibTeX", AddSourceBibtex),
             MenuItem::action("DOI", AddSourceDoi),
-            MenuItem::action("ArXiv", AddSourceArxiv),
+            MenuItem::action("arXiv", AddSourceArxiv),
             MenuItem::action("DBLP", AddSourceDblp),
             MenuItem::action("OpenAlex", AddSourceOpenalex),
         ],

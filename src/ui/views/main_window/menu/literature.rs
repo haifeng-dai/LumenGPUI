@@ -128,15 +128,15 @@ pub(super) fn build_literature_menu(
                     }),
             );
 
-            // 3. 从...获取元数据 (包含 ArXiv / DBLP / DOI / OpenAlex 原生二级子菜单)
+            // 3. 从...获取元数据 (包含 arXiv / DBLP / DOI / OpenAlex 原生二级子菜单)
             if let Some(lit) = &lit {
                 let lit_clone = lit.clone();
                 let this_weak_clone = this_weak.clone();
                 let fetch_submenu = PopupMenu::build(window, cx, move |mut m, _window, _cx| {
-                    // 2.1 ArXiv
+                    // 2.1 arXiv
                     let this_weak_inner = this_weak_clone.clone();
                     let lit_inner = lit_clone.clone();
-                    m = m.item(PopupMenuItem::new("ArXiv").on_click(move |_, window, cx| {
+                    m = m.item(PopupMenuItem::new("arXiv").on_click(move |_, window, cx| {
                         if let Some(this) = this_weak_inner.upgrade() {
                             this.update(cx, |this, cx| {
                                 let arxiv_id = super::super::utils::extract_arxiv_id(&lit_inner);
@@ -380,14 +380,14 @@ pub(super) fn build_literature_menu(
             let this_weak_clone = this_weak.clone();
             let sel_ids = selected_ids.clone();
             let batch_submenu = PopupMenu::build(window, cx, move |mut m, _window, _cx| {
-                // 7.1 ArXiv 批量
+                // 7.1 arXiv 批量
                 let this_weak_inner = this_weak_clone.clone();
                 let sel_ids_inner = {
                     let mut hs = Vec::new();
                     hs.extend(sel_ids.clone());
                     hs
                 };
-                m = m.item(PopupMenuItem::new("ArXiv").on_click(move |_, window, cx| {
+                m = m.item(PopupMenuItem::new("arXiv").on_click(move |_, window, cx| {
                     if let Some(this) = this_weak_inner.upgrade() {
                         this.update(cx, |this, cx| {
                             let mut items = Vec::new();

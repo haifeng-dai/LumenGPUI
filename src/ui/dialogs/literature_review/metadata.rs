@@ -19,7 +19,7 @@ pub(super) fn fields(
             let (a, b) = ($left, $right);
             rows.push(ComparisonField {
                 key: $key.into(),
-                label: I18nKey::$label,
+                label: t(I18nKey::$label, lang).to_string(),
                 left: ($fmt)(a),
                 right: ($fmt)(b),
                 different: a != b,
@@ -48,7 +48,7 @@ pub(super) fn fields(
         .collect::<Vec<_>>();
     rows.push(ComparisonField {
         key: "authors".into(),
-        label: I18nKey::Authors,
+        label: t(I18nKey::Authors, lang).to_string(),
         left: left
             .authors
             .iter()
@@ -65,9 +65,24 @@ pub(super) fn fields(
         choice: Some(false),
     });
     for (key, label, a, b) in [
-        ("year", I18nKey::Year, left.year, right.year),
-        ("month", I18nKey::Month, left.month, right.month),
-        ("day", I18nKey::Day, left.day, right.day),
+        (
+            "year",
+            t(I18nKey::Year, lang).to_string(),
+            left.year,
+            right.year,
+        ),
+        (
+            "month",
+            t(I18nKey::Month, lang).to_string(),
+            left.month,
+            right.month,
+        ),
+        (
+            "day",
+            t(I18nKey::Day, lang).to_string(),
+            left.day,
+            right.day,
+        ),
     ] {
         rows.push(ComparisonField {
             key: key.into(),
@@ -83,48 +98,58 @@ pub(super) fn fields(
     for (key, label, a, b) in [
         (
             "publication",
-            I18nKey::Publication,
+            t(I18nKey::Publication, lang).to_string(),
             publication(left),
             publication(right),
         ),
         (
             "volume",
-            I18nKey::Volume,
+            t(I18nKey::Volume, lang).to_string(),
             left.volume.clone(),
             right.volume.clone(),
         ),
         (
             "issue",
-            I18nKey::Issue,
+            t(I18nKey::Issue, lang).to_string(),
             left.issue.clone(),
             right.issue.clone(),
         ),
         (
             "pages",
-            I18nKey::Pages,
+            t(I18nKey::Pages, lang).to_string(),
             left.pages.clone(),
             right.pages.clone(),
         ),
         (
             "publisher",
-            I18nKey::Publisher,
+            t(I18nKey::Publisher, lang).to_string(),
             publisher(left),
             publisher(right),
         ),
         (
             "abstract",
-            I18nKey::Abstract,
+            t(I18nKey::Abstract, lang).to_string(),
             left.abstract_text.clone(),
             right.abstract_text.clone(),
         ),
-        ("doi", I18nKey::Doi, left.doi.clone(), right.doi.clone()),
+        (
+            "doi",
+            t(I18nKey::Doi, lang).to_string(),
+            left.doi.clone(),
+            right.doi.clone(),
+        ),
         (
             "arxiv",
-            I18nKey::ArXiv,
+            "arXiv".to_string(),
             left.arxiv_id.clone(),
             right.arxiv_id.clone(),
         ),
-        ("url", I18nKey::Url, left.url.clone(), right.url.clone()),
+        (
+            "url",
+            t(I18nKey::Url, lang).to_string(),
+            left.url.clone(),
+            right.url.clone(),
+        ),
     ] {
         let (a, b) = (normalize_optional_text(a), normalize_optional_text(b));
         let different = a != b;

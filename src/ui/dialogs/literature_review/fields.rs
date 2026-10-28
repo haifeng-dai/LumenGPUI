@@ -6,7 +6,7 @@ use std::rc::Rc;
 /// Presentation state only. The caller owns the operation and its confirmation rules.
 pub(super) struct ComparisonField {
     pub key: String,
-    pub label: I18nKey,
+    pub label: String,
     pub left: String,
     pub right: String,
     pub different: bool,
@@ -29,7 +29,7 @@ pub(super) fn field_row(
             div()
                 .text_sm()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(t(field.label, lang)),
+                .child(field.label.clone()),
         )
         .child(
             h_flex().w_full().items_stretch().gap_3().children(

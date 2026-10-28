@@ -172,8 +172,11 @@ pub(super) fn kind(entity: &str) -> I18nKey {
     }
 }
 
-fn field_label(field: &str) -> I18nKey {
-    match field {
+fn field_label(field: &str, lang: Language) -> String {
+    if field == "arxiv_id" {
+        return "arXiv".to_string();
+    }
+    let key = match field {
         "title" => I18nKey::Title,
         "authors" => I18nKey::Authors,
         "year" => I18nKey::Year,
@@ -182,7 +185,6 @@ fn field_label(field: &str) -> I18nKey {
         "type" | "folder_type" | "feed_type" | "publication_type" | "kind" => I18nKey::Type,
         "publication_id" => I18nKey::Publication,
         "doi" => I18nKey::Doi,
-        "arxiv_id" => I18nKey::ArXiv,
         "abstract_text" => I18nKey::Abstract,
         "publisher" => I18nKey::Publisher,
         "url" => I18nKey::Url,
@@ -210,7 +212,8 @@ fn field_label(field: &str) -> I18nKey {
         "geometry" => I18nKey::SyncFieldGeometry,
         key if key.ends_with("_id") => I18nKey::SyncFieldReference,
         _ => I18nKey::SyncFieldOther,
-    }
+    };
+    t(key, lang).to_string()
 }
 
 fn display_fields(value: Value, entity: &str) -> Map<String, Value> {
@@ -327,7 +330,7 @@ pub(super) fn build(entry: Entry, references: &SyncConflictReferences, lang: Lan
                         }
                     };
                     ComparisonField {
-                        label: field_label(&key),
+                        label: field_label(&key, lang),
                         left: display(a),
                         right: display(b),
                         different: a != b,
@@ -352,7 +355,7 @@ pub(super) fn build(entry: Entry, references: &SyncConflictReferences, lang: Lan
             }
             item.fields = vec![ComparisonField {
                 key: "file-content".into(),
-                label: I18nKey::Attachment,
+                label: t(I18nKey::Attachment, lang).to_string(),
                 left: item
                     .file_record
                     .as_ref()

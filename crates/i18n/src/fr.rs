@@ -153,7 +153,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ManualAdd => "Ajouter manuellement",
         I18nKey::BibTeXImport => "Import BibTeX",
         I18nKey::DoiImport => "Import DOI",
-        I18nKey::ArXivImport => "Import ArXiv",
+        I18nKey::ArXivImport => "Import arXiv",
         I18nKey::DblpSearch => "Recherche DBLP",
         I18nKey::SyncConflicts => "Version Conflicts",
         I18nKey::NoDuplicatesFound => "No duplicates found",
@@ -216,7 +216,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ConfirmFetch => "Récupérer",
         I18nKey::FetchFromSource => "Récupérer de {}",
         I18nKey::FetchPlaceholderDoi => "Entrez le DOI",
-        I18nKey::FetchPlaceholderArxiv => "Entrez l'ID ArXiv",
+        I18nKey::FetchPlaceholderArxiv => "Entrez l'ID arXiv",
         I18nKey::FetchPlaceholderBibtex => "Collez le BibTeX",
         I18nKey::FetchPlaceholderDblp => "Rechercher dans DBLP",
         I18nKey::FetchPlaceholderOpenAlex => "Rechercher dans OpenAlex",
@@ -274,7 +274,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Pages => "Pages",
         I18nKey::Url => "URL",
         I18nKey::Doi => "DOI",
-        I18nKey::ArXiv => "ArXiv",
         I18nKey::Abstract => "Résumé",
         I18nKey::Notes => "Notes",
         I18nKey::Attachments => "Pièces jointes",
@@ -540,7 +539,7 @@ pub fn translate(key: I18nKey) -> &'static str {
 
         // Fetch Error Tips
         I18nKey::FetchFailedArxiv => {
-            "Cette littérature n'a pas d'ID ArXiv ou de lien associé. Impossible de récupérer les métadonnées depuis ArXiv."
+            "Cette littérature n'a pas d'ID arXiv ou de lien associé. Impossible de récupérer les métadonnées depuis arXiv."
         }
         I18nKey::FetchFailedDblp => {
             "Le titre de la littérature est vide. Impossible de rechercher sur DBLP."

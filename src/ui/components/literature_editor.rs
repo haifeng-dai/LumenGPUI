@@ -144,7 +144,7 @@ impl LiteratureEditor {
             Self::create_input(literature.doi.as_deref().unwrap_or(""), "DOI", window, cx);
         let arxiv_id_input = Self::create_input(
             literature.arxiv_id.as_deref().unwrap_or(""),
-            "ArXiv ID",
+            "arXiv ID",
             window,
             cx,
         );
@@ -291,7 +291,7 @@ impl LiteratureEditor {
             pub_data.publisher = None;
         }
 
-        // 自动规范化 ArXiv 标识符
+        // 自动规范化 arXiv 标识符
         sanitize_arxiv_identifiers(&mut lit);
 
         lit.abstract_text = Some(self.abstract_input.read(cx).text().to_string());
@@ -556,7 +556,7 @@ impl Render for LiteratureEditor {
                                         cx,
                                     )))
                                     .child(div().flex_grow(1.0).child(labeled_input(
-                                        "ArXiv ID",
+                                        "arXiv ID",
                                         &self.arxiv_id_input,
                                         cx,
                                     ))),

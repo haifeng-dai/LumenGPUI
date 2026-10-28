@@ -161,7 +161,7 @@ impl OpenAlexParser {
 
             if lit.arxiv_id.is_some() {
                 debug!(
-                    "解析器: [OpenAlex] 从 DOI 中提取出 ArXiv ID: {:?}",
+                    "解析器: [OpenAlex] 从 DOI 中提取出 arXiv ID: {:?}",
                     lit.arxiv_id
                 );
             }

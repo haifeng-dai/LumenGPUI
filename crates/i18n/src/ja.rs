@@ -149,7 +149,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ManualAdd => "手動で追加",
         I18nKey::BibTeXImport => "BibTeX インポート",
         I18nKey::DoiImport => "DOI インポート",
-        I18nKey::ArXivImport => "ArXiv インポート",
+        I18nKey::ArXivImport => "arXiv インポート",
         I18nKey::DblpSearch => "DBLP 検索",
         I18nKey::SyncConflicts => "Version Conflicts",
         I18nKey::NoDuplicatesFound => "No duplicates found",
@@ -208,7 +208,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ConfirmFetch => "取得",
         I18nKey::FetchFromSource => "{} から取得",
         I18nKey::FetchPlaceholderDoi => "DOIを入力してください",
-        I18nKey::FetchPlaceholderArxiv => "ArXiv IDを入力してください",
+        I18nKey::FetchPlaceholderArxiv => "arXiv IDを入力してください",
         I18nKey::FetchPlaceholderBibtex => "BibTeXを貼り付けてください",
         I18nKey::FetchPlaceholderDblp => "DBLPで検索",
         I18nKey::FetchPlaceholderOpenAlex => "OpenAlexで検索",
@@ -266,7 +266,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Pages => "Pages",
         I18nKey::Url => "URL",
         I18nKey::Doi => "DOI",
-        I18nKey::ArXiv => "ArXiv",
         I18nKey::Abstract => "抄録",
         I18nKey::Notes => "ノート",
         I18nKey::Attachments => "添付ファイル",
@@ -529,7 +528,7 @@ pub fn translate(key: I18nKey) -> &'static str {
 
         // Fetch Error Tips
         I18nKey::FetchFailedArxiv => {
-            "この文献に ArXiv ID または関連リンクがありません。ArXiv からメタデータを取得できません。"
+            "この文献に arXiv ID または関連リンクがありません。arXiv からメタデータを取得できません。"
         }
         I18nKey::FetchFailedDblp => "文献のタイトルが空です。DBLP で検索できません。",
         I18nKey::FetchFailedCrossref => {

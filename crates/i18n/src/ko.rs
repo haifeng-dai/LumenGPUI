@@ -147,7 +147,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ManualAdd => "수동 추가",
         I18nKey::BibTeXImport => "BibTeX 가져오기",
         I18nKey::DoiImport => "DOI 가져오기",
-        I18nKey::ArXivImport => "ArXiv 가져오기",
+        I18nKey::ArXivImport => "arXiv 가져오기",
         I18nKey::DblpSearch => "DBLP 검색",
         I18nKey::SyncConflicts => "Version Conflicts",
         I18nKey::NoDuplicatesFound => "No duplicates found",
@@ -206,7 +206,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ConfirmFetch => "가져오기",
         I18nKey::FetchFromSource => "{}에서 가져오기",
         I18nKey::FetchPlaceholderDoi => "DOI를 입력하세요",
-        I18nKey::FetchPlaceholderArxiv => "ArXiv ID를 입력하세요",
+        I18nKey::FetchPlaceholderArxiv => "arXiv ID를 입력하세요",
         I18nKey::FetchPlaceholderBibtex => "BibTeX를 붙여넣으세요",
         I18nKey::FetchPlaceholderDblp => "DBLP 검색",
         I18nKey::FetchPlaceholderOpenAlex => "OpenAlex 검색",
@@ -264,7 +264,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::Pages => "Pages",
         I18nKey::Url => "URL",
         I18nKey::Doi => "DOI",
-        I18nKey::ArXiv => "ArXiv",
         I18nKey::Abstract => "초록",
         I18nKey::Notes => "노트",
         I18nKey::Attachments => "첨부 파일",
@@ -517,7 +516,7 @@ pub fn translate(key: I18nKey) -> &'static str {
 
         // Fetch Error Tips
         I18nKey::FetchFailedArxiv => {
-            "이 문헌에 ArXiv ID 또는 관련 링크가 없습니다. ArXiv에서 메타데이터를 가져올 수 없습니다."
+            "이 문헌에 arXiv ID 또는 관련 링크가 없습니다. arXiv에서 메타데이터를 가져올 수 없습니다."
         }
         I18nKey::FetchFailedDblp => "문헌 제목이 비어 있습니다. DBLP에서 검색할 수 없습니다.",
         I18nKey::FetchFailedCrossref => {

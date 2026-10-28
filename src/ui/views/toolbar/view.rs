@@ -299,7 +299,7 @@ impl ToolbarView {
                     }
                 }
             }));
-            menu = menu.item(PopupMenuItem::new("ArXiv").on_click({
+            menu = menu.item(PopupMenuItem::new("arXiv").on_click({
                 let view_weak = view_weak.clone();
                 move |_, _, cx| {
                     if let Some(view) = view_weak.upgrade() {

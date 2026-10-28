@@ -266,14 +266,11 @@ impl super::LiteratureDetailView {
                                     this
                                 } else {
                                     let url = format!("https://arxiv.org/abs/{id}");
-                                    this.child(self.render_link_row(
-                                        t(I18nKey::ArXiv, lang),
-                                        &id,
-                                        &url,
-                                        "arxiv",
-                                        theme,
-                                        cx,
-                                    ))
+                                    this.child(
+                                        self.render_link_row(
+                                            "arXiv", &id, &url, "arxiv", theme, cx,
+                                        ),
+                                    )
                                 }
                             })
                             .when_some(literature.url.clone(), |this, url| {
@@ -550,16 +547,19 @@ impl super::LiteratureDetailView {
         all_elements.extend(main_elements);
         all_elements.extend(attachment_elements);
 
-        if all_elements.is_empty() {
-            return div().into_any_element();
-        }
-
         div()
-            .mt_3()
-            .flex()
-            .flex_wrap()
+            .group("row_group")
             .gap_2()
-            .children(all_elements)
+            .mt_2()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t(I18nKey::Attachment, self.app.current_language())),
+            )
+            .when(!all_elements.is_empty(), |this| {
+                this.child(div().flex().flex_wrap().gap_2().children(all_elements))
+            })
             .into_any_element()
     }
 }
