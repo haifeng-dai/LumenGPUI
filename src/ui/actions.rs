@@ -5,15 +5,12 @@ actions!(
     app,
     [
         Quit,
-        CloseWindow,
         EmptyTrash,
-        ToggleFullscreen,
         // 标准 macOS 菜单所需 action
-        HideApp,        // “隐藏 Lumen” (⌘H)
-        HideOtherApps,  // “隐藏其他” (⌥⌘H)
-        ShowAllApps,    // “全部显示”
-        MinimizeWindow, // “最小化” (⌘M)
-        ZoomWindow,     // “缩放”
+        HideApp,       // “隐藏 Lumen” (⌘H)
+        HideOtherApps, // “隐藏其他” (⌥⌘H)
+        ShowAllApps,   // “全部显示”
+        ZoomWindow,    // “缩放”
         // 编辑菜单（通过 OsAction 绑定到 macOS 原生 selector）
         Undo,
         Redo,

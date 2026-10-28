@@ -14,7 +14,8 @@ impl super::PdfReaderView {
         response_rx: std::sync::mpsc::Receiver<PdfResponse>,
         cx: &mut Context<Self>,
     ) {
-        info!("PDF View: 启动工作线程响应监听...");
+        let doc_id = self.pdf_service.get_doc_id();
+        info!("PDF View: 启动工作线程响应监听，文档 {doc_id}");
         let executor = cx.background_executor().clone();
         cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let cx = cx.clone();
@@ -195,11 +196,19 @@ impl super::PdfReaderView {
                                             for deleted_page in &deleted_pages {
                                                 let deleted_idx = *deleted_page as usize;
                                                 if deleted_idx < this.page_images.len() {
-                                                    this.page_images.remove(deleted_idx);
+                                                    if let Some(gpui::ImageSource::Render(image)) =
+                                                        this.page_images.remove(deleted_idx)
+                                                    {
+                                                        this.pending_drop_images.push(image);
+                                                    }
                                                     this.raw_page_images.remove(deleted_idx);
                                                     this.page_text_data.remove(deleted_idx);
                                                     this.page_link_data.remove(deleted_idx);
-                                                    this.thumbnail_images.remove(deleted_idx);
+                                                    if let Some(gpui::ImageSource::Render(image)) =
+                                                        this.thumbnail_images.remove(deleted_idx)
+                                                    {
+                                                        this.pending_drop_images.push(image);
+                                                    }
                                                     this.thumbnail_text_data.remove(deleted_idx);
                                                 }
                                             }
@@ -275,7 +284,7 @@ impl super::PdfReaderView {
                         }
                     }
                     if disconnected {
-                        error!("PDF View: 工作线程通道断开");
+                        info!("PDF View: 工作线程响应监听结束，文档 {doc_id}");
                         break;
                     }
                     executor.timer(std::time::Duration::from_millis(16)).await;

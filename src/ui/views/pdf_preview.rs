@@ -23,7 +23,6 @@ impl PdfPreviewWindow {
         literature: Arc<Literature>,
         attachment_id: String,
         path: PathBuf,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let title = literature
@@ -59,18 +58,6 @@ impl PdfPreviewWindow {
                     reader
                 });
 
-                let weak_reader = reader.downgrade();
-                window.on_window_should_close(cx, move |window, cx| {
-                    if let Some(reader) = weak_reader.upgrade() {
-                        let images = reader.update(cx, |reader, _| reader.drain_images_to_drop());
-                        for image in images {
-                            if let Err(error) = window.drop_image(image) {
-                                log::error!("PDF preview texture release failed: {error}");
-                            }
-                        }
-                    }
-                    true
-                });
                 (Some(reader), None)
             }
             Err(error) => {

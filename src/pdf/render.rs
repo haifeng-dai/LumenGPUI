@@ -13,7 +13,7 @@ use super::*;
 
 impl Render for PdfReaderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // 在绘图帧开头，物理释放所有由于图片覆盖等延迟的 GPU 纹理资源
+        // 在绘图帧开头移除因图片覆盖等操作延迟处理的图集图片
         if !self.pending_drop_images.is_empty() {
             let count = self.pending_drop_images.len();
             for img in self.pending_drop_images.drain(..) {
@@ -21,10 +21,7 @@ impl Render for PdfReaderView {
                     log::error!("drop_image failed: {e}");
                 }
             }
-            debug!(
-                "PdfReaderView: 延迟释放队列处理完成，释放了 {} 张覆盖纹理",
-                count
-            );
+            debug!("PdfReaderView: 延迟图片清理完成，处理 {} 张图片", count);
         }
 
         let viewport_width = window.viewport_size().width;
@@ -264,7 +261,11 @@ impl Render for PdfReaderView {
             );
             // 清空页面缓存，触发重新渲染
             for img in self.page_images.iter_mut() {
-                *img = None;
+                if let Some(gpui::ImageSource::Render(render_img)) = img.take()
+                    && let Err(e) = window.drop_image(render_img)
+                {
+                    log::error!("drop_image failed after scale factor change: {e}");
+                }
             }
             for img in self.raw_page_images.iter_mut() {
                 *img = None;
@@ -524,7 +525,10 @@ pub(super) fn translate_outlines(
 
 impl Drop for PdfReaderView {
     fn drop(&mut self) {
-        info!("PdfReaderView: 视图销毁, 保存阅读状态");
+        info!(
+            "PdfReaderView: 视图销毁，文档 {}，保存阅读状态",
+            self.document_id
+        );
         self.save_current_state(None);
     }
 }

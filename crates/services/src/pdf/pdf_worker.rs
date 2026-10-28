@@ -177,6 +177,15 @@ impl PdfTaskQueue {
     pub fn push(&self, req: PdfRequest) {
         let mut q = self.queue.lock().unwrap();
 
+        if let PdfRequest::CloseDocument { doc_id } = &req {
+            let before = q.len();
+            q.retain(|request| !is_page_request_for(request, *doc_id));
+            info!(
+                "PDF Global Worker: 文档 {doc_id} 关闭入队，移除 {} 个待处理页面请求",
+                before - q.len()
+            );
+        }
+
         // 去重：移除同类型的旧请求
         q.retain(|existing| !is_same_task(existing, &req));
 
@@ -189,7 +198,11 @@ impl PdfTaskQueue {
             let mut remove_idx = None;
             for (i, r) in q.iter().enumerate() {
                 match r {
-                    PdfRequest::OpenDocument { .. } | PdfRequest::Shutdown => continue,
+                    PdfRequest::OpenDocument { .. }
+                    | PdfRequest::CloseDocument { .. }
+                    | PdfRequest::DeletePages { .. }
+                    | PdfRequest::ExtractPages { .. }
+                    | PdfRequest::Shutdown => continue,
                     _ => {
                         remove_idx = Some(i);
                         break;
@@ -205,17 +218,7 @@ impl PdfTaskQueue {
 
     fn discard_page_requests(&self, doc_id: u32) {
         let mut q = self.queue.lock().unwrap();
-        q.retain(|request| {
-            !matches!(
-                request,
-                PdfRequest::RenderPage { doc_id: id, .. }
-                    | PdfRequest::RenderThumbnail { doc_id: id, .. }
-                    | PdfRequest::ExtractLinks { doc_id: id, .. }
-                    | PdfRequest::ExtractText { doc_id: id, .. }
-                    | PdfRequest::RenderPin { doc_id: id, .. }
-                    if *id == doc_id
-            )
-        });
+        q.retain(|request| !is_page_request_for(request, doc_id));
     }
 
     pub fn pop(&self) -> PdfRequest {
@@ -260,6 +263,15 @@ impl PdfTaskQueue {
             q = self.condvar.wait(q).unwrap();
         }
     }
+}
+
+fn is_page_request_for(request: &PdfRequest, doc_id: u32) -> bool {
+    matches!(request,
+        PdfRequest::RenderPage { doc_id: id, .. }
+        | PdfRequest::RenderThumbnail { doc_id: id, .. }
+        | PdfRequest::ExtractLinks { doc_id: id, .. }
+        | PdfRequest::ExtractText { doc_id: id, .. }
+        | PdfRequest::RenderPin { doc_id: id, .. } if *id == doc_id)
 }
 
 #[derive(Debug)]
@@ -454,6 +466,10 @@ fn start_global_worker(queue: Arc<PdfTaskQueue>) {
 
                             open_paths.insert(doc_id, path_key);
                             documents.insert(doc_id, (document, tx, path));
+                            info!(
+                                "PDF Global Worker: 文档 {doc_id} 已登记，当前文档数 {}",
+                                documents.len()
+                            );
                         }
                         Err(e) => {
                             error!("PDF Global Worker: 文档加载失败: {e:?}");
@@ -487,6 +503,10 @@ fn start_global_worker(queue: Arc<PdfTaskQueue>) {
                         }
                     }
                     open_paths.remove(&doc_id);
+                    info!(
+                        "PDF Global Worker: 文档 {doc_id} 关闭处理完成，剩余文档数 {}",
+                        documents.len()
+                    );
                     if documents.is_empty() {
                         let ctx = mupdf::context::Context::get();
                         let raw_ctx: *mut mupdf_sys::fz_context = unsafe {
@@ -1362,6 +1382,78 @@ fn parse_hex_color(color: AnnotationColor) -> Option<(f32, f32, f32)> {
     let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
     let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
     Some((r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0))
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::{PdfRequest, PdfTaskQueue};
+    use std::path::PathBuf;
+    use std::sync::mpsc::sync_channel;
+
+    #[test]
+    fn critical_requests_survive_capacity_and_keep_order() {
+        let queue = PdfTaskQueue::new(1);
+        let (tx, _rx) = sync_channel(1);
+        queue.push(PdfRequest::OpenDocument {
+            doc_id: 1,
+            path: PathBuf::from("test.pdf"),
+            tx,
+        });
+        queue.push(PdfRequest::DeletePages {
+            doc_id: 1,
+            pages: vec![0],
+        });
+        queue.push(PdfRequest::ExtractPages {
+            doc_id: 1,
+            pages: vec![0],
+            dest_path: PathBuf::from("out.pdf"),
+        });
+        queue.push(PdfRequest::CloseDocument { doc_id: 1 });
+        queue.push(PdfRequest::RenderPage {
+            doc_id: 2,
+            page: 0,
+            scale: 1.0,
+            generation: 0,
+        });
+        assert!(matches!(
+            queue.pop(),
+            PdfRequest::OpenDocument { doc_id: 1, .. }
+        ));
+        assert!(matches!(
+            queue.pop(),
+            PdfRequest::DeletePages { doc_id: 1, .. }
+        ));
+        assert!(matches!(
+            queue.pop(),
+            PdfRequest::ExtractPages { doc_id: 1, .. }
+        ));
+        assert!(matches!(
+            queue.pop(),
+            PdfRequest::CloseDocument { doc_id: 1 }
+        ));
+    }
+
+    #[test]
+    fn close_discards_only_its_pending_page_requests() {
+        let queue = PdfTaskQueue::new(10);
+        for doc_id in [1, 2] {
+            queue.push(PdfRequest::RenderPage {
+                doc_id,
+                page: 0,
+                scale: 1.0,
+                generation: 0,
+            });
+        }
+        queue.push(PdfRequest::CloseDocument { doc_id: 1 });
+        assert!(matches!(
+            queue.pop(),
+            PdfRequest::CloseDocument { doc_id: 1 }
+        ));
+        assert!(matches!(
+            queue.pop(),
+            PdfRequest::RenderPage { doc_id: 2, .. }
+        ));
+    }
 }
 
 #[cfg(test)]

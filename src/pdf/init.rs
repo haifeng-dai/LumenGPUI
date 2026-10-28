@@ -11,7 +11,7 @@ use super::*;
 
 impl super::PdfReaderView {
     pub fn drain_images_to_drop(&mut self) -> Vec<Arc<gpui::RenderImage>> {
-        let mut images = Vec::new();
+        let mut images = std::mem::take(&mut self.pending_drop_images);
         // 收集并清除主页面纹理
         for opt in self.page_images.drain(..) {
             if let Some(gpui::ImageSource::Render(r)) = opt {

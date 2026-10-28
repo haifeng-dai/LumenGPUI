@@ -15,10 +15,10 @@ use lumen::{
     app_state::theme::{SurfaceState, ThemeLoaderState},
     assets::Assets,
     ui::actions::{
-        CloseWindow, Copy, Cut, HideApp, HideOtherApps, MinimizeWindow, Paste, Quit, Redo,
-        SelectAll, ShowAllApps, ToggleFullscreen, Undo, ZoomWindow,
+        Copy, Cut, HideApp, HideOtherApps, Paste, Quit, Redo, SelectAll, ShowAllApps, Undo,
+        ZoomWindow,
     },
-    ui::views::main_window::{MainWindow, ShowSettings, build_app_menus},
+    ui::views::main_window::{MainWindow, build_app_menus},
 };
 use models::config::AppConfig;
 use services::{
@@ -222,42 +222,11 @@ fn main() {
                 .start_background_loop(app_controller.db.clone(), notify);
 
             // 3. 绑定退出快捷键
-            let mut key_bindings = vec![
-                KeyBinding::new(
-                    if cfg!(target_os = "macos") {
-                        "cmd-q"
-                    } else {
-                        "ctrl-q"
-                    },
-                    Quit,
-                    None,
-                ),
-                KeyBinding::new(
-                    if cfg!(target_os = "macos") {
-                        "cmd-w"
-                    } else {
-                        "ctrl-w"
-                    },
-                    CloseWindow,
-                    None,
-                ),
-            ];
-
-            // 仅在 macOS 上启用全屏快捷键
-            if cfg!(target_os = "macos") {
-                key_bindings.push(KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None));
-                info!("注册 macOS 全屏快捷键: ctrl-cmd-f");
-
-                // 标准 macOS 菜单快捷键
-                key_bindings.push(KeyBinding::new("cmd-,", ShowSettings, None)); // 设置
-                key_bindings.push(KeyBinding::new("cmd-h", HideApp, None)); // 隐藏 Lumen
-                key_bindings.push(KeyBinding::new("alt-cmd-h", HideOtherApps, None)); // 隐藏其他
-                key_bindings.push(KeyBinding::new("cmd-m", MinimizeWindow, None)); // 最小化窗口
-            } else {
-                info!("Windows/Linux 暂不启用全屏快捷键 (框架兼容性限制)");
-            }
-
-            cx.bind_keys(key_bindings);
+            cx.bind_keys([KeyBinding::new(
+                if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" },
+                Quit,
+                None,
+            )]);
 
             // 4. 注册退出处理器 (在此处保存状态)
             let lsm_for_quit = local_state_manager.clone();
@@ -277,28 +246,6 @@ fn main() {
                 cx.quit();
             });
 
-            // 注册 CloseWindow 处理器
-            cx.on_action(move |_: &CloseWindow, cx| {
-                info!("触发 CloseWindow Action (Cmd+W)");
-                if let Some(window) = cx.active_window() {
-                    cx.update_window(window, |_, window, _| {
-                        window.remove_window();
-                    })
-                    .ok();
-                }
-            });
-
-            // 注册 ToggleFullscreen 处理器
-            cx.on_action(move |_: &ToggleFullscreen, cx| {
-                info!("触发 ToggleFullscreen Action");
-                if let Some(window) = cx.active_window() {
-                    cx.update_window(window, |_, window, _| {
-                        window.toggle_fullscreen();
-                    })
-                    .ok();
-                }
-            });
-
             // 标准 macOS 菜单：隐藏/显示应用
             cx.on_action(move |_: &HideApp, cx| {
                 cx.hide();
@@ -311,14 +258,6 @@ fn main() {
             });
 
             // 标准 macOS 菜单：窗口管理（作用于当前活动窗口）
-            cx.on_action(move |_: &MinimizeWindow, cx| {
-                if let Some(window) = cx.active_window() {
-                    cx.update_window(window, |_, window, _| {
-                        window.minimize_window();
-                    })
-                    .ok();
-                }
-            });
             cx.on_action(move |_: &ZoomWindow, cx| {
                 if let Some(window) = cx.active_window() {
                     cx.update_window(window, |_, window, _| {
