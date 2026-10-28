@@ -8,7 +8,7 @@
 //! 已下沉 `models`（纯数据）。
 
 use models::AdvancedSearchQuery;
-use models::Literature;
+use models::{Author, FeedItem, Literature};
 use parser::normalize::author_full_name;
 use std::sync::Arc;
 
@@ -35,6 +35,31 @@ impl SearchEngine {
         items
             .into_iter()
             .filter(|lit| Self::is_match(&query_lower, lit))
+            .collect()
+    }
+
+    pub fn search_feed_items<'a>(
+        query: &str,
+        items: impl IntoIterator<Item = &'a Arc<FeedItem>>,
+    ) -> Vec<&'a Arc<FeedItem>> {
+        let query = query.trim().to_lowercase();
+        items
+            .into_iter()
+            .filter(|item| {
+                query.is_empty()
+                    || Self::matches_common(
+                        &query,
+                        &item.title,
+                        &item.authors,
+                        item.journal.as_deref(),
+                        item.doi.as_deref(),
+                        item.url.as_deref(),
+                    )
+                    || item
+                        .publisher
+                        .as_ref()
+                        .is_some_and(|value| value.to_lowercase().contains(&query))
+            })
             .collect()
     }
 
@@ -90,29 +115,40 @@ impl SearchEngine {
 
     /// 内部匹配逻辑：判断文献是否满足搜索条件
     fn is_match(query: &str, lit: &Literature) -> bool {
-        Self::match_title(query, lit)
-            || Self::match_author(query, lit)
-            || Self::match_journal(query, lit)
-    }
-
-    fn match_title(query: &str, lit: &Literature) -> bool {
-        lit.title.to_lowercase().contains(query)
-    }
-
-    fn match_author(query: &str, lit: &Literature) -> bool {
-        lit.authors.iter().any(|a| {
-            a.last_name.to_lowercase().contains(query)
-                || a.first_name.to_lowercase().contains(query)
-                || author_full_name(a).to_lowercase().contains(query)
-        })
-    }
-
-    fn match_journal(query: &str, lit: &Literature) -> bool {
-        let pub_str = lit
-            .publication
+        Self::matches_common(
+            query,
+            &lit.title,
+            &lit.authors,
+            lit.publication.as_ref().map(|p| p.name.as_str()),
+            lit.doi.as_deref(),
+            lit.url.as_deref(),
+        ) || lit
+            .arxiv_id
             .as_ref()
-            .map(|p| p.name.clone())
-            .unwrap_or_default();
-        !pub_str.is_empty() && pub_str.to_lowercase().contains(query)
+            .is_some_and(|value| value.to_lowercase().contains(query))
+            || lit
+                .tags
+                .iter()
+                .any(|tag| tag.to_lowercase().contains(query))
+    }
+
+    fn matches_common(
+        query: &str,
+        title: &str,
+        authors: &[Author],
+        journal: Option<&str>,
+        doi: Option<&str>,
+        url: Option<&str>,
+    ) -> bool {
+        title.to_lowercase().contains(query)
+            || authors.iter().any(|a| {
+                a.last_name.to_lowercase().contains(query)
+                    || a.first_name.to_lowercase().contains(query)
+                    || author_full_name(a).to_lowercase().contains(query)
+            })
+            || [journal, doi, url]
+                .into_iter()
+                .flatten()
+                .any(|value| value.to_lowercase().contains(query))
     }
 }

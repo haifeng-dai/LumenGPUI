@@ -102,25 +102,8 @@ pub fn get_folder_literatures<'a>(
     sort_field: SortField,
     sort_order: SortOrder,
 ) -> Vec<&'a Arc<Literature>> {
-    let mut results = if let Some(tag_id) = selected_tag_id.as_ref() {
-        if let Some((tag, _)) = tags.iter().find(|(t, _)| t.id == *tag_id) {
-            let v: Vec<&Arc<Literature>> = literatures
-                .iter()
-                .filter(|lit| lit.tags.contains(&tag.name))
-                .collect();
-            debug!(
-                "数据层: 筛选标签 '{}'(id={}) => {} 条",
-                tag.name,
-                tag_id,
-                v.len()
-            );
-            v
-        } else {
-            debug!("数据层: 标签 id={tag_id} 未找到，返回空");
-            Vec::new()
-        }
-    } else if let Some(folder_id) = selected_folder_id.as_ref() {
-        let v: Vec<&Arc<Literature>> = if folder_id == models::ids::FOLDER_ALL {
+    let mut results: Vec<&Arc<Literature>> = if let Some(folder_id) = selected_folder_id.as_ref() {
+        if folder_id == models::ids::FOLDER_ALL {
             literatures
                 .iter()
                 .filter(|lit| {
@@ -138,13 +121,25 @@ pub fn get_folder_literatures<'a>(
                 .iter()
                 .filter(|lit| lit.folder_ids.contains(folder_id))
                 .collect()
-        };
-        debug!("数据层: 筛选文件夹 id={folder_id} => {} 条", v.len());
-        v
+        }
     } else {
-        debug!("数据层: 无筛选条件，返回空");
         Vec::new()
     };
+
+    if let Some(tag_id) = selected_tag_id.as_ref() {
+        if let Some((tag, _)) = tags.iter().find(|(t, _)| t.id == *tag_id) {
+            results.retain(|lit| lit.tags.contains(&tag.name));
+            debug!(
+                "数据层: 在当前文件夹范围内筛选标签 '{}'(id={}) => {} 条",
+                tag.name,
+                tag_id,
+                results.len()
+            );
+        } else {
+            debug!("数据层: 标签 id={tag_id} 未找到，返回空");
+            results.clear();
+        }
+    }
 
     results = sort_literatures(results, sort_field, sort_order);
     results

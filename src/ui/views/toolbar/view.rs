@@ -26,7 +26,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub enum ToolbarEvent {
     /// 搜索文本改变
-    Search(String),
+    Search(AppViewMode, String),
     /// 打开手动添加对话框
     OpenManualAdd,
     /// 打开抓取对话框
@@ -50,6 +50,7 @@ pub struct ToolbarView {
     pub data_store: Entity<DataStore>,
     /// 搜索输入状态
     search_input: Entity<InputState>,
+    subscription_search_input: Entity<InputState>,
     /// 排序菜单（PopupMenu 实现）
     sort_menu: Option<Entity<PopupMenu>>,
     /// 添加文献菜单（PopupMenu 实现）
@@ -67,6 +68,9 @@ impl ToolbarView {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t(I18nKey::SearchBoxPlaceholder, lang))
         });
+        let subscription_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t(I18nKey::SearchBoxPlaceholder, lang))
+        });
 
         // 订阅搜索输入事件
         cx.subscribe(
@@ -74,7 +78,20 @@ impl ToolbarView {
             |_, input_state: Entity<InputState>, event, cx| {
                 if let InputEvent::Change = event {
                     let query = input_state.read(cx).text().to_string();
-                    cx.emit(ToolbarEvent::Search(query));
+                    cx.emit(ToolbarEvent::Search(AppViewMode::Library, query));
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe(
+            &subscription_search_input,
+            |_, input_state: Entity<InputState>, event, cx| {
+                if let InputEvent::Change = event {
+                    cx.emit(ToolbarEvent::Search(
+                        AppViewMode::Subscription,
+                        input_state.read(cx).text().to_string(),
+                    ));
                 }
             },
         )
@@ -84,6 +101,7 @@ impl ToolbarView {
             app,
             data_store,
             search_input,
+            subscription_search_input,
             sort_menu: None,
             add_menu: None,
         }
@@ -380,9 +398,14 @@ impl ToolbarView {
                                 .h_full()
                                 .bg(cx.theme().background)
                                 .child(
-                                    Input::new(&self.search_input)
-                                        .w_full()
-                                        .bg(cx.theme().background),
+                                    Input::new(if view_mode == AppViewMode::Library {
+                                        &self.search_input
+                                    } else {
+                                        &self.subscription_search_input
+                                    })
+                                    .w_full()
+                                    .cleanable(true)
+                                    .bg(cx.theme().background),
                                 ),
                         ),
                     )
@@ -414,9 +437,13 @@ impl ToolbarView {
                                 .child(
                                     Button::new("find-duplicates-trigger")
                                         .icon(IconName::DuplicateSearch)
+                                        .accessibility_label(t(
+                                            I18nKey::DuplicateSearch,
+                                            self.app.current_language(),
+                                        ))
                                         .ghost()
-                                        .h(rems(1.5))
-                                        .w(rems(1.5))
+                                        .h(rems(1.75))
+                                        .w(rems(1.75))
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation();
                                         })

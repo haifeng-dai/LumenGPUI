@@ -18,13 +18,23 @@ impl super::MainWindow {
         });
     }
     pub fn select_tag(&mut self, id: String, cx: &mut Context<Self>) {
+        let selected_tag_id =
+            if cx.global::<UiState>().selected_tag_id.as_deref() == Some(id.as_str()) {
+                None
+            } else {
+                Some(id)
+            };
         UiState::update(cx, |state| {
-            state.selected_tag_id = Some(id.clone());
-            state.selected_folder_id = None;
+            state.selected_tag_id = selected_tag_id;
             state.selected_literature_ids.clear();
         });
         if let Ok(mut state) = self.app.local_state.write() {
-            state.selected_sidebar_item = Some(format!("tag:{id}"));
+            let folder_id = cx
+                .global::<UiState>()
+                .selected_folder_id
+                .clone()
+                .unwrap_or_else(|| models::ids::FOLDER_ALL.to_string());
+            state.selected_sidebar_item = Some(format!("folder:{folder_id}"));
         }
         self.literature_list.update(cx, |list, cx| {
             list.refresh_visible_literatures(cx);
@@ -55,6 +65,8 @@ impl super::MainWindow {
             state.selected_feed_id = Some(id);
             state.selected_feed_item_ids.clear();
         });
+        self.subscription_list
+            .update(cx, |list, cx| list.feed_changed(cx));
     }
     pub fn select_feed_item(&mut self, id: String, cx: &mut Context<Self>) {
         UiState::update(cx, |state| {

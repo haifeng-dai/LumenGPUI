@@ -40,7 +40,26 @@ impl Render for LiteraturePanel {
         };
         let (folders, mut tags) = {
             let ds = self.data_store.read(cx);
-            (ds.folders.clone(), ds.tags.clone())
+            let mut tag_counts = std::collections::HashMap::<String, usize>::new();
+            let folder_literatures = services::query::data::get_folder_literatures(
+                &ds.literatures,
+                &ds.tags,
+                &ui.selected_folder_id,
+                &None,
+                ui.sort_field,
+                ui.sort_order,
+            );
+            for literature in folder_literatures {
+                for name in &literature.tags {
+                    *tag_counts.entry(name.clone()).or_default() += 1;
+                }
+            }
+            let tags: Vec<(Arc<models::Tag>, usize)> = ds
+                .tags
+                .iter()
+                .filter_map(|(tag, _)| tag_counts.get(&tag.name).map(|count| (tag.clone(), *count)))
+                .collect();
+            (ds.folders.clone(), tags)
         };
         debug!(
             "[LiteraturePanel::render] 从 DataStore 读取的计数: all={}, uncategorized={}, trash={}",
@@ -769,7 +788,7 @@ impl Render for LiteraturePanel {
                             .flex()
                             .flex_col()
                             .flex_shrink_0()
-                            .max_h(rems(12.5))
+                            .max_h(rems(8.0))
                             .overflow_y_scroll()
                             .border_t_1()
                             .border_color(surface.border_faint)

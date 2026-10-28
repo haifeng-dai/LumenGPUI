@@ -8,9 +8,11 @@ use gpui::{
     SharedString, WeakEntity, Window, actions, div, px, rems,
 };
 use gpui_component::{ActiveTheme, Icon, Theme};
+use i18n::{I18nKey, t};
 use models::FeedItem;
 use parser::normalize::author_full_name;
 use services::app::MainApp;
+use services::query::SearchEngine;
 use services::query::data::get_feed_items;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -30,6 +32,7 @@ pub struct SubscriptionListView {
     data_store: Entity<DataStore>,
     parent_view: WeakEntity<MainWindow>,
     visible_subscriptions: Vec<FeedItemViewModel>,
+    search_text: String,
     /// 上一次点击的订阅项ID，用于范围选择
     last_selected_id: Option<String>,
     /// 焦点句柄
@@ -43,62 +46,19 @@ pub struct SubscriptionListView {
 
 impl SubscriptionListView {
     pub fn new(app: Arc<MainApp>, data_store: Entity<DataStore>, cx: &mut Context<Self>) -> Self {
-        let visible_subscriptions: Vec<FeedItemViewModel> = {
-            let ds = data_store.read(cx);
-            let ui = cx.global::<UiState>();
-            get_feed_items(&ds.feed_items, &ui.selected_feed_id)
-                .iter()
-                .map(|item| {
-                    let all_authors = item
-                        .authors
-                        .iter()
-                        .map(author_full_name)
-                        .collect::<Vec<_>>()
-                        .join(", ");
-
-                    let mut meta_parts = Vec::new();
-                    if let Some(ref journal) = item.journal
-                        && !journal.is_empty()
-                    {
-                        meta_parts.push(journal.clone());
-                    } else if let Some(ref publisher) = item.publisher
-                        && !publisher.is_empty()
-                    {
-                        meta_parts.push(publisher.clone());
-                    }
-
-                    if let Some(year) = item.year {
-                        meta_parts.push(year.to_string());
-                    } else if let Some(ref pub_at) = item.published_at
-                        && !pub_at.is_empty()
-                    {
-                        meta_parts.push(pub_at.clone());
-                    }
-
-                    let meta_line = meta_parts.join(" · ");
-
-                    FeedItemViewModel {
-                        item: (*item).clone(),
-                        authors_text: SharedString::from(all_authors),
-                        meta_text: SharedString::from(meta_line),
-                    }
-                })
-                .collect()
-        };
-
-        let len = visible_subscriptions.len();
-        let list_state = ListState::new(len, ListAlignment::Top, px(100.0));
-
-        Self {
+        let mut view = Self {
             app,
             data_store,
             parent_view: WeakEntity::new_invalid(),
-            visible_subscriptions,
+            visible_subscriptions: Vec::new(),
+            search_text: String::new(),
             last_selected_id: None,
             focus_handle: cx.focus_handle(),
             auto_read_timer_id: Rc::new(RefCell::new(0)),
-            list_state,
-        }
+            list_state: ListState::new(0, ListAlignment::Top, px(100.0)),
+        };
+        view.refresh_visible_feed_items(cx);
+        view
     }
 
     /// 注册 Action 处理
@@ -138,48 +98,92 @@ impl SubscriptionListView {
         self.parent_view = parent;
     }
 
+    pub fn set_search_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.search_text = text;
+        self.refresh_visible_feed_items(cx);
+        let visible: std::collections::HashSet<_> = self
+            .visible_subscriptions
+            .iter()
+            .map(|vm| vm.item.id.clone())
+            .collect();
+        let selected = &cx.global::<UiState>().selected_feed_item_ids;
+        if selected.iter().any(|id| !visible.contains(id)) {
+            *self.auto_read_timer_id.borrow_mut() += 1;
+            UiState::update(cx, |state| {
+                state
+                    .selected_feed_item_ids
+                    .retain(|id| visible.contains(id))
+            });
+        }
+        if self
+            .last_selected_id
+            .as_ref()
+            .is_some_and(|id| !visible.contains(id))
+        {
+            self.last_selected_id = None;
+        }
+        cx.notify();
+    }
+
+    pub fn feed_changed(&mut self, cx: &mut Context<Self>) {
+        *self.auto_read_timer_id.borrow_mut() += 1;
+        self.last_selected_id = None;
+        self.refresh_visible_feed_items(cx);
+        cx.notify();
+    }
+
     pub fn refresh_visible_feed_items(&mut self, cx: &mut Context<Self>) {
         let ds = self.data_store.read(cx);
         let ui = cx.global::<UiState>();
-        self.visible_subscriptions = get_feed_items(&ds.feed_items, &ui.selected_feed_id)
+        let items = get_feed_items(&ds.feed_items, &ui.selected_feed_id);
+        let visible: Vec<FeedItemViewModel> =
+            SearchEngine::search_feed_items(&self.search_text, items)
+                .into_iter()
+                .map(|item| {
+                    let all_authors = item
+                        .authors
+                        .iter()
+                        .map(author_full_name)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+
+                    let mut meta_parts = Vec::new();
+                    if let Some(ref journal) = item.journal
+                        && !journal.is_empty()
+                    {
+                        meta_parts.push(journal.clone());
+                    } else if let Some(ref publisher) = item.publisher
+                        && !publisher.is_empty()
+                    {
+                        meta_parts.push(publisher.clone());
+                    }
+
+                    if let Some(year) = item.year {
+                        meta_parts.push(year.to_string());
+                    } else if let Some(ref pub_at) = item.published_at
+                        && !pub_at.is_empty()
+                    {
+                        meta_parts.push(pub_at.clone());
+                    }
+
+                    let meta_line = meta_parts.join(" · ");
+
+                    FeedItemViewModel {
+                        item: (*item).clone(),
+                        authors_text: SharedString::from(all_authors),
+                        meta_text: SharedString::from(meta_line),
+                    }
+                })
+                .collect();
+        if self
+            .visible_subscriptions
             .iter()
-            .map(|item| {
-                let all_authors = item
-                    .authors
-                    .iter()
-                    .map(author_full_name)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-
-                let mut meta_parts = Vec::new();
-                if let Some(ref journal) = item.journal
-                    && !journal.is_empty()
-                {
-                    meta_parts.push(journal.clone());
-                } else if let Some(ref publisher) = item.publisher
-                    && !publisher.is_empty()
-                {
-                    meta_parts.push(publisher.clone());
-                }
-
-                if let Some(year) = item.year {
-                    meta_parts.push(year.to_string());
-                } else if let Some(ref pub_at) = item.published_at
-                    && !pub_at.is_empty()
-                {
-                    meta_parts.push(pub_at.clone());
-                }
-
-                let meta_line = meta_parts.join(" · ");
-
-                FeedItemViewModel {
-                    item: (*item).clone(),
-                    authors_text: SharedString::from(all_authors),
-                    meta_text: SharedString::from(meta_line),
-                }
-            })
-            .collect();
-        self.list_state.reset(self.visible_subscriptions.len());
+            .map(|vm| &vm.item.id)
+            .ne(visible.iter().map(|vm| &vm.item.id))
+        {
+            self.list_state.reset(visible.len());
+        }
+        self.visible_subscriptions = visible;
     }
 
     pub fn select_feed_item(&mut self, sub_id: String, cx: &mut Context<Self>) {
@@ -349,13 +353,34 @@ impl Render for SubscriptionListView {
                             window.focus(&this.focus_handle, cx);
                         }),
                     )
-                    .child(
-                        gpui::list(self.list_state.clone(), move |ix, window, cx| {
-                            view.update(cx, |this, cx| this.render_item(ix, window, cx))
-                        })
-                        .size_full()
-                        .flex_grow(1.0)
-                        .into_any_element(),
+                    .when(
+                        self.visible_subscriptions.is_empty()
+                            && !self.search_text.trim().is_empty(),
+                        |this| {
+                            this.child(
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_color(theme.muted_foreground)
+                                    .child(t(I18nKey::NoMatchFound, self.app.current_language())),
+                            )
+                        },
+                    )
+                    .when(
+                        !self.visible_subscriptions.is_empty()
+                            || self.search_text.trim().is_empty(),
+                        |this| {
+                            this.child(
+                                gpui::list(self.list_state.clone(), move |ix, window, cx| {
+                                    view.update(cx, |this, cx| this.render_item(ix, window, cx))
+                                })
+                                .size_full()
+                                .flex_grow(1.0)
+                                .into_any_element(),
+                            )
+                        },
                     ),
             )
     }

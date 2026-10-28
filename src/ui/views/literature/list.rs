@@ -300,6 +300,20 @@ impl LiteratureListView {
         info!("文献列表: 搜索 '{}'", text);
         self.search_text = text;
         self.refresh_visible_literatures(cx);
+        let visible: HashSet<_> = self.visible_literatures.iter().cloned().collect();
+        if cx
+            .global::<UiState>()
+            .selected_literature_ids
+            .iter()
+            .any(|id| !visible.contains(id))
+        {
+            UiState::update(cx, |state| {
+                state
+                    .selected_literature_ids
+                    .retain(|id| visible.contains(id))
+            });
+            self.update_view_models(cx);
+        }
         cx.notify();
     }
 

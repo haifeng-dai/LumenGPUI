@@ -1,7 +1,7 @@
 use crate::app_state::ui::UiState;
 use crate::ui::views::toolbar::{ToolbarEvent, ToolbarView};
 use gpui::{AppContext, AsyncApp, Entity, Window, prelude::*};
-use services::query::data::{SortField, SortOrder};
+use services::query::data::{AppViewMode, SortField, SortOrder};
 
 impl super::MainWindow {
     pub(crate) fn handle_toolbar_events(
@@ -13,7 +13,18 @@ impl super::MainWindow {
         let this_weak = cx.entity().downgrade();
         let window_handle = window.window_handle();
 
-        cx.subscribe(toolbar_view, move |_, _, event, cx| {
+        cx.subscribe(toolbar_view, move |this, _, event, cx| {
+            if let ToolbarEvent::Search(mode, query) = event {
+                match mode {
+                    AppViewMode::Library => this
+                        .literature_list
+                        .update(cx, |list, cx| list.set_search_text(query.clone(), cx)),
+                    AppViewMode::Subscription => this
+                        .subscription_list
+                        .update(cx, |list, cx| list.set_search_text(query.clone(), cx)),
+                }
+                return;
+            }
             let event = event.clone();
             let this_weak = this_weak.clone();
             cx.spawn(move |_, cx: &mut AsyncApp| {
@@ -22,13 +33,7 @@ impl super::MainWindow {
                 let this_weak = this_weak.clone();
                 async move {
                     match event {
-                        ToolbarEvent::Search(query) => {
-                            let _ = this_weak.update(&mut cx, |this, cx| {
-                                this.literature_list.update(cx, |list, cx| {
-                                    list.set_search_text(query, cx);
-                                });
-                            });
-                        }
+                        ToolbarEvent::Search(_, _) => unreachable!(),
                         ToolbarEvent::OpenManualAdd => {
                             let _ = cx.update_window(window_handle, |_, _window, cx| {
                                 if let Some(this) = this_weak.upgrade() {
