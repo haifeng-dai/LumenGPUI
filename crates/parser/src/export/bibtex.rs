@@ -31,7 +31,12 @@ impl BibTeXExporter {
         let first_author = lit.authors.first().map_or_else(
             || "Unknown".into(),
             |a| {
-                let mut name = a.last_name.trim().to_lowercase();
+                let mut name: String = a
+                    .last_name
+                    .chars()
+                    .filter(|character| character.is_alphabetic())
+                    .flat_map(char::to_lowercase)
+                    .collect();
                 if let Some(first) = name.chars().next() {
                     name.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
                 }
@@ -52,9 +57,30 @@ impl BibTeXExporter {
             .authors
             .iter()
             .filter(|author| {
-                !author.last_name.trim().is_empty() || !author.first_name.trim().is_empty()
+                !author.last_name.trim().is_empty()
+                    || !author.first_name.trim().is_empty()
+                    || author
+                        .middle_name
+                        .as_deref()
+                        .is_some_and(|middle| !middle.trim().is_empty())
             })
-            .map(|author| format!("{}, {}", author.last_name, author.first_name))
+            .map(|author| {
+                let given = [
+                    author.first_name.as_str(),
+                    author.middle_name.as_deref().unwrap_or_default(),
+                ]
+                .into_iter()
+                .filter(|part| !part.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+                match (author.last_name.trim().is_empty(), given.is_empty()) {
+                    (true, true) => String::new(),
+                    (true, false) => given,
+                    (false, true) => author.last_name.clone(),
+                    (false, false) => format!("{}, {given}", author.last_name),
+                }
+            })
+            .filter(|name| !name.is_empty())
             .collect::<Vec<_>>()
             .join(" and ");
         Self::write_field(&mut s, "author", &authors);

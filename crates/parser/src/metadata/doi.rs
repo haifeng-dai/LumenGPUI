@@ -86,7 +86,8 @@ impl DoiParser {
             for a in authors {
                 let family = text::clean_author_name(a["family"].as_str().unwrap_or(""));
                 let given = text::clean_author_name(a["given"].as_str().unwrap_or(""));
-                lit.authors.push(create_author(family, given));
+                lit.authors
+                    .push(normalize::create_author_from_given(&family, &given));
                 author_count += 1;
             }
         }

@@ -1,7 +1,7 @@
 //! 全库导入写入 + 词表查找
 //!
 //! services 规划并重写外键后，调用 `import_prepared_library` 盲写。
-//! 词表匹配键：作者 last+first、出版源 name、文件夹 name、标签 name。
+//! 词表快照供 services 按规范化作者姓名、出版源名、文件夹名与标签名规划导入。
 
 use std::collections::HashSet;
 
@@ -49,18 +49,23 @@ impl Database {
         self.with_conn(|conn| {
             let mut maps = ImportLookupMaps::default();
 
-            let mut stmt =
-                conn.prepare("SELECT id, first_name, last_name FROM authors WHERE is_deleted = 0")?;
+            let mut stmt = conn.prepare(
+                "SELECT id, first_name, last_name, middle_name, is_dirty, version, created_at, updated_at FROM authors WHERE is_deleted = 0 ORDER BY id",
+            )?;
             let rows = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
+                Ok(models::library_export::AuthorExportRow {
+                    id: r.get(0)?,
+                    first_name: r.get(1)?,
+                    last_name: r.get(2)?,
+                    middle_name: r.get(3)?,
+                    is_dirty: r.get(4)?,
+                    version: r.get(5)?,
+                    created_at: r.get(6)?,
+                    updated_at: r.get(7)?,
+                })
             })?;
             for row in rows {
-                let (id, first, last) = row?;
-                maps.authors_by_name.insert((first, last), id);
+                maps.authors.push(row?);
             }
 
             let mut stmt =

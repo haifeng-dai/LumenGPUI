@@ -406,8 +406,8 @@ pub struct LibraryImportAttachmentPaths {
 /// 词表查找结果（services 规划导入时使用）
 #[derive(Debug, Clone, Default)]
 pub struct ImportLookupMaps {
-    /// (first_name, last_name) → author_id
-    pub authors_by_name: std::collections::HashMap<(String, String), String>,
+    /// Existing authors, resolved by the services layer using normalized names.
+    pub authors: Vec<AuthorExportRow>,
     /// publication name → id
     pub publications_by_name: std::collections::HashMap<String, String>,
     /// folder name → id

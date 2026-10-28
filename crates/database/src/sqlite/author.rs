@@ -6,6 +6,28 @@ use rusqlite::{Connection, OptionalExtension, Result, params};
 type StoredAuthorRow = (String, String, Option<String>, bool, bool, i64, i64, i64);
 
 impl Database {
+    pub fn get_all_authors(&self) -> Result<Vec<Author>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, first_name, last_name, middle_name, is_dirty, is_deleted, version, created_at, updated_at FROM authors WHERE is_deleted = 0 ORDER BY id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(Author {
+                    id: row.get(0)?,
+                    first_name: row.get(1)?,
+                    last_name: row.get(2)?,
+                    middle_name: row.get(3)?,
+                    is_dirty: row.get(4)?,
+                    is_deleted: row.get(5)?,
+                    version: row.get(6)?,
+                    created_at: row.get(7)?,
+                    updated_at: row.get(8)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
     /// 在事务内根据姓名查找作者 ID
     pub fn find_author_id_by_name(
         conn: &Connection,

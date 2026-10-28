@@ -6,7 +6,9 @@ use log::{debug, error, info, warn};
 ///
 /// 负责协调持久化存储与内存数据的同步
 use models::{Author, Literature, LiteratureNote, Publication, PublicationType};
+use parser::normalize::author_identity_key;
 use parser::normalize::sanitize_arxiv_identifiers;
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -17,6 +19,33 @@ use crate::utils::filename::{
 };
 
 pub struct LiteratureService;
+
+fn resolve_author_ids(db: &Database, authors: &mut [Author]) -> Result<()> {
+    if authors.is_empty() {
+        return Ok(());
+    }
+    let existing = db.get_all_authors()?;
+    let mut by_identity = HashMap::new();
+    for author in existing {
+        by_identity
+            .entry(author_identity_key(&author))
+            .or_insert(author);
+    }
+    for author in authors {
+        let key = author_identity_key(author);
+        if !key.is_empty()
+            && let Some(existing) = by_identity.get(&key)
+        {
+            // Keep the persisted spelling and split. Matching metadata must not
+            // silently rewrite an existing author row as a side effect.
+            author.id.clone_from(&existing.id);
+            author.first_name.clone_from(&existing.first_name);
+            author.middle_name.clone_from(&existing.middle_name);
+            author.last_name.clone_from(&existing.last_name);
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct AttachmentRenameStats {
@@ -329,6 +358,7 @@ impl LiteratureService {
         mut lit: Literature,
     ) -> Result<()> {
         sanitize_arxiv_identifiers(&mut lit);
+        resolve_author_ids(&db, &mut lit.authors)?;
         if let Some(ref mut pub_info) = lit.publication {
             fill_publication_abbreviation(pub_info);
         }
@@ -505,8 +535,9 @@ impl LiteratureService {
         &self,
         db: &Database,
         literature_id: &str,
-        authors: Vec<Author>,
+        mut authors: Vec<Author>,
     ) -> Result<()> {
+        resolve_author_ids(db, &mut authors)?;
         info!(
             "数据库管理: 正在更新文献作者关联 (文献ID: {}, 作者数: {})",
             literature_id,

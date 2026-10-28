@@ -74,10 +74,10 @@ impl BibTeXParser {
         // Authors
         if let Ok(authors) = entry.author() {
             for person in authors {
-                lit.authors.push(create_author(
-                    text::clean_author_name(&person.name),
-                    text::clean_author_name(&person.given_name),
-                ));
+                let family = text::clean_author_name(&person.name);
+                let given = text::clean_author_name(&person.given_name);
+                lit.authors
+                    .push(normalize::create_author_from_given(&family, &given));
             }
             debug!("解析器: [BibTeX] 解析出 {} 位作者", lit.authors.len());
         }
@@ -86,13 +86,15 @@ impl BibTeXParser {
         if let Ok(permissive_date) = entry.date() {
             match permissive_date {
                 PermissiveType::Typed(date) => {
-                    let year = match date.value {
-                        DateValue::At(dt) => Some(dt.year),
-                        DateValue::After(dt) => Some(dt.year),
-                        DateValue::Before(dt) => Some(dt.year),
-                        DateValue::Between(dt, _) => Some(dt.year),
+                    let date = match date.value {
+                        DateValue::At(date)
+                        | DateValue::After(date)
+                        | DateValue::Before(date)
+                        | DateValue::Between(date, _) => date,
                     };
-                    lit.year = year;
+                    lit.year = Some(date.year);
+                    lit.month = date.month.map(|month| i32::from(month) + 1);
+                    lit.day = date.day.map(|day| i32::from(day) + 1);
                 }
                 PermissiveType::Chunks(chunks) => {
                     if let Ok(year_val) = chunks.format_verbatim().trim().parse::<i32>() {

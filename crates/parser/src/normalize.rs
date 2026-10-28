@@ -95,11 +95,110 @@ pub fn sanitize_arxiv_identifiers(lit: &mut Literature) {
 }
 
 pub fn author_full_name(author: &Author) -> String {
-    if let Some(ref middle) = author.middle_name {
-        format!("{} {} {}", author.first_name, middle, author.last_name)
-    } else {
-        format!("{} {}", author.first_name, author.last_name)
+    [
+        author.first_name.as_str(),
+        author.middle_name.as_deref().unwrap_or_default(),
+        author.last_name.as_str(),
+    ]
+    .into_iter()
+    .flat_map(str::split_whitespace)
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+fn clean_name_part(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Crossref/BibLaTeX provide the family name separately. Split trailing
+/// initials into `middle_name`; leave ambiguous multiword given names intact.
+pub fn split_given_name(given: &str) -> (String, Option<String>) {
+    let given = clean_name_part(given);
+    let parts = given.split_whitespace().collect::<Vec<_>>();
+    if parts.len() > 1 && parts[1..].iter().all(|part| is_initial(part)) {
+        return (parts[0].to_string(), Some(parts[1..].join(" ")));
     }
+    (given, None)
+}
+
+fn is_initial(part: &str) -> bool {
+    let letters = part.chars().filter(|character| character.is_alphabetic());
+    let mut letters = letters;
+    letters.next().is_some_and(|_| letters.next().is_none())
+        && part
+            .chars()
+            .all(|character| character.is_alphabetic() || character == '.')
+}
+
+pub fn create_author_from_given(family: &str, given: &str) -> Author {
+    let (first, middle) = split_given_name(given);
+    let mut author = models::constructors::create_author(clean_name_part(family), first);
+    author.middle_name = middle;
+    author
+}
+
+/// Fallback for providers that expose a single display-name string. Keep the
+/// existing last-token-as-family convention and only treat trailing initials
+/// as a middle name; ambiguous name words remain together in `first_name`.
+pub fn create_author_from_display_name(name: &str) -> Author {
+    let name = clean_name_part(name);
+    if let Some((family, given)) = name.split_once(',')
+        && !family.trim().is_empty()
+        && !given.trim().is_empty()
+    {
+        return create_author_from_given(family, given);
+    }
+    let mut parts = name.split_whitespace().collect::<Vec<_>>();
+    if parts.len() < 2 {
+        return create_author_from_given(&name, "");
+    }
+    let family = parts.pop().unwrap_or_default();
+    create_author_from_given(family, &parts.join(" "))
+}
+
+pub fn author_identity_key(author: &Author) -> String {
+    author_identity_key_parts(
+        &author.first_name,
+        author.middle_name.as_deref(),
+        &author.last_name,
+    )
+}
+
+pub fn author_identity_key_parts(first: &str, middle: Option<&str>, last: &str) -> String {
+    [first, middle.unwrap_or_default(), last]
+        .into_iter()
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Initials for citation styles, preserving initials that are already dotted.
+pub fn author_initials(author: &Author) -> String {
+    author
+        .first_name
+        .split_whitespace()
+        .take(1)
+        .chain(
+            author
+                .middle_name
+                .as_deref()
+                .unwrap_or_default()
+                .split_whitespace(),
+        )
+        .map(|part| {
+            if part.ends_with('.') {
+                part.to_string()
+            } else {
+                part.chars()
+                    .next()
+                    .map(|initial| format!("{initial}."))
+                    .unwrap_or_default()
+            }
+        })
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn parse_author_list(s: &str) -> Vec<Author> {
@@ -109,33 +208,11 @@ pub fn parse_author_list(s: &str) -> Vec<Author> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|name| {
-            let parts: Vec<&str> = name.split_whitespace().collect();
             let now = chrono::Local::now().timestamp();
-            if parts.len() >= 2 {
-                Author {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    last_name: parts.last().unwrap().to_string(),
-                    first_name: parts[0].to_string(),
-                    middle_name: None,
-                    is_dirty: true,
-                    is_deleted: false,
-                    version: 1,
-                    created_at: now,
-                    updated_at: now,
-                }
-            } else {
-                Author {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    last_name: name.to_string(),
-                    first_name: String::new(),
-                    middle_name: None,
-                    is_dirty: true,
-                    is_deleted: false,
-                    version: 1,
-                    created_at: now,
-                    updated_at: now,
-                }
-            }
+            let mut author = create_author_from_display_name(name);
+            author.created_at = now;
+            author.updated_at = now;
+            author
         })
         .collect();
     debug!("作者解析: 解析出 {} 位作者", result.len());

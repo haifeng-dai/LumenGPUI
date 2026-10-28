@@ -1,4 +1,5 @@
 use super::{Exporter, publication_display_name};
+use crate::normalize::author_initials;
 use anyhow::Result;
 use models::Literature;
 use std::fmt::Write;
@@ -18,13 +19,14 @@ impl IeeeExporter {
             .authors
             .iter()
             .map(|author| {
-                let first_initial = author
-                    .first_name
-                    .chars()
-                    .next()
-                    .map(|character| format!("{character}. "))
-                    .unwrap_or_default();
-                format!("{first_initial}{}", author.last_name)
+                let initials = author_initials(author);
+                if initials.is_empty() {
+                    author.last_name.clone()
+                } else if author.last_name.is_empty() {
+                    initials
+                } else {
+                    format!("{initials} {}", author.last_name)
+                }
             })
             .collect::<Vec<_>>();
 

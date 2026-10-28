@@ -19,6 +19,7 @@ use models::library_export::{
     LiteratureNoteExportRow, LiteratureTagExportRow, PreparedAttachmentInsert,
     PreparedLibraryImport, PublicationExportRow, TagExportRow,
 };
+use parser::normalize::author_identity_key_parts;
 use uuid::Uuid;
 
 use models::ids::SYSTEM_FOLDERS;
@@ -107,7 +108,8 @@ where
 
 fn resolve_author_id(
     a: &AuthorExportRow,
-    maps: &ImportLookupMaps,
+    authors_by_identity: &mut HashMap<String, String>,
+    taken_author_ids: &mut HashSet<String>,
     author_map: &mut HashMap<String, String>,
     plan: &mut PreparedLibraryImport,
     counts: &mut ImportCounts,
@@ -115,13 +117,18 @@ fn resolve_author_id(
     if let Some(id) = author_map.get(&a.id) {
         return id.clone();
     }
-    let key = (a.first_name.clone(), a.last_name.clone());
-    let taken = values_set(&maps.authors_by_name);
-    let id = if let Some(local) = maps.authors_by_name.get(&key) {
+    let key = author_identity_key_parts(&a.first_name, a.middle_name.as_deref(), &a.last_name);
+    let id = if !key.is_empty()
+        && let Some(local) = authors_by_identity.get(&key)
+    {
         counts.authors_reused += 1;
         local.clone()
     } else {
-        let nid = import_id(&a.id, &taken);
+        let nid = import_id(&a.id, taken_author_ids);
+        taken_author_ids.insert(nid.clone());
+        if !key.is_empty() {
+            authors_by_identity.insert(key, nid.clone());
+        }
         plan.authors.push(AuthorExportRow {
             id: nid.clone(),
             first_name: a.first_name.clone(),
@@ -277,6 +284,23 @@ pub fn plan_import(
     let mut tag_map: HashMap<String, String> = HashMap::new();
     let mut feed_map: HashMap<String, String> = HashMap::new();
     let mut att_map: HashMap<String, String> = HashMap::new();
+    let mut authors_by_identity: HashMap<String, String> = maps
+        .authors
+        .iter()
+        .filter_map(|author| {
+            let key = author_identity_key_parts(
+                &author.first_name,
+                author.middle_name.as_deref(),
+                &author.last_name,
+            );
+            (!key.is_empty()).then_some((key, author.id.clone()))
+        })
+        .collect();
+    let mut taken_author_ids = maps
+        .authors
+        .iter()
+        .map(|author| author.id.clone())
+        .collect::<HashSet<_>>();
 
     let authors_by_id: HashMap<&str, &AuthorExportRow> =
         bundle.authors.iter().map(|a| (a.id.as_str(), a)).collect();
@@ -424,7 +448,14 @@ pub fn plan_import(
             counts.relations_skipped += 1;
             continue;
         };
-        let author_id = resolve_author_id(auth, maps, &mut author_map, &mut plan, &mut counts);
+        let author_id = resolve_author_id(
+            auth,
+            &mut authors_by_identity,
+            &mut taken_author_ids,
+            &mut author_map,
+            &mut plan,
+            &mut counts,
+        );
         plan.literature_authors.push(LiteratureAuthorExportRow {
             literature_id: new_lit.clone(),
             author_id,
@@ -716,13 +747,27 @@ mod tests {
     }
 
     #[test]
-    fn unique_file_name_adds_counter_suffix() {
+    fn imported_file_names_add_counter_suffix() {
         let dir = std::env::temp_dir().join(format!("lumen-fname-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.pdf");
+        fs::write(&source, b"source").unwrap();
+        let manager = file::LocalFileManager::new(&dir).unwrap();
         fs::write(dir.join("paper.pdf"), b"a").unwrap();
-        assert_eq!(unique_file_name(&dir, "paper.pdf"), "paper(1).pdf");
-        fs::write(dir.join("paper(1).pdf"), b"b").unwrap();
-        assert_eq!(unique_file_name(&dir, "paper.pdf"), "paper(2).pdf");
+        assert_eq!(
+            manager
+                .upload_file_with_name(&source, "paper.pdf")
+                .unwrap()
+                .final_name,
+            "paper(1).pdf"
+        );
+        assert_eq!(
+            manager
+                .upload_file_with_name(&source, "paper.pdf")
+                .unwrap()
+                .final_name,
+            "paper(2).pdf"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

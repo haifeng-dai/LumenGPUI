@@ -1,4 +1,5 @@
 use super::{Exporter, publication_display_name};
+use crate::normalize::author_initials;
 use anyhow::Result;
 use models::Literature;
 use std::fmt::Write;
@@ -17,16 +18,13 @@ impl ElsevierExporter {
             .authors
             .iter()
             .map(|a| {
-                let first_initial = a
-                    .first_name
-                    .chars()
-                    .next()
-                    .map(|c| format!("{c}."))
-                    .unwrap_or_default();
-                if first_initial.is_empty() {
+                let initials = author_initials(a);
+                if initials.is_empty() {
                     a.last_name.clone()
+                } else if a.last_name.is_empty() {
+                    initials
                 } else {
-                    format!("{} {}", first_initial, a.last_name)
+                    format!("{} {}", initials, a.last_name)
                 }
             })
             .collect::<Vec<_>>()

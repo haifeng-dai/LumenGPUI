@@ -152,14 +152,8 @@ impl ArxivParser {
         let mut author_count = 0;
         for a in entry.authors {
             let cleaned_name = text::clean_author_name(&a.name);
-            let parts: Vec<&str> = cleaned_name.split_whitespace().collect();
-            if parts.len() >= 2 {
-                let first = parts[..parts.len() - 1].join(" ");
-                let last = parts.last().unwrap().to_string();
-                lit.authors.push(create_author(last, first));
-            } else {
-                lit.authors.push(create_author(cleaned_name, ""));
-            }
+            lit.authors
+                .push(normalize::create_author_from_display_name(&cleaned_name));
             author_count += 1;
         }
         debug!("解析器: [ArXiv] 成功解析出 {author_count} 位作者");

@@ -157,13 +157,8 @@ impl DblpParser {
             name.to_string()
         };
 
-        let parts: Vec<&str> = name_without_suffix.split_whitespace().collect();
-        if parts.len() >= 2 {
-            let first = parts[..parts.len() - 1].join(" ");
-            let last = parts.last().unwrap().to_string();
-            lit.authors.push(create_author(last, first));
-        } else {
-            lit.authors.push(create_author(name_without_suffix, ""));
-        }
+        lit.authors.push(normalize::create_author_from_display_name(
+            &name_without_suffix,
+        ));
     }
 }

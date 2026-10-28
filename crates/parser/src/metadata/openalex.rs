@@ -174,16 +174,9 @@ impl OpenAlexParser {
                 if let Some(author) = authorship.get("author").and_then(|a| a.as_object())
                     && let Some(name) = author.get("display_name").and_then(|n| n.as_str())
                 {
-                    let parts: Vec<&str> = name.splitn(2, ' ').collect();
-                    if parts.len() >= 2 {
-                        lit.authors.push(create_author(
-                            text::clean_author_name(parts[1]),
-                            text::clean_author_name(parts[0]),
-                        ));
-                    } else {
-                        lit.authors
-                            .push(create_author(text::clean_author_name(name), String::new()));
-                    }
+                    lit.authors.push(normalize::create_author_from_display_name(
+                        &text::clean_author_name(name),
+                    ));
                     author_count += 1;
                 }
             }

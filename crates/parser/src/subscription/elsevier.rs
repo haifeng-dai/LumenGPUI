@@ -133,7 +133,10 @@ impl ElsevierSubscriptionParser {
                                     let first = text::clean_author_name(
                                         &parts[..parts.len() - 1].join(" "),
                                     );
-                                    item.authors.push(create_author(last, first));
+                                    item.authors
+                                        .push(crate::normalize::create_author_from_given(
+                                            &last, &first,
+                                        ));
                                 }
                             }
                         }

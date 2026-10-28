@@ -137,9 +137,9 @@ impl IeeeSubscriptionParser {
                         if parts.len() > 1 {
                             let last_name = parts.last().unwrap_or(&"").to_string();
                             let first_name = parts[..parts.len() - 1].join(" ");
-                            create_author(last_name, first_name)
+                            crate::normalize::create_author_from_given(&last_name, &first_name)
                         } else {
-                            create_author(name.to_string(), "")
+                            crate::normalize::create_author_from_given(name, "")
                         }
                     })
                     .collect();
