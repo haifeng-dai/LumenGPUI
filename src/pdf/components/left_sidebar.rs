@@ -49,6 +49,28 @@ fn should_evict_thumbnail_cache(
 }
 
 impl PdfReaderView {
+    pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_left_sidebar_open {
+            self.is_left_sidebar_open = true;
+            self.apply_auto_fit(window, cx);
+        }
+        self.active_left_sidebar_tab = LeftSidebarTab::Search;
+        if self.search_state.is_some() {
+            self.ensure_search_text_storage();
+            if let Some(ref state) = self.search_state
+                && !state.query.is_empty()
+            {
+                self.re_run_search_from_storage(cx);
+            }
+        }
+        if let Some(input) = self.search_input_state.clone() {
+            window.on_next_frame(move |window, cx| {
+                input.update(cx, |state, cx| state.focus(window, cx));
+            });
+        }
+        cx.notify();
+    }
+
     pub(crate) fn render_left_sidebar(
         &mut self,
         window: &mut Window,
@@ -134,17 +156,8 @@ impl PdfReaderView {
                                 self.active_left_sidebar_tab == LeftSidebarTab::Search,
                                 |b| b.selected(true),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_left_sidebar_tab = LeftSidebarTab::Search;
-                                if this.search_state.is_some() {
-                                    this.ensure_search_text_storage();
-                                    if let Some(ref state) = this.search_state
-                                        && !state.query.is_empty()
-                                    {
-                                        this.re_run_search_from_storage(cx);
-                                    }
-                                }
-                                cx.notify();
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_search(window, cx);
                             })),
                     ),
             )

@@ -338,8 +338,24 @@ impl Render for PdfReaderView {
                     cx.notify();
                 },
             ))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                if event.keystroke.key.as_str() == "escape"
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key.as_str() == "f"
+                    && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
+                    && !event.keystroke.modifiers.shift
+                    && !event.keystroke.modifiers.alt
+                    && !this.hide_sidebars
+                {
+                    this.open_search(window, cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key.as_str() == "space"
+                    && this.focus_handle.is_focused(window)
+                    && !event.keystroke.modifiers.shift
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.control
+                    && !event.keystroke.modifiers.platform
+                {
+                    this.scroll_to_page(this.current_page.saturating_add(1), px(0.0), cx);
+                } else if event.keystroke.key.as_str() == "escape"
                     && (!this.selected_thumbnails.is_empty()
                         || this.last_anchor_page.is_some()
                         || this.thumbnail_context_menu.is_some())

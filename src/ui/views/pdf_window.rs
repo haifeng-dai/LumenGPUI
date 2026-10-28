@@ -1,7 +1,8 @@
 use components::{IconName, add_drag_behavior, make_window_controls};
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, ScrollHandle, SharedString, Window, div, px, rems,
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollHandle, SharedString, Window,
+    div, px, rems,
 };
 #[cfg(not(windows))]
 use gpui_component::InteractiveElementExt;
@@ -392,6 +393,16 @@ impl Render for PdfWindowController {
             .flex()
             .flex_col()
             .bg(cx.theme().background)
+            .on_key_down(|event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "w"
+                    && (event.keystroke.modifiers.control || event.keystroke.modifiers.platform)
+                    && !event.keystroke.modifiers.shift
+                    && !event.keystroke.modifiers.alt
+                {
+                    cx.stop_propagation();
+                    window.remove_window();
+                }
+            })
             .child(self.render_title_bar(window, cx))
             .child(
                 div()
