@@ -8,7 +8,8 @@ use crate::ui::{
     views::main_window::MainWindow,
 };
 use data::{Entry, GroupKey, Item, ItemKey};
-use gpui::{App, ScrollHandle, WeakEntity, Window, prelude::*};
+use gpui::{AnyWindowHandle, App, ScrollHandle, WeakEntity, Window, prelude::*};
+use gpui_component::WindowExt;
 use i18n::{I18nKey, t};
 use services::{
     app::{MainApp, SyncConflictReferences},
@@ -42,6 +43,7 @@ enum FileAction {
 struct SyncReview {
     app: Arc<MainApp>,
     owner: WeakEntity<MainWindow>,
+    window_handle: AnyWindowHandle,
     items: Vec<Item>,
     references: SyncConflictReferences,
     read_errors: ReadErrors,
@@ -62,25 +64,27 @@ pub(crate) fn open_sync_review(
     cx: &mut App,
 ) {
     let lang = app.current_language();
-    let view = cx.new(|_| {
-        let mut view = SyncReview {
-            app,
-            owner,
-            items: Vec::new(),
-            references: SyncConflictReferences::default(),
-            read_errors: ReadErrors::default(),
-            titles: HashMap::new(),
-            selected_group: None,
-            selected_item: None,
-            pending: HashSet::new(),
-            only_differences: true,
-            list_scroll: ScrollHandle::new(),
-            detail_scroll: ScrollHandle::new(),
-            notice: None,
-        };
-        view.reload();
-        view
-    });
+    let mut review = SyncReview {
+        app,
+        owner,
+        window_handle: window.window_handle(),
+        items: Vec::new(),
+        references: SyncConflictReferences::default(),
+        read_errors: ReadErrors::default(),
+        titles: HashMap::new(),
+        selected_group: None,
+        selected_item: None,
+        pending: HashSet::new(),
+        only_differences: true,
+        list_scroll: ScrollHandle::new(),
+        detail_scroll: ScrollHandle::new(),
+        notice: None,
+    };
+    review.reload();
+    if review.complete() {
+        return;
+    }
+    let view = cx.new(|_| review);
     open_review_dialog(view, lang, window, cx);
 }
 
@@ -154,6 +158,10 @@ impl SyncReview {
         }
     }
 
+    fn complete(&self) -> bool {
+        self.items.is_empty() && !self.read_errors.any()
+    }
+
     fn busy(&self, key: &ItemKey) -> bool {
         match key {
             ItemKey::Database(_, _) => self.pending.contains(key),
@@ -190,9 +198,10 @@ impl SyncReview {
         }
     }
 
-    fn finish(&mut self, key: &ItemKey, error: Option<String>, cx: &mut Context<Self>) {
+    fn finish(&mut self, key: &ItemKey, error: Option<String>, cx: &mut Context<Self>) -> bool {
         self.pending.remove(key);
         self.reload();
+        let succeeded = error.is_none();
         if let Some(error) = error {
             if let Some(item) = self.items.iter_mut().find(|item| &item.key == key) {
                 item.set_choice(None);
@@ -202,6 +211,7 @@ impl SyncReview {
             }
         }
         cx.notify();
+        succeeded && self.complete()
     }
 
     fn apply(&mut self, expected_key: &ItemKey, cx: &mut Context<Self>) {
@@ -231,6 +241,7 @@ impl SyncReview {
                     self.app.keep_local_database_conflict(expected)
                 };
                 let lang = self.app.current_language();
+                let window_handle = self.window_handle;
                 cx.notify();
                 cx.spawn(async move |view, cx| {
                     let result = completion.await.unwrap_or(Err(SyncError::SetupInterrupted));
@@ -241,11 +252,17 @@ impl SyncReview {
                             crate::ui::dialogs::sync_status::sync_error_text(error, lang)
                                 .to_string()
                         });
-                    if view
-                        .update(cx, |view, cx| view.finish(&key, message.clone(), cx))
-                        .is_err()
-                        && let Some(message) = message
-                    {
+                    let update_result =
+                        view.update(cx, |view, cx| view.finish(&key, message.clone(), cx));
+                    let view_dropped = update_result.is_err();
+                    let should_close = update_result.unwrap_or(false);
+                    if should_close {
+                        cx.update(|cx| {
+                            let _ =
+                                window_handle.update(cx, |_, window, cx| window.close_dialog(cx));
+                        });
+                    }
+                    if view_dropped && let Some(message) = message {
                         cx.update(|cx| show_notification(NotificationType::Warning, message, cx));
                     }
                 })
@@ -288,6 +305,7 @@ impl SyncReview {
         let app = self.app.clone();
         let owner = self.owner.clone();
         let lang = app.current_language();
+        let window_handle = self.window_handle;
         let reopen = if matches!(action, FileAction::TakeRemote) {
             owner.upgrade().and_then(|main| {
                 main.update(cx, |main, cx| {
@@ -332,11 +350,15 @@ impl SyncReview {
                 )
                 .to_string()
             });
-            if view
-                .update(cx, |view, cx| view.finish(&key, message.clone(), cx))
-                .is_err()
-                && let Some(message) = message
-            {
+            let update_result = view.update(cx, |view, cx| view.finish(&key, message.clone(), cx));
+            let view_dropped = update_result.is_err();
+            let should_close = update_result.unwrap_or(false);
+            if should_close {
+                cx.update(|cx| {
+                    let _ = window_handle.update(cx, |_, window, cx| window.close_dialog(cx));
+                });
+            }
+            if view_dropped && let Some(message) = message {
                 cx.update(|cx| show_notification(NotificationType::Warning, message, cx));
             }
             if succeeded

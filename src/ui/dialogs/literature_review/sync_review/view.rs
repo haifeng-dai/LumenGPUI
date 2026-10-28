@@ -17,7 +17,6 @@ impl SyncReview {
         }
         let weak = cx.entity().downgrade();
         v_flex().id("sync-review-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.list_scroll).gap_3()
-            .when(self.items.is_empty() && !self.read_errors.any(), |el| el.child(div().py_8().child(t(I18nKey::ReviewComplete, lang))))
             .children(groups.into_iter().map(|(group, items)| {
                 let mut labels = Vec::new();
                 for item in &items {
@@ -426,10 +425,14 @@ impl Render for SyncReview {
                 Button::new("sync-review-reload")
                     .ghost()
                     .label(t(I18nKey::ReviewReload, lang))
-                    .on_click(cx.listener(|view, _, _, cx| {
+                    .on_click(cx.listener(|view, _, window, cx| {
                         view.notice = None;
                         view.reload();
-                        cx.notify();
+                        if view.complete() {
+                            window.close_dialog(cx);
+                        } else {
+                            cx.notify();
+                        }
                     })),
             ),
         );
@@ -461,6 +464,6 @@ impl Render for SyncReview {
                     .child(notice.clone()),
             );
         }
-        review_frame(frame.child(content).into_any_element(), lang, window)
+        review_frame(frame.child(content).into_any_element(), None, lang, window)
     }
 }

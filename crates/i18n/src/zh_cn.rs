@@ -26,24 +26,17 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ReviewReferencesReadFailed => "无法读取本地关联信息，已保留先前内容。请重新加载。",
 
         I18nKey::ReviewMergeBusy => "已有文献合并正在后台执行，请等待完成后重新加载。",
-        I18nKey::ReviewMergeAcknowledged => "我已确认上述合并及删除操作",
         I18nKey::ReviewDuplicate => "重复文献合并",
         I18nKey::ReviewA => "文献 A",
         I18nKey::ReviewB => "文献 B",
         I18nKey::ReviewMaster => "主文献",
         I18nKey::ReviewUseAsMaster => "设为主文献",
         I18nKey::ReviewMerge => "合并所选文献",
-        I18nKey::ReviewConfirmMerge => "确认合并",
-        I18nKey::ReviewMergeEffects => {
-            "标签、文件夹、引用、笔记及批注将迁移到主文献；评分和阅读状态沿用现有合并规则。副本文献将移入回收站，未勾选的附件将被删除。"
-        }
-        I18nKey::ReviewMergeOmitted => "以下未勾选附件将移入系统回收站并删除附件记录：",
-        I18nKey::ReviewMergeKeepAll => "已选择保留全部附件",
         I18nKey::ReviewMergePartial => {
             "部分操作可能已完成，不会自动回滚或重试。请关闭界面检查资料库，再重新查重。"
         }
         I18nKey::ReviewMergeChanged => {
-            "无法确认当前文献或附件选择，请重新加载并检查后再次确认。尚未开始合并。"
+            "无法确认当前文献或附件选择，请重新加载并检查后重试。尚未开始合并。"
         }
         I18nKey::ReviewReload => "重新加载",
         I18nKey::ReviewMergeFailure => "合并未完成，失败阶段：",
@@ -63,10 +56,8 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ReviewUntitled => "无标题",
         I18nKey::ReviewEmpty => "无",
         I18nKey::ReviewOnlyDifferences => "只显示差异",
-        I18nKey::ReviewPreviewUnavailable => "预览尚未实现",
         I18nKey::ReviewMetadata => "元数据对比",
         I18nKey::ReviewPending => "待处理",
-        I18nKey::ReviewComplete => "本次对比已处理完成",
         I18nKey::ReviewSaveFailed => "保存失败，当前选择已保留，请检查日志后重试",
 
         I18nKey::SyncDocumentOpen => "PDF 正在阅读，更新已延后；关闭文档后重试",
@@ -480,9 +471,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::FileNotFoundMsg => "路径 {:?} 不存在",
         I18nKey::DataConsistentTitle => "数据一致",
         I18nKey::DataConsistentMsg => "获取到的元数据与本地现有数据完全一致，无需进行合并操作。",
-        I18nKey::LiteratureMergedMsg => {
-            "文献《{}》的副本内容与主文献完全一致，已自动将其移至回收站。"
-        }
+        I18nKey::LiteratureMergedMsg => "《{}》已合并。",
 
         // Fetch Error Tips
         I18nKey::FetchFailedArxiv => "该文献没有 ArXiv ID 或相关链接，无法从 ArXiv 获取元数据。",

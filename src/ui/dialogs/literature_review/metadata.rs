@@ -1,6 +1,11 @@
 use super::fields::ComparisonField;
 use i18n::{I18nKey, Language, LiteratureTypeExt, t};
 use models::Literature;
+use parser::normalize::{author_full_name, author_identity_key};
+
+fn normalize_optional_text(value: Option<String>) -> Option<String> {
+    value.filter(|text| !text.trim().is_empty())
+}
 
 /// Compare business values, not IDs or the metadata fetcher's recommendations.
 pub(super) fn fields(
@@ -31,36 +36,34 @@ pub(super) fn fields(
     );
     row!("title", Title, &left.title, &right.title, |v: &String| v
         .clone());
-    let author_values = |lit: &Literature| {
-        lit.authors
-            .iter()
-            .map(|a| {
-                (
-                    a.last_name.clone(),
-                    a.first_name.clone(),
-                    a.middle_name.clone(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    let (a, b) = (author_values(left), author_values(right));
-    row!("authors", Authors, &a, &b, |v: &Vec<(
-        String,
-        String,
-        Option<String>
-    )>| v
+    let left_author_keys = left
+        .authors
         .iter()
-        .map(|(last, first, middle)| [
-            first.as_str(),
-            middle.as_deref().unwrap_or(""),
-            last.as_str()
-        ]
-        .into_iter()
-        .filter(|v| !v.is_empty())
-        .collect::<Vec<_>>()
-        .join(" "))
-        .collect::<Vec<_>>()
-        .join("; "));
+        .map(author_identity_key)
+        .collect::<Vec<_>>();
+    let right_author_keys = right
+        .authors
+        .iter()
+        .map(author_identity_key)
+        .collect::<Vec<_>>();
+    rows.push(ComparisonField {
+        key: "authors".into(),
+        label: I18nKey::Authors,
+        left: left
+            .authors
+            .iter()
+            .map(author_full_name)
+            .collect::<Vec<_>>()
+            .join("; "),
+        right: right
+            .authors
+            .iter()
+            .map(author_full_name)
+            .collect::<Vec<_>>()
+            .join("; "),
+        different: left_author_keys != right_author_keys,
+        choice: Some(false),
+    });
     for (key, label, a, b) in [
         ("year", I18nKey::Year, left.year, right.year),
         ("month", I18nKey::Month, left.month, right.month),
@@ -123,6 +126,7 @@ pub(super) fn fields(
         ),
         ("url", I18nKey::Url, left.url.clone(), right.url.clone()),
     ] {
+        let (a, b) = (normalize_optional_text(a), normalize_optional_text(b));
         let different = a != b;
         rows.push(ComparisonField {
             key: key.into(),
@@ -152,6 +156,17 @@ pub(super) fn apply_to(
     fields: &[ComparisonField],
 ) -> Literature {
     let mut result = base.clone();
+    result.volume = normalize_optional_text(result.volume);
+    result.issue = normalize_optional_text(result.issue);
+    result.pages = normalize_optional_text(result.pages);
+    result.abstract_text = normalize_optional_text(result.abstract_text);
+    result.doi = normalize_optional_text(result.doi);
+    result.arxiv_id = normalize_optional_text(result.arxiv_id);
+    result.url = normalize_optional_text(result.url);
+    if let Some(publication) = result.publication.as_mut() {
+        publication.publisher = normalize_optional_text(publication.publisher.take());
+    }
+
     for field in fields.iter().filter(|f| f.different) {
         let source = if field.choice == Some(true) {
             right
@@ -172,14 +187,16 @@ pub(super) fn apply_to(
                     publication.publisher = publisher;
                 }
             }
-            "volume" => result.volume = source.volume.clone(),
-            "issue" => result.issue = source.issue.clone(),
-            "pages" => result.pages = source.pages.clone(),
+            "volume" => result.volume = normalize_optional_text(source.volume.clone()),
+            "issue" => result.issue = normalize_optional_text(source.issue.clone()),
+            "pages" => result.pages = normalize_optional_text(source.pages.clone()),
             "publisher" => {
-                let value = source
-                    .publication
-                    .as_ref()
-                    .and_then(|p| p.publisher.clone());
+                let value = normalize_optional_text(
+                    source
+                        .publication
+                        .as_ref()
+                        .and_then(|p| p.publisher.clone()),
+                );
                 if let Some(publication) = result.publication.as_mut() {
                     publication.publisher = value;
                 } else if value.is_some() {
@@ -191,10 +208,12 @@ pub(super) fn apply_to(
                     result.publication = Some(publication);
                 }
             }
-            "abstract" => result.abstract_text = source.abstract_text.clone(),
-            "doi" => result.doi = source.doi.clone(),
-            "arxiv" => result.arxiv_id = source.arxiv_id.clone(),
-            "url" => result.url = source.url.clone(),
+            "abstract" => {
+                result.abstract_text = normalize_optional_text(source.abstract_text.clone());
+            }
+            "doi" => result.doi = normalize_optional_text(source.doi.clone()),
+            "arxiv" => result.arxiv_id = normalize_optional_text(source.arxiv_id.clone()),
+            "url" => result.url = normalize_optional_text(source.url.clone()),
             _ => unreachable!("unknown metadata field"),
         }
     }

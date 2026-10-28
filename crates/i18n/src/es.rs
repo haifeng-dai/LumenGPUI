@@ -34,28 +34,17 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ReviewMergeBusy => {
             "Ya hay una fusión en segundo plano. Espere a que termine y recargue."
         }
-        I18nKey::ReviewMergeAcknowledged => {
-            "Confirmo las acciones de fusión y eliminación indicadas"
-        }
         I18nKey::ReviewDuplicate => "Fusión de duplicados",
         I18nKey::ReviewA => "Publicación A",
         I18nKey::ReviewB => "Publicación B",
         I18nKey::ReviewMaster => "Registro principal",
         I18nKey::ReviewUseAsMaster => "Usar como principal",
         I18nKey::ReviewMerge => "Fusionar registros",
-        I18nKey::ReviewConfirmMerge => "Confirmar fusión",
-        I18nKey::ReviewMergeEffects => {
-            "Las etiquetas, carpetas, citas, notas y anotaciones se trasladan al registro principal. Las valoraciones y el estado de lectura siguen las reglas existentes. El duplicado pasa a la papelera de la biblioteca; los adjuntos no marcados se eliminarán."
-        }
-        I18nKey::ReviewMergeOmitted => {
-            "Estos adjuntos no marcados pasarán a la papelera del sistema y sus registros se eliminarán:"
-        }
-        I18nKey::ReviewMergeKeepAll => "Se conservarán todos los adjuntos",
         I18nKey::ReviewMergePartial => {
             "Es posible que algunas operaciones hayan terminado. No hay reversión ni reintento automático. Cierre esta vista, revise la biblioteca y vuelva a buscar duplicados."
         }
         I18nKey::ReviewMergeChanged => {
-            "No se pudieron verificar los registros o los adjuntos seleccionados. Recargue y revise antes de confirmar. La fusión no ha comenzado."
+            "No se pudieron verificar los registros o los adjuntos seleccionados. Recargue y revise antes de volver a intentarlo. La fusión no ha comenzado."
         }
         I18nKey::ReviewReload => "Recargar",
         I18nKey::ReviewMergeFailure => "Fusión incompleta. Etapa fallida:",
@@ -79,10 +68,8 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ReviewUntitled => "Sin título",
         I18nKey::ReviewEmpty => "Ninguno",
         I18nKey::ReviewOnlyDifferences => "Solo diferencias",
-        I18nKey::ReviewPreviewUnavailable => "La vista previa aún no está disponible",
         I18nKey::ReviewMetadata => "Comparación de metadatos",
         I18nKey::ReviewPending => "Pendiente",
-        I18nKey::ReviewComplete => "Se han completado todas las comparaciones de esta sesión",
         I18nKey::ReviewSaveFailed => {
             "No se pudo guardar. Sus elecciones se conservan. Revise el registro antes de volver a intentarlo."
         }
@@ -549,9 +536,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DataConsistentMsg => {
             "Los metadatos obtenidos son idénticos a los datos locales. No es necesario fusionar."
         }
-        I18nKey::LiteratureMergedMsg => {
-            "El duplicado de \"{}\" es idéntico a la literatura principal y se ha movido a la papelera."
-        }
+        I18nKey::LiteratureMergedMsg => "\"{}\" se fusionó.",
 
         // Fetch Error Tips
         I18nKey::FetchFailedArxiv => {

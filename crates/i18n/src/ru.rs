@@ -34,26 +34,17 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ReviewMergeBusy => {
             "Объединение уже выполняется в фоне. Дождитесь завершения и перезагрузите данные."
         }
-        I18nKey::ReviewMergeAcknowledged => "Подтверждаю указанные действия объединения и удаления",
         I18nKey::ReviewDuplicate => "Объединение дубликатов",
         I18nKey::ReviewA => "Публикация A",
         I18nKey::ReviewB => "Публикация B",
         I18nKey::ReviewMaster => "Основная запись",
         I18nKey::ReviewUseAsMaster => "Сделать основной",
         I18nKey::ReviewMerge => "Объединить записи",
-        I18nKey::ReviewConfirmMerge => "Подтвердить объединение",
-        I18nKey::ReviewMergeEffects => {
-            "Метки, папки, ссылки, заметки и аннотации переносятся в основную запись. Рейтинг и статус чтения следуют существующим правилам. Дубликат перемещается в корзину библиотеки, а невыбранные вложения удаляются."
-        }
-        I18nKey::ReviewMergeOmitted => {
-            "Эти невыбранные вложения будут перемещены в системную корзину, а их записи удалены:"
-        }
-        I18nKey::ReviewMergeKeepAll => "Все вложения будут сохранены",
         I18nKey::ReviewMergePartial => {
             "Некоторые операции могли завершиться. Автоматического отката и повтора нет. Закройте окно, проверьте библиотеку и повторите поиск дубликатов."
         }
         I18nKey::ReviewMergeChanged => {
-            "Не удалось проверить записи или выбор вложений. Перезагрузите и проверьте данные перед подтверждением. Объединение не начато."
+            "Не удалось проверить записи или выбор вложений. Перезагрузите и проверьте данные перед повторной попыткой. Объединение не начато."
         }
         I18nKey::ReviewReload => "Перезагрузить",
         I18nKey::ReviewMergeFailure => "Объединение не завершено. Этап сбоя:",
@@ -77,10 +68,8 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ReviewUntitled => "Без названия",
         I18nKey::ReviewEmpty => "Нет",
         I18nKey::ReviewOnlyDifferences => "Только различия",
-        I18nKey::ReviewPreviewUnavailable => "Предпросмотр пока недоступен",
         I18nKey::ReviewMetadata => "Сравнение метаданных",
         I18nKey::ReviewPending => "Ожидает обработки",
-        I18nKey::ReviewComplete => "Все сравнения в этом сеансе завершены",
         I18nKey::ReviewSaveFailed => {
             "Не удалось сохранить. Выбор сохранён. Проверьте журнал перед повторной попыткой."
         }
@@ -540,9 +529,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DataConsistentMsg => {
             "Полученные метаданные полностью совпадают с локальными данными. Слияние не требуется."
         }
-        I18nKey::LiteratureMergedMsg => {
-            "Дубликат \"{}\" идентичен основной записи и перемещён в корзину."
-        }
+        I18nKey::LiteratureMergedMsg => "Запись \"{}\" объединена.",
 
         // Fetch Error Tips
         I18nKey::FetchFailedArxiv => {

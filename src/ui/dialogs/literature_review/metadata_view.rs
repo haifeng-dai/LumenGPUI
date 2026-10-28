@@ -1,8 +1,11 @@
 use super::fields::ComparisonField;
-use super::{fields, list, metadata, open_review_dialog, review_frame};
-use gpui::{App, ScrollHandle, SharedString, Window, div, prelude::*};
+use super::{
+    attachment_badge, fields, is_pdf_attachment, list, metadata, open_review_dialog, review_frame,
+};
+use crate::ui::views::main_window::MainWindow;
+use gpui::{App, ScrollHandle, SharedString, WeakEntity, Window, div, prelude::*};
 use gpui_component::{
-    ActiveTheme, Disableable,
+    ActiveTheme, Disableable, WindowExt,
     button::{Button, ButtonVariants},
     h_flex, v_flex,
 };
@@ -21,6 +24,7 @@ struct MetadataItem {
 /// A session owns presentation and selections, not a new synchronization workflow.
 struct MetadataReview {
     app: Arc<MainApp>,
+    main_window: WeakEntity<MainWindow>,
     items: Vec<MetadataItem>,
     selected: Option<String>,
     only_differences: bool,
@@ -30,6 +34,7 @@ struct MetadataReview {
 
 pub(crate) fn open_metadata_review(
     app: Arc<MainApp>,
+    main_window: WeakEntity<MainWindow>,
     pairs: Vec<(Arc<Literature>, Literature)>,
     window: &mut Window,
     cx: &mut App,
@@ -61,6 +66,7 @@ pub(crate) fn open_metadata_review(
     }
     let view = cx.new(|_| MetadataReview {
         app,
+        main_window,
         items,
         selected: None,
         only_differences: true,
@@ -71,20 +77,21 @@ pub(crate) fn open_metadata_review(
 }
 
 impl MetadataReview {
-    fn remove_current(&mut self, cx: &mut Context<Self>) {
+    fn remove_current(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some(id) = self.selected.take() {
             self.items.retain(|item| item.left.id != id);
         }
         cx.notify();
+        self.items.is_empty()
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    fn save(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(item) = self
             .items
             .iter_mut()
             .find(|item| Some(&item.left.id) == self.selected.as_ref())
         else {
-            return;
+            return false;
         };
         let merged = metadata::apply(&item.left, &item.right, &item.fields);
         match self.app.update_literature(merged) {
@@ -94,6 +101,7 @@ impl MetadataReview {
                 item.error =
                     Some(t(I18nKey::ReviewSaveFailed, self.app.current_language()).to_string());
                 cx.notify();
+                false
             }
         }
     }
@@ -107,9 +115,6 @@ impl MetadataReview {
             .overflow_y_scroll()
             .track_scroll(&self.list_scroll)
             .gap_3()
-            .when(self.items.is_empty(), |el| {
-                el.child(div().py_8().child(t(I18nKey::ReviewComplete, lang)))
-            })
             .children(self.items.iter().map(|item| {
                 let id = item.left.id.clone();
                 let weak = weak.clone();
@@ -257,33 +262,44 @@ impl MetadataReview {
                                     .child(h_flex().gap_3().items_start().children(
                                         [&*item.left, &item.right].into_iter().enumerate().map(
                                             |(side, lit)| {
+                                                let labels = models::Attachment::compute_labels(&lit.attachments);
                                                 v_flex()
                                                     .flex_1()
                                                     .min_w_0()
                                                     .gap_2()
-                                                    .children(lit.attachments.iter().map(
-                                                        |attachment| {
-                                                            div()
-                                                                .text_sm()
-                                                                .child(attachment.file_name.clone())
-                                                        },
-                                                    ))
                                                     .child(
-                                                        Button::new(SharedString::from(format!(
-                                                            "review-pdf-{side}"
-                                                        )))
-                                                        .label("PDF")
-                                                        .disabled(true),
+                                                        h_flex().flex_wrap().gap_2().children(lit.attachments
+                                                            .iter()
+                                                            .filter(|attachment| !attachment.is_deleted)
+                                                            .map(|attachment| {
+                                                                let local_attachment = item.left.attachments.iter().find(|local| {
+                                                                    !local.is_deleted && local.id == attachment.id
+                                                                });
+                                                                let can_preview = local_attachment.is_some_and(is_pdf_attachment);
+                                                                let main_window = self.main_window.clone();
+                                                                let literature = item.left.clone();
+                                                                let attachment_id = attachment.id.clone();
+                                                                let label = labels.get(&attachment_id).cloned().unwrap_or_else(|| "FILE".into());
+                                                                attachment_badge(label, &theme)
+                                                                    .id(SharedString::from(format!("review-pdf-{side}-{attachment_id}")))
+                                                                    .when(can_preview, |badge| {
+                                                                        badge.cursor_pointer().on_click(move |_, _, cx| {
+                                                                            if let Some(main_window) = main_window.upgrade() {
+                                                                                main_window.update(cx, |main, cx| {
+                                                                                    main.open_pdf_preview_with_attachment(
+                                                                                        literature.clone(),
+                                                                                        attachment_id.clone(),
+                                                                                        cx,
+                                                                                    );
+                                                                                });
+                                                                            }
+                                                                        })
+                                                                    })
+                                                            })),
                                                     )
                                             },
                                         ),
                                     ))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(t(I18nKey::ReviewPreviewUnavailable, lang)),
-                                    ),
                             )
                         },
                     ),
@@ -296,7 +312,11 @@ impl MetadataReview {
                         Button::new("review-skip")
                             .ghost()
                             .label(t(I18nKey::ReviewSkip, lang))
-                            .on_click(cx.listener(|view, _, _, cx| view.remove_current(cx))),
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                if view.remove_current(cx) {
+                                    window.close_dialog(cx);
+                                }
+                            })),
                     )
                     .child(
                         Button::new("review-save")
@@ -308,7 +328,11 @@ impl MetadataReview {
                                     .iter()
                                     .any(|field| field.different && field.choice == Some(true)),
                             )
-                            .on_click(cx.listener(|view, _, _, cx| view.save(cx))),
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                if view.save(cx) {
+                                    window.close_dialog(cx);
+                                }
+                            })),
                     ),
             )
             .into_any_element()
@@ -326,6 +350,6 @@ impl Render for MetadataReview {
             Some(item) => self.render_detail(item, lang, cx),
             None => self.render_list(lang, cx),
         };
-        review_frame(content, lang, window)
+        review_frame(content, None, lang, window)
     }
 }

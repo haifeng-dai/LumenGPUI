@@ -1,8 +1,11 @@
 mod view;
 
-use super::{fields::ComparisonField, metadata, open_review_dialog};
+use super::{
+    attachment_badge, fields::ComparisonField, is_pdf_attachment, metadata, open_review_dialog,
+};
 use crate::ui::views::main_window::MainWindow;
-use gpui::{App, ScrollHandle, WeakEntity, Window, prelude::*};
+use gpui::{AnyWindowHandle, App, ScrollHandle, WeakEntity, Window, prelude::*};
+use gpui_component::WindowExt;
 use i18n::{I18nKey, Language, t, tf};
 use models::Literature;
 use services::app::{LiteratureMergeFailure, LiteratureMergeStage, MainApp};
@@ -14,8 +17,6 @@ struct Pair {
     fields: Vec<ComparisonField>,
     master_right: bool,
     keep: HashSet<String>,
-    confirming: bool,
-    acknowledged: bool,
 }
 
 impl Pair {
@@ -34,8 +35,6 @@ impl Pair {
             fields,
             master_right: false,
             keep,
-            confirming: false,
-            acknowledged: false,
         }
     }
 
@@ -73,6 +72,7 @@ impl Group {
 struct DuplicateReview {
     app: Arc<MainApp>,
     main_window: WeakEntity<MainWindow>,
+    window_handle: AnyWindowHandle,
     groups: Vec<Group>,
     scanning: bool,
     no_duplicates_found: bool,
@@ -90,9 +90,11 @@ pub(crate) fn open_duplicate_review(
     cx: &mut App,
 ) {
     let lang = app.current_language();
+    let window_handle = window.window_handle();
     let view = cx.new(|_| DuplicateReview {
         app,
         main_window,
+        window_handle,
         groups: Vec::new(),
         scanning: true,
         no_duplicates_found: false,
@@ -174,21 +176,17 @@ impl DuplicateReview {
         if group.blocked() || group.error.is_some() {
             return;
         }
-        let Some(pair) = group
-            .pair
-            .as_mut()
-            .filter(|p| p.confirming && p.acknowledged)
-        else {
+        let Some(pair) = group.pair.as_mut() else {
             return;
         };
         let (master, source) = pair.master_and_source();
         let merged = metadata::apply_to(master, &pair.left, &pair.right, &pair.fields);
         let (master, source, keep) = (master.clone(), source.clone(), pair.keep.clone());
-        pair.confirming = false;
         let id = group.id.clone();
         self.running = Some(id.clone());
         let app = self.app.clone();
         let lang = app.current_language();
+        let window_handle = self.window_handle;
         cx.notify();
         cx.spawn(async move |view, cx| {
             // Domain work completes independently of whether this view stays open.
@@ -216,28 +214,37 @@ impl DuplicateReview {
                     failure_text(*error, lang),
                 ),
             };
-            let _ = view.update(cx, |view, cx| {
-                view.running = None;
-                if let Some(group) = view.groups.iter_mut().find(|g| g.id == id) {
-                    match result {
-                        Ok(merged) => group.advance(merged, &source_id),
-                        Err(error) => group.error = Some(error),
+            let succeeded = result.is_ok();
+            let should_close = view
+                .update(cx, |view, cx| {
+                    view.running = None;
+                    if let Some(group) = view.groups.iter_mut().find(|g| g.id == id) {
+                        match result {
+                            Ok(merged) => group.advance(merged, &source_id),
+                            Err(error) => group.error = Some(error),
+                        }
                     }
+                    view.groups.retain(|g| g.members.len() >= 2);
+                    if !view
+                        .groups
+                        .iter()
+                        .any(|g| Some(&g.id) == view.selected.as_ref())
+                    {
+                        view.selected = None;
+                    }
+                    if let Some(id) = view.selected.clone() {
+                        view.prepare_pair(&id, cx);
+                    }
+                    cx.notify();
+                    succeeded && view.groups.is_empty() && !view.no_duplicates_found
+                })
+                .unwrap_or(false);
+            cx.update(|cx| {
+                if should_close {
+                    let _ = window_handle.update(cx, |_, window, cx| window.close_dialog(cx));
                 }
-                view.groups.retain(|g| g.members.len() >= 2);
-                if !view
-                    .groups
-                    .iter()
-                    .any(|g| Some(&g.id) == view.selected.as_ref())
-                {
-                    view.selected = None;
-                }
-                if let Some(id) = view.selected.clone() {
-                    view.prepare_pair(&id, cx);
-                }
-                cx.notify();
+                crate::ui::notification::show_notification(message.0, message.1, cx);
             });
-            cx.update(|cx| crate::ui::notification::show_notification(message.0, message.1, cx));
         })
         .detach();
     }
@@ -255,8 +262,6 @@ impl DuplicateReview {
             && let Some(pair) = &mut group.pair
         {
             edit(pair);
-            pair.confirming = false;
-            pair.acknowledged = false;
             cx.notify();
         }
     }
@@ -338,7 +343,6 @@ mod tests {
         }
         let mut pair = Pair::new(a, b, Language::En);
         assert_eq!(pair.keep.len(), 2);
-        assert!(!pair.confirming && !pair.acknowledged);
         pair.master_right = true;
         let (master, source) = pair.master_and_source();
         assert_eq!(master.id, pair.right.id);

@@ -34,23 +34,12 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ReviewMergeBusy => {
             "Eine Zusammenführung läuft bereits im Hintergrund. Warten Sie auf den Abschluss und laden Sie dann neu."
         }
-        I18nKey::ReviewMergeAcknowledged => {
-            "Ich bestätige die oben genannten Zusammenführungs- und Löschaktionen"
-        }
         I18nKey::ReviewDuplicate => "Duplikate zusammenführen",
         I18nKey::ReviewA => "Publikation A",
         I18nKey::ReviewB => "Publikation B",
         I18nKey::ReviewMaster => "Haupteintrag",
         I18nKey::ReviewUseAsMaster => "Als Haupteintrag verwenden",
         I18nKey::ReviewMerge => "Einträge zusammenführen",
-        I18nKey::ReviewConfirmMerge => "Zusammenführung bestätigen",
-        I18nKey::ReviewMergeEffects => {
-            "Tags, Ordner, Zitate, Notizen und Anmerkungen werden zum Haupteintrag übertragen. Bewertung und Lesestatus folgen den bisherigen Regeln. Das Duplikat wandert in den Bibliothekspapierkorb; nicht ausgewählte Anhänge werden gelöscht."
-        }
-        I18nKey::ReviewMergeOmitted => {
-            "Diese nicht ausgewählten Anhänge werden in den Systempapierkorb verschoben und ihre Einträge gelöscht:"
-        }
-        I18nKey::ReviewMergeKeepAll => "Alle Anhänge werden behalten",
         I18nKey::ReviewMergePartial => {
             "Einige Vorgänge können bereits abgeschlossen sein. Es gibt kein automatisches Zurücksetzen oder Wiederholen. Schließen Sie die Ansicht, prüfen Sie die Bibliothek und suchen Sie erneut nach Duplikaten."
         }
@@ -79,10 +68,8 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ReviewUntitled => "Ohne Titel",
         I18nKey::ReviewEmpty => "Keine",
         I18nKey::ReviewOnlyDifferences => "Nur Unterschiede",
-        I18nKey::ReviewPreviewUnavailable => "Vorschau noch nicht verfügbar",
         I18nKey::ReviewMetadata => "Metadatenvergleich",
         I18nKey::ReviewPending => "Ausstehend",
-        I18nKey::ReviewComplete => "Alle Vergleiche dieser Sitzung sind abgeschlossen",
         I18nKey::ReviewSaveFailed => {
             "Speichern fehlgeschlagen. Ihre Auswahl bleibt erhalten. Prüfen Sie das Protokoll vor einem erneuten Versuch."
         }
@@ -547,9 +534,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DataConsistentMsg => {
             "Die abgerufenen Metadaten sind identisch mit den lokalen Daten. Keine Zusammenführung erforderlich."
         }
-        I18nKey::LiteratureMergedMsg => {
-            "Das Duplikat von \"{}\" ist identisch mit der Hauptliteratur und wurde in den Papierkorb verschoben."
-        }
+        I18nKey::LiteratureMergedMsg => "\"{}\" wurde zusammengeführt.",
 
         // Fetch Error Tips
         I18nKey::FetchFailedArxiv => {

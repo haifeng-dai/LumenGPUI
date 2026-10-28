@@ -34,21 +34,12 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ReviewMergeBusy => {
             "別の文献統合がバックグラウンドで実行中です。完了後に再読み込みしてください。"
         }
-        I18nKey::ReviewMergeAcknowledged => "上記の統合と削除の操作を確認しました",
         I18nKey::ReviewDuplicate => "重複文献の統合",
         I18nKey::ReviewA => "文献 A",
         I18nKey::ReviewB => "文献 B",
         I18nKey::ReviewMaster => "主文献",
         I18nKey::ReviewUseAsMaster => "主文献にする",
         I18nKey::ReviewMerge => "選択した文献を統合",
-        I18nKey::ReviewConfirmMerge => "統合を確定",
-        I18nKey::ReviewMergeEffects => {
-            "タグ、フォルダー、引用、ノート、注釈を主文献へ移します。評価と読書状態は既存の統合規則に従います。重複文献はライブラリのゴミ箱へ移動し、未選択の添付ファイルは削除されます。"
-        }
-        I18nKey::ReviewMergeOmitted => {
-            "次の未選択の添付ファイルはシステムのゴミ箱へ移動し、添付記録は削除されます："
-        }
-        I18nKey::ReviewMergeKeepAll => "すべての添付ファイルを保持します",
         I18nKey::ReviewMergePartial => {
             "一部の操作は完了している可能性があります。自動で元に戻したり再試行したりしません。画面を閉じてライブラリを確認し、再度重複を検索してください。"
         }
@@ -77,10 +68,8 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ReviewUntitled => "無題",
         I18nKey::ReviewEmpty => "なし",
         I18nKey::ReviewOnlyDifferences => "相違点のみ",
-        I18nKey::ReviewPreviewUnavailable => "プレビューは未対応です",
         I18nKey::ReviewMetadata => "メタデータ比較",
         I18nKey::ReviewPending => "未処理",
-        I18nKey::ReviewComplete => "今回の比較はすべて処理済みです",
         I18nKey::ReviewSaveFailed => {
             "保存できませんでした。選択は保持されています。ログを確認して再試行してください。"
         }
@@ -536,9 +525,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DataConsistentMsg => {
             "取得したメタデータはローカルデータと完全に一致しています。マージは不要です。"
         }
-        I18nKey::LiteratureMergedMsg => {
-            "「{}」の複製は主文献と同一であり、自動的にゴミ箱に移動されました。"
-        }
+        I18nKey::LiteratureMergedMsg => "「{}」を統合しました。",
 
         // Fetch Error Tips
         I18nKey::FetchFailedArxiv => {

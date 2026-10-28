@@ -5,7 +5,6 @@ use gpui::{Context, Entity, FocusHandle, Focusable, SharedString, Window, div, r
 use gpui_component::{
     ActiveTheme, Sizable, button::Button, button::ButtonVariants, h_flex, v_flex,
 };
-use i18n::{I18nKey, t};
 use models::Literature;
 use services::app::MainApp;
 use services::pdf::PdfService;
@@ -120,11 +119,6 @@ impl Render for PdfPreviewWindow {
                             .ghost()
                             .icon(IconName::Close)
                             .small()
-                            .label(t(
-                                I18nKey::Close,
-                                cx.global::<crate::app_state::config::ConfigStore>()
-                                    .current_language(),
-                            ))
                             .on_click(|_, window, _| window.remove_window()),
                     ),
             )

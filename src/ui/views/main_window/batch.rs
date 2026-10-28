@@ -118,6 +118,7 @@ impl super::MainWindow {
                         this.loading_modal = None;
                         crate::ui::dialogs::literature_review::open_metadata_review(
                             this.app.clone(),
+                            cx.entity().downgrade(),
                             results,
                             window,
                             cx,

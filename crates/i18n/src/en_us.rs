@@ -34,26 +34,17 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ReviewMergeBusy => {
             "A literature merge is already running in the background. Wait for it to finish, then reload."
         }
-        I18nKey::ReviewMergeAcknowledged => "I confirm the merge and deletion actions above",
         I18nKey::ReviewDuplicate => "Duplicate merge",
         I18nKey::ReviewA => "Literature A",
         I18nKey::ReviewB => "Literature B",
         I18nKey::ReviewMaster => "Primary record",
         I18nKey::ReviewUseAsMaster => "Use as primary",
         I18nKey::ReviewMerge => "Merge selected records",
-        I18nKey::ReviewConfirmMerge => "Confirm merge",
-        I18nKey::ReviewMergeEffects => {
-            "Tags, folders, citations, notes and annotations move to the primary record. Ratings and reading status follow the existing merge rules. The duplicate moves to the library trash; unchecked attachments will be deleted."
-        }
-        I18nKey::ReviewMergeOmitted => {
-            "These unchecked attachments will move to the system trash and their attachment records will be deleted:"
-        }
-        I18nKey::ReviewMergeKeepAll => "All attachments will be kept",
         I18nKey::ReviewMergePartial => {
             "Some operations may have completed. There is no automatic rollback or retry. Close this view, inspect the library, then scan for duplicates again."
         }
         I18nKey::ReviewMergeChanged => {
-            "The current records or attachment choices could not be verified. Reload and review before confirming again. The merge has not started."
+            "The current records or attachment choices could not be verified. Reload and review before trying again. The merge has not started."
         }
         I18nKey::ReviewReload => "Reload",
         I18nKey::ReviewMergeFailure => "Merge incomplete. Failed stage:",
@@ -77,10 +68,8 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ReviewUntitled => "Untitled",
         I18nKey::ReviewEmpty => "None",
         I18nKey::ReviewOnlyDifferences => "Differences only",
-        I18nKey::ReviewPreviewUnavailable => "Preview is not available yet",
         I18nKey::ReviewMetadata => "Metadata comparison",
         I18nKey::ReviewPending => "Pending",
-        I18nKey::ReviewComplete => "All comparisons in this session are complete",
         I18nKey::ReviewSaveFailed => {
             "Could not save. Your choices are retained. Check the log before retrying."
         }
@@ -543,9 +532,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DataConsistentMsg => {
             "The fetched metadata is identical to the local data; no merge is required."
         }
-        I18nKey::LiteratureMergedMsg => {
-            "The duplicate of \"{}\" is identical to the main literature and has been moved to trash."
-        }
+        I18nKey::LiteratureMergedMsg => "\"{}\" was merged.",
 
         // Fetch Error Tips
         I18nKey::FetchFailedArxiv => {

@@ -34,21 +34,12 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ReviewMergeBusy => {
             "다른 문헌 병합이 백그라운드에서 실행 중입니다. 완료 후 다시 불러오세요."
         }
-        I18nKey::ReviewMergeAcknowledged => "위의 병합 및 삭제 작업을 확인했습니다",
         I18nKey::ReviewDuplicate => "중복 문헌 병합",
         I18nKey::ReviewA => "문헌 A",
         I18nKey::ReviewB => "문헌 B",
         I18nKey::ReviewMaster => "기본 문헌",
         I18nKey::ReviewUseAsMaster => "기본 문헌으로 선택",
         I18nKey::ReviewMerge => "선택한 문헌 병합",
-        I18nKey::ReviewConfirmMerge => "병합 확인",
-        I18nKey::ReviewMergeEffects => {
-            "태그, 폴더, 인용, 노트 및 주석을 기본 문헌으로 옮깁니다. 평점과 읽기 상태는 기존 병합 규칙을 따릅니다. 중복 문헌은 라이브러리 휴지통으로 이동하며 선택하지 않은 첨부 파일은 삭제됩니다."
-        }
-        I18nKey::ReviewMergeOmitted => {
-            "선택하지 않은 다음 첨부 파일은 시스템 휴지통으로 이동하고 첨부 기록이 삭제됩니다:"
-        }
-        I18nKey::ReviewMergeKeepAll => "모든 첨부 파일을 유지합니다",
         I18nKey::ReviewMergePartial => {
             "일부 작업이 완료되었을 수 있습니다. 자동 복원이나 재시도는 없습니다. 창을 닫고 라이브러리를 확인한 후 중복 검색을 다시 실행하세요."
         }
@@ -75,10 +66,8 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ReviewUntitled => "제목 없음",
         I18nKey::ReviewEmpty => "없음",
         I18nKey::ReviewOnlyDifferences => "차이만 표시",
-        I18nKey::ReviewPreviewUnavailable => "미리보기는 아직 지원되지 않습니다",
         I18nKey::ReviewMetadata => "메타데이터 비교",
         I18nKey::ReviewPending => "대기 중",
-        I18nKey::ReviewComplete => "이번 비교 처리가 모두 완료되었습니다",
         I18nKey::ReviewSaveFailed => {
             "저장하지 못했습니다. 선택은 유지됩니다. 로그를 확인한 후 다시 시도하세요."
         }
@@ -524,9 +513,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DataConsistentMsg => {
             "가져온 메타데이터가 로컬 데이터와 완전히 일치합니다. 병합이 필요하지 않습니다."
         }
-        I18nKey::LiteratureMergedMsg => {
-            "\"{}\"의 복사본이 원본 문헌과 동일하여 휴지통으로 이동되었습니다."
-        }
+        I18nKey::LiteratureMergedMsg => "\"{}\" 문헌을 병합했습니다.",
 
         // Fetch Error Tips
         I18nKey::FetchFailedArxiv => {

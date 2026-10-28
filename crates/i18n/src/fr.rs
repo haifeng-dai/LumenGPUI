@@ -34,28 +34,17 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ReviewMergeBusy => {
             "Une fusion est déjà en cours en arrière-plan. Attendez sa fin, puis rechargez."
         }
-        I18nKey::ReviewMergeAcknowledged => {
-            "Je confirme les opérations de fusion et de suppression ci-dessus"
-        }
         I18nKey::ReviewDuplicate => "Fusion des doublons",
         I18nKey::ReviewA => "Publication A",
         I18nKey::ReviewB => "Publication B",
         I18nKey::ReviewMaster => "Notice principale",
         I18nKey::ReviewUseAsMaster => "Définir comme principale",
         I18nKey::ReviewMerge => "Fusionner les notices",
-        I18nKey::ReviewConfirmMerge => "Confirmer la fusion",
-        I18nKey::ReviewMergeEffects => {
-            "Étiquettes, dossiers, citations, notes et annotations sont transférés vers la notice principale. Les évaluations et états de lecture suivent les règles existantes. Le doublon est placé dans la corbeille de la bibliothèque ; les pièces jointes non cochées seront supprimées."
-        }
-        I18nKey::ReviewMergeOmitted => {
-            "Ces pièces jointes non cochées seront placées dans la corbeille du système et leurs notices supprimées :"
-        }
-        I18nKey::ReviewMergeKeepAll => "Toutes les pièces jointes seront conservées",
         I18nKey::ReviewMergePartial => {
             "Certaines opérations ont pu aboutir. Aucun retour arrière ni nouvel essai automatique. Fermez cette vue, vérifiez la bibliothèque, puis relancez la recherche de doublons."
         }
         I18nKey::ReviewMergeChanged => {
-            "Impossible de vérifier les notices ou les pièces jointes sélectionnées. Rechargez et vérifiez avant de confirmer. La fusion n’a pas commencé."
+            "Impossible de vérifier les notices ou les pièces jointes sélectionnées. Rechargez et vérifiez avant de réessayer. La fusion n’a pas commencé."
         }
         I18nKey::ReviewReload => "Recharger",
         I18nKey::ReviewMergeFailure => "Fusion incomplète. Étape en échec :",
@@ -79,10 +68,8 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ReviewUntitled => "Sans titre",
         I18nKey::ReviewEmpty => "Aucun",
         I18nKey::ReviewOnlyDifferences => "Différences uniquement",
-        I18nKey::ReviewPreviewUnavailable => "Aperçu pas encore disponible",
         I18nKey::ReviewMetadata => "Comparaison des métadonnées",
         I18nKey::ReviewPending => "En attente",
-        I18nKey::ReviewComplete => "Toutes les comparaisons de cette session sont terminées",
         I18nKey::ReviewSaveFailed => {
             "Enregistrement impossible. Vos choix sont conservés. Consultez le journal avant de réessayer."
         }
@@ -549,9 +536,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::DataConsistentMsg => {
             "Les métadonnées récupérées sont identiques aux données locales. Aucune fusion nécessaire."
         }
-        I18nKey::LiteratureMergedMsg => {
-            "Le doublon de \"{}\" est identique à la littérature principale et a été déplacé vers la corbeille."
-        }
+        I18nKey::LiteratureMergedMsg => "\"{}\" a été fusionné.",
 
         // Fetch Error Tips
         I18nKey::FetchFailedArxiv => {

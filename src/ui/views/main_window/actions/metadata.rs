@@ -13,7 +13,13 @@ impl super::super::MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        open_metadata_review(self.app.clone(), vec![(original, new_lit)], window, cx);
+        open_metadata_review(
+            self.app.clone(),
+            cx.entity().downgrade(),
+            vec![(original, new_lit)],
+            window,
+            cx,
+        );
     }
 
     pub fn open_tag_selector(
