@@ -60,16 +60,4 @@ impl ThemeLoader {
         names.sort();
         names
     }
-
-    /// 热重载单个主题文件。
-    pub fn reload_theme_from_file(&mut self, path: &Path) -> Result<()> {
-        if path.extension().and_then(|s| s.to_str()) == Some("json") {
-            let content = fs::read_to_string(path)?;
-            if let Ok(scheme) = serde_json::from_str::<ThemeScheme>(&content) {
-                info!("热加载主题: {}", scheme.name);
-                self.themes.insert(scheme.name.clone(), scheme);
-            }
-        }
-        Ok(())
-    }
 }

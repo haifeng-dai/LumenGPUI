@@ -13,7 +13,7 @@ use file::{
 };
 use models::file_sync::{
     AttachmentFileBaseline, AttachmentFileConflict, AttachmentFileGuard, AttachmentFileProblem,
-    AttachmentFileProblemKind, AttachmentPendingDownload, AttachmentSyncSnapshot,
+    AttachmentFileProblemKind, AttachmentPendingDownload, AttachmentSyncSnapshot, LocalFileCache,
     WebDavSetupDirection,
 };
 use sha2::{Digest, Sha256};
@@ -64,6 +64,7 @@ enum FileActionPlan {
         object_key: String,
         target_file_name: String,
         expected_local_hash: Option<String>,
+        local_file_cache: Option<LocalFileCache>,
         adopt_baseline: bool,
     },
     /// 软删除且远端对象存在：条件删除远端对象（FILE-003）
@@ -93,6 +94,7 @@ enum FileActionPlan {
     /// 状态完全一致且 Baseline 匹配：跳过
     Skip {
         attachment_id: String,
+        local_file_cache: Option<LocalFileCache>,
     },
     /// 远端与本地散列冲突
     FileConflict {
@@ -392,10 +394,8 @@ impl FileSyncService {
                     let hash_before = compute_file_hash(&path)?;
                     let remote_version =
                         backend.overwrite_object(key.clone(), path.clone()).await?;
-                    if compute_file_hash(&path)? != hash_before {
-                        anyhow::bail!(SyncError::LocalChanged);
-                    }
-                    self.db.apply_prepared_attachment_success(
+                    commit_attachment_success(
+                        &self.db,
                         &target_fingerprint,
                         &key,
                         &remote_version,
@@ -406,6 +406,7 @@ impl FileSyncService {
                             version: snapshot.version,
                             file_path: snapshot.file_path.clone(),
                         },
+                        true,
                     )?;
                 }
             }
@@ -561,16 +562,15 @@ impl FileSyncService {
             UpdateObjectResult::Unsupported => anyhow::bail!(SyncError::Unsupported),
             _ => anyhow::bail!(SyncError::OperationFailed),
         };
-        if compute_file_hash(&path)? != local_hash {
-            anyhow::bail!(SyncError::LocalChanged);
-        }
-        self.db.apply_prepared_attachment_success(
+        commit_attachment_success(
+            &self.db,
             target_fingerprint,
             &conflict.object_key,
             &new_remote_version,
             &local_hash,
             &attachment.file_path,
             &attachment_guard(&attachment),
+            true,
         )?;
         super::landing::acknowledge_retained(&self.db, attachment_id, target_fingerprint)?;
         Ok(())
@@ -718,16 +718,15 @@ impl FileSyncService {
         };
         let _ = tokio::fs::remove_file(&temp).await;
         if remote_hash == local_hash {
-            if compute_file_hash(&path)? != local_hash {
-                anyhow::bail!(SyncError::LocalChanged);
-            }
-            self.db.apply_prepared_attachment_success(
+            commit_attachment_success(
+                &self.db,
                 target_fingerprint,
                 &conflict.object_key,
                 &remote_version,
                 &local_hash,
                 &attachment.file_path,
                 &attachment_guard(&attachment),
+                false,
             )?;
             super::landing::acknowledge_retained(&self.db, attachment_id, target_fingerprint)?;
             return Ok(true);
@@ -1144,7 +1143,8 @@ impl FileSyncService {
                         .await
                     {
                         Ok(UploadObjectResult::Created(remote_version)) => {
-                            match self.db.apply_prepared_attachment_success(
+                            match commit_attachment_success(
+                                &self.db,
                                 &target_fingerprint,
                                 &object_key,
                                 &remote_version,
@@ -1155,6 +1155,7 @@ impl FileSyncService {
                                     version: expected.version,
                                     file_path: expected.file_path.clone(),
                                 },
+                                true,
                             ) {
                                 Ok(()) => {
                                     super::landing::acknowledge_retained(
@@ -1163,6 +1164,15 @@ impl FileSyncService {
                                         &target_fingerprint,
                                     )?;
                                     uploaded += 1;
+                                }
+                                Err(e)
+                                    if e.downcast_ref::<SyncError>()
+                                        == Some(&SyncError::LocalChanged) =>
+                                {
+                                    warn!(
+                                        "存储管理: [UploadObject] 本地文件在上传过程中变化，不推进 baseline"
+                                    );
+                                    waiting += 1;
                                 }
                                 Err(e) => {
                                     error!(
@@ -1233,40 +1243,19 @@ impl FileSyncService {
                         .await
                     {
                         Ok(UpdateObjectResult::Updated(new_remote_version)) => {
-                            let hash_after = match compute_file_hash(&local_path) {
-                                Ok(h) => h,
-                                Err(e) => {
-                                    error!(
-                                        "存储管理: [UpdateObject] 上传后复核哈希失败 {}: {}",
-                                        record_context(),
-                                        error_message(&e)
-                                    );
-                                    failure.get_or_insert_with(|| {
-                                        super::error::failure("transfer", &anyhow::anyhow!(e))
-                                    });
-                                    failed += 1;
-                                    continue;
-                                }
-                            };
-                            if hash_after != hash_before {
-                                // 上传期间本地变化：不推进 baseline（远端字节可能是旧内容）
-                                warn!(
-                                    "存储管理: [UpdateObject] 本地文件在上传过程中变化，不推进 baseline"
-                                );
-                                waiting += 1;
-                                continue;
-                            }
-                            match self.db.apply_prepared_attachment_success(
+                            match commit_attachment_success(
+                                &self.db,
                                 &target_fingerprint,
                                 &object_key,
                                 &new_remote_version,
-                                &hash_after,
+                                &hash_before,
                                 &expected.file_path,
                                 &AttachmentFileGuard {
                                     attachment_id: expected.id.clone(),
                                     version: expected.version,
                                     file_path: expected.file_path.clone(),
                                 },
+                                true,
                             ) {
                                 Ok(()) => {
                                     super::landing::acknowledge_retained(
@@ -1275,6 +1264,15 @@ impl FileSyncService {
                                         &target_fingerprint,
                                     )?;
                                     uploaded += 1;
+                                }
+                                Err(e)
+                                    if e.downcast_ref::<SyncError>()
+                                        == Some(&SyncError::LocalChanged) =>
+                                {
+                                    warn!(
+                                        "存储管理: [UpdateObject] 本地文件在上传过程中变化，不推进 baseline"
+                                    );
+                                    waiting += 1;
                                 }
                                 Err(e) => {
                                     error!(
@@ -1338,6 +1336,7 @@ impl FileSyncService {
                     object_key,
                     target_file_name,
                     expected_local_hash,
+                    local_file_cache,
                     adopt_baseline,
                 } => {
                     // list 观察到的远端版本（本轮开始时）
@@ -1345,6 +1344,12 @@ impl FileSyncService {
                         remote_objects.get(&object_key).cloned().unwrap_or_default();
                     // 按需下载模式：仅登记而不实际写入文件
                     if self.is_on_demand() && !adopt_baseline {
+                        if let Some(cache) = &local_file_cache
+                            && !persist_planned_cache(&self.db, expected, cache)?
+                        {
+                            waiting += 1;
+                            continue;
+                        }
                         let pending = AttachmentPendingDownload {
                             attachment_id: attachment_id.clone(),
                             target_fingerprint: target_fingerprint.clone(),
@@ -1696,7 +1701,15 @@ impl FileSyncService {
                 FileActionPlan::MetadataConflict { .. } => {
                     waiting += 1;
                 }
-                FileActionPlan::Skip { .. } => {
+                FileActionPlan::Skip {
+                    local_file_cache, ..
+                } => {
+                    if let Some(cache) = local_file_cache
+                        && !persist_planned_cache(&self.db, expected, &cache)?
+                    {
+                        waiting += 1;
+                        continue;
+                    }
                     skipped += 1;
                 }
             }
@@ -1901,13 +1914,15 @@ impl FileSyncService {
 
                 if baseline.remote_version == remote_entry.remote_version {
                     let target_str = target_path.to_string_lossy().to_string();
-                    self.db.apply_prepared_attachment_success(
+                    commit_attachment_success(
+                        &self.db,
                         &target_fingerprint,
                         &object_key,
                         &remote_entry.remote_version,
                         &candidate_hash,
                         &target_str,
                         &attachment_guard(&att),
+                        false,
                     )?;
                     (self.notify_ui)();
                     return Ok(PreparedAttachment {
@@ -2172,6 +2187,113 @@ fn classify_local_file(path_ref: impl AsRef<Path>) -> LocalFileState {
     }
 }
 
+fn file_fingerprint(path: &Path) -> std::io::Result<(i64, i64, i64)> {
+    let metadata = std::fs::metadata(path)?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::other("附件不是普通文件"));
+    }
+    let modified = metadata
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| std::io::Error::other("附件修改时间早于 Unix epoch"))?;
+    let size =
+        i64::try_from(metadata.len()).map_err(|_| std::io::Error::other("附件大小超出范围"))?;
+    let seconds = i64::try_from(modified.as_secs())
+        .map_err(|_| std::io::Error::other("附件修改时间超出范围"))?;
+    Ok((size, seconds, i64::from(modified.subsec_nanos())))
+}
+
+fn persist_planned_cache(
+    db: &Database,
+    snapshot: &AttachmentSyncSnapshot,
+    cache: &LocalFileCache,
+) -> Result<bool> {
+    if !file_fingerprint(Path::new(&snapshot.file_path)).is_ok_and(|fingerprint| {
+        fingerprint == (cache.file_size, cache.modified_secs, cache.modified_nanos)
+    }) {
+        return Ok(false);
+    }
+    Ok(db.cache_attachment_local_file(
+        &snapshot.id,
+        snapshot.version,
+        &snapshot.file_path,
+        cache,
+    )?)
+}
+
+/// Commit only the hash of the file that was actually verified after transfer.
+pub(super) fn commit_attachment_success(
+    db: &Database,
+    target: &str,
+    object_key: &str,
+    remote_version: &str,
+    sha256: &str,
+    file_path: &str,
+    expected: &AttachmentFileGuard,
+    uploaded: bool,
+) -> Result<()> {
+    let path = Path::new(file_path);
+    let before = file_fingerprint(path).ok();
+    if compute_file_hash(path)? != sha256 {
+        anyhow::bail!(SyncError::LocalChanged);
+    }
+    let cache = match before {
+        Some(before) if file_fingerprint(path)? == before => Some(LocalFileCache {
+            file_size: before.0,
+            modified_secs: before.1,
+            modified_nanos: before.2,
+            sha256: sha256.to_string(),
+        }),
+        Some(_) => anyhow::bail!(SyncError::LocalChanged),
+        None => None,
+    };
+    db.apply_attachment_success(
+        target,
+        object_key,
+        remote_version,
+        sha256,
+        file_path,
+        expected,
+        cache.as_ref(),
+        if uploaded {
+            cache.as_ref().map(|entry| entry.file_size)
+        } else {
+            None
+        },
+    )?;
+    Ok(())
+}
+
+/// 指纹匹配时复用哈希；新计算的哈希仅在读取前后指纹一致时可缓存。
+fn local_file_hash(
+    snapshot: &AttachmentSyncSnapshot,
+) -> std::io::Result<(String, Option<LocalFileCache>)> {
+    let path = Path::new(&snapshot.file_path);
+    let before = match file_fingerprint(path) {
+        Ok(fingerprint) => fingerprint,
+        // 某些文件系统可能无法提供修改时间；不缓存，但仍按完整哈希检查。
+        Err(_) => return compute_file_hash(path).map(|hash| (hash, None)),
+    };
+    if let Some(cache) = &snapshot.local_file_cache
+        && before == (cache.file_size, cache.modified_secs, cache.modified_nanos)
+    {
+        return Ok((cache.sha256.clone(), None));
+    }
+    let sha256 = compute_file_hash(path)?;
+    if file_fingerprint(path)? != before {
+        return Err(std::io::Error::other("计算哈希时附件发生变化"));
+    }
+    Ok((
+        sha256.clone(),
+        Some(LocalFileCache {
+            file_size: before.0,
+            modified_secs: before.1,
+            modified_nanos: before.2,
+            sha256,
+        }),
+    ))
+}
+
 /// 按本地记录、文件基线和相关元数据冲突规划传输。
 fn plan_file_actions(
     snapshots: &[AttachmentSyncSnapshot],
@@ -2237,6 +2359,7 @@ fn plan_file_actions(
                         object_key,
                         target_file_name: snap.file_name.clone(),
                         expected_local_hash: None,
+                        local_file_cache: None,
                         adopt_baseline: false,
                     });
                 }
@@ -2259,12 +2382,12 @@ fn plan_file_actions(
                     // 本地存在、远端存在
                     if let Some(b) = baseline {
                         if b.remote_version == *remote_ver {
-                            // FILE-001: baseline 版本与远端一致时仍比较本地完整 SHA-256
-                            match compute_file_hash(std::path::Path::new(&snap.file_path)) {
-                                Ok(local_sha256) => {
+                            match local_file_hash(snap) {
+                                Ok((local_sha256, local_file_cache)) => {
                                     if local_sha256 == b.local_sha256 {
                                         plans.push(FileActionPlan::Skip {
                                             attachment_id: snap.id.clone(),
+                                            local_file_cache,
                                         });
                                     } else {
                                         plans.push(FileActionPlan::UpdateObject {
@@ -2287,8 +2410,8 @@ fn plan_file_actions(
                             }
                         } else {
                             // Baseline 版本不同于远端 → 比较本地哈希
-                            match compute_file_hash(std::path::Path::new(&snap.file_path)) {
-                                Ok(local_sha256) => {
+                            match local_file_hash(snap) {
+                                Ok((local_sha256, local_file_cache)) => {
                                     if local_sha256 == b.local_sha256 {
                                         // 本地未改动，安全下载
                                         plans.push(FileActionPlan::Download {
@@ -2296,6 +2419,7 @@ fn plan_file_actions(
                                             object_key,
                                             target_file_name: snap.file_name.clone(),
                                             expected_local_hash: Some(local_sha256),
+                                            local_file_cache,
                                             adopt_baseline: false,
                                         });
                                     } else {
@@ -2322,12 +2446,13 @@ fn plan_file_actions(
                     } else {
                         // 首次见库：本地普通文件与远端对象同时存在但无 baseline，
                         // 下载到临时文件做安全比较，绝不直接替换本地正式文件
-                        match compute_file_hash(Path::new(&snap.file_path)) {
-                            Ok(hash) => plans.push(FileActionPlan::Download {
+                        match local_file_hash(snap) {
+                            Ok((hash, _)) => plans.push(FileActionPlan::Download {
                                 attachment_id: snap.id.clone(),
                                 object_key,
                                 target_file_name: snap.file_name.clone(),
                                 expected_local_hash: Some(hash),
+                                local_file_cache: None,
                                 adopt_baseline: true,
                             }),
                             Err(_) => plans.push(FileActionPlan::UnknownVersionDivergence {
@@ -2599,6 +2724,7 @@ mod tests {
             is_deleted,
             file_path: file_path.to_string(),
             file_name: "paper.pdf".to_string(),
+            local_file_cache: None,
         }
     }
 
@@ -2617,7 +2743,26 @@ mod tests {
             is_deleted,
             file_path: file_path.to_string(),
             file_name: "paper.pdf".to_string(),
+            local_file_cache: None,
         }
+    }
+
+    #[test]
+    fn local_file_cache_is_reused_only_while_fingerprint_matches() {
+        let path = test_path("fingerprint-cache");
+        fs::write(&path, b"first").unwrap();
+        let mut snapshot = sample_snapshot("attachment", false, path.to_str().unwrap());
+        let (first_hash, cache) = local_file_hash(&snapshot).unwrap();
+        snapshot.local_file_cache = cache;
+        let (cached_hash, newly_computed) = local_file_hash(&snapshot).unwrap();
+        assert_eq!(cached_hash, first_hash);
+        assert!(newly_computed.is_none());
+
+        fs::write(&path, b"different length").unwrap();
+        let (changed_hash, new_cache) = local_file_hash(&snapshot).unwrap();
+        assert_ne!(changed_hash, first_hash);
+        assert!(new_cache.is_some());
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -2846,6 +2991,7 @@ mod tests {
                 object_key: obj_key,
                 target_file_name: "paper.pdf".to_string(),
                 expected_local_hash: Some(compute_file_hash(&tmp_file).unwrap()),
+                local_file_cache: None,
                 adopt_baseline: true,
             }]
         );
@@ -2879,6 +3025,7 @@ mod tests {
         remote_objects.insert(obj_key.clone(), "v2".to_string());
 
         let att = sample_snapshot(&att_uuid, false, &tmp_file.to_string_lossy());
+        let expected_cache = local_file_hash(&att).unwrap().1;
         let plans = plan_file_actions(
             &[att],
             &baselines,
@@ -2893,6 +3040,7 @@ mod tests {
                 object_key: obj_key,
                 target_file_name: "paper.pdf".to_string(),
                 expected_local_hash: Some(compute_file_hash(&tmp_file).unwrap()),
+                local_file_cache: expected_cache,
                 adopt_baseline: false,
             }]
         );
@@ -2984,6 +3132,7 @@ mod tests {
                 object_key: obj_key.clone(),
                 target_file_name: "paper.pdf".to_string(),
                 expected_local_hash: None,
+                local_file_cache: None,
                 adopt_baseline: false,
             }]
         );
@@ -3003,6 +3152,7 @@ mod tests {
                 object_key: obj_key.clone(),
                 target_file_name: "paper.pdf".to_string(),
                 expected_local_hash: Some(compute_file_hash(&tmp_file).unwrap()),
+                local_file_cache: None,
                 adopt_baseline: true,
             }]
         );
@@ -3081,6 +3231,7 @@ mod tests {
         /// 下载期间把该目录设为只读，模拟后续数据库写入失败
         readonly_dir: Mutex<Option<PathBuf>>,
         concurrent_write: Mutex<Option<(PathBuf, Vec<u8>)>>,
+        upload_write: Mutex<Option<Vec<u8>>>,
         /// FILE-002 测试：download 返回版本覆盖（模拟 list 后版本变化）
         download_version_override: Mutex<Option<String>>,
     }
@@ -3101,6 +3252,7 @@ mod tests {
                 corrupt_local_path: Mutex::new(None),
                 readonly_dir: Mutex::new(None),
                 concurrent_write: Mutex::new(None),
+                upload_write: Mutex::new(None),
                 download_version_override: Mutex::new(None),
             }
         }
@@ -3168,6 +3320,9 @@ mod tests {
                             content,
                             version: "uploaded-v1".to_string(),
                         });
+                        if let Some(bytes) = self.upload_write.lock().unwrap().take() {
+                            std::fs::write(&local_path, bytes).unwrap();
+                        }
                         Ok(UploadObjectResult::Created("uploaded-v1".to_string()))
                     }
                     Err(e) => Err(e.into()),
@@ -3390,6 +3545,85 @@ mod tests {
         assert_eq!(backend.name(), "noop");
     }
 
+    #[tokio::test]
+    async fn first_upload_does_not_confirm_baseline_if_file_changes_during_transfer() {
+        let dir = temp_test_dir("upload-concurrent-edit");
+        let path = dir.join("paper.pdf");
+        std::fs::write(&path, b"original").unwrap();
+        let backend = TestBackend::new();
+        *backend.upload_write.lock().unwrap() = Some(b"changed while uploading".to_vec());
+        let service = create_test_service(&dir, backend);
+        let id = uuid::Uuid::new_v4().to_string();
+        service
+            .db
+            .insert_attachment(&sample_attachment(
+                &id,
+                false,
+                false,
+                path.to_str().unwrap(),
+            ))
+            .unwrap();
+        let summary = service.sync_file_round("test-round").await.unwrap();
+        assert_eq!(summary.waiting, 1);
+        assert_eq!(summary.uploaded, 0);
+        assert!(
+            service
+                .db
+                .get_attachment_file_baseline(&id, TEST_TARGET_FINGERPRINT)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"changed while uploading");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn on_demand_download_keeps_verified_local_cache() {
+        let dir = temp_test_dir("pending-download-cache");
+        let path = dir.join("paper.pdf");
+        std::fs::write(&path, b"local unchanged").unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let key = format!("objects/v1/{id}");
+        let backend = TestBackend::new();
+        backend.put_object(&key, b"remote newer", "remote-v2");
+        let service = create_test_service(&dir, backend);
+        service
+            .db
+            .insert_attachment(&sample_attachment(
+                &id,
+                false,
+                false,
+                path.to_str().unwrap(),
+            ))
+            .unwrap();
+        let hash = compute_file_hash(&path).unwrap();
+        service
+            .db
+            .upsert_attachment_file_baseline(&AttachmentFileBaseline {
+                attachment_id: id.clone(),
+                target_fingerprint: TEST_TARGET_FINGERPRINT.into(),
+                object_key: key,
+                remote_version: "remote-v1".into(),
+                local_sha256: hash.clone(),
+                local_presence: true,
+                last_success_at: 1,
+            })
+            .unwrap();
+        service.set_on_demand(true);
+        assert_eq!(
+            service
+                .sync_file_round("test-round")
+                .await
+                .unwrap()
+                .pending_download,
+            1
+        );
+        let snapshot = service.db.attachment_sync_snapshot(&id).unwrap().unwrap();
+        assert_eq!(snapshot.local_file_cache.as_ref().unwrap().sha256, hash);
+        assert!(local_file_hash(&snapshot).unwrap().1.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn create_file_backed_test_service(
         dir: &Path,
         db_path: &Path,
@@ -3468,6 +3702,19 @@ mod tests {
         b.db.insert_attachment(&sample_attachment(&id, false, false, ""))
             .unwrap();
         assert_eq!(a.sync_file_round("test-round").await.unwrap().uploaded, 1);
+        assert_eq!(
+            a.db.get_attachment(&id).unwrap().unwrap().file_size,
+            original.len() as u64
+        );
+        assert_eq!(
+            a.db.attachment_sync_snapshot(&id)
+                .unwrap()
+                .unwrap()
+                .local_file_cache
+                .unwrap()
+                .sha256,
+            compute_file_hash(&a_path).unwrap()
+        );
         b.set_on_demand(true);
         assert_eq!(
             b.sync_file_round("test-round")
@@ -3480,8 +3727,21 @@ mod tests {
         let b_path = PathBuf::from(b.db.get_attachment(&id).unwrap().unwrap().file_path);
         assert!(b_path.starts_with(&b_dir));
         assert_eq!(std::fs::read(&b_path).unwrap(), original);
+        assert_eq!(
+            b.db.attachment_sync_snapshot(&id)
+                .unwrap()
+                .unwrap()
+                .local_file_cache
+                .unwrap()
+                .sha256,
+            compute_file_hash(&b_path).unwrap()
+        );
         std::fs::write(&a_path, b"new client a bytes").unwrap();
         assert_eq!(a.sync_file_round("test-round").await.unwrap().uploaded, 1);
+        assert_eq!(
+            a.db.get_attachment(&id).unwrap().unwrap().file_size,
+            b"new client a bytes".len() as u64
+        );
         std::fs::write(&b_path, b"independent client b edit").unwrap();
         assert_eq!(b.sync_file_round("test-round").await.unwrap().conflicts, 1);
         assert_eq!(
@@ -3503,6 +3763,44 @@ mod tests {
         drop(a);
         drop(b);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cached_attachment_edit_while_closed_is_detected_after_reopen() {
+        let dir = temp_test_dir("offline-file-edit");
+        let db_path = dir.join("client.db");
+        let path = dir.join("paper.pdf");
+        let id = uuid::Uuid::new_v4().to_string();
+        std::fs::write(&path, b"original bytes").unwrap();
+        {
+            let service = create_file_backed_test_service(&dir, &db_path, TestBackend::new());
+            service
+                .db
+                .insert_attachment(&sample_attachment(
+                    &id,
+                    false,
+                    false,
+                    path.to_str().unwrap(),
+                ))
+                .unwrap();
+            assert_eq!(
+                service
+                    .sync_file_round("test-round")
+                    .await
+                    .unwrap()
+                    .uploaded,
+                1
+            );
+        }
+        std::fs::write(&path, b"edited while closed, with different size").unwrap();
+        let db = Database::new(&db_path).unwrap();
+        let snapshot = db.attachment_sync_snapshot(&id).unwrap().unwrap();
+        let old_hash = snapshot.local_file_cache.as_ref().unwrap().sha256.clone();
+        let (new_hash, cache) = local_file_hash(&snapshot).unwrap();
+        assert_ne!(old_hash, new_hash);
+        assert!(cache.is_some());
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

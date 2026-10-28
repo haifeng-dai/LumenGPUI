@@ -341,6 +341,19 @@ impl Database {
 
             // 文件同步协议状态表
             conn.execute(
+                "CREATE TABLE IF NOT EXISTS file_sync_local_cache (
+                    attachment_id TEXT PRIMARY KEY,
+                    attachment_version INTEGER NOT NULL,
+                    file_path TEXT NOT NULL,
+                    file_size INTEGER NOT NULL,
+                    modified_secs INTEGER NOT NULL,
+                    modified_nanos INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL
+                )",
+                [],
+            )?;
+
+            conn.execute(
                 "CREATE TABLE IF NOT EXISTS file_sync_baselines (
                     attachment_id TEXT NOT NULL,
                     target_fingerprint TEXT NOT NULL,

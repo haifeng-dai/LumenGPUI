@@ -268,13 +268,15 @@ pub(crate) fn land(db: &Database, request: LandingRequest) -> Result<LandOutcome
         Err(error) => return Err(error.into()),
     };
     if current_hash.as_deref() == Some(downloaded_hash.as_str()) {
-        db.apply_prepared_attachment_success(
+        super::attachments::commit_attachment_success(
+            db,
             &request.target_fingerprint,
             &request.object_key,
             &request.downloaded_version,
             &downloaded_hash,
             &request.target.to_string_lossy(),
             &request.expected,
+            false,
         )?;
         record.outcome = "committed".into();
         write_record(&directory, &record)?;
@@ -363,18 +365,20 @@ pub(crate) fn land(db: &Database, request: LandingRequest) -> Result<LandOutcome
         record_conflict(db, &request, String::new(), "recovery_required")?;
         return Ok(LandOutcome::Conflict);
     }
-    if compute_file_hash(&request.target)? != downloaded_hash {
-        record_conflict(db, &request, String::new(), "recovery_required")?;
-        return Ok(LandOutcome::Conflict);
-    }
-    if let Err(error) = db.apply_prepared_attachment_success(
+    if let Err(error) = super::attachments::commit_attachment_success(
+        db,
         &request.target_fingerprint,
         &request.object_key,
         &request.downloaded_version,
         &downloaded_hash,
         &request.target.to_string_lossy(),
         &request.expected,
+        false,
     ) {
+        if error.downcast_ref::<SyncError>() == Some(&SyncError::LocalChanged) {
+            record_conflict(db, &request, String::new(), "recovery_required")?;
+            return Ok(LandOutcome::Conflict);
+        }
         log::error!(
             "[Sync][stage=landing] operation=confirm_metadata attachment_id={} recovery={} error={}",
             request.attachment_id,

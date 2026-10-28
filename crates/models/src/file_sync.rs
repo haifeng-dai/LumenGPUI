@@ -54,6 +54,16 @@ pub struct AttachmentSyncSnapshot {
     pub is_deleted: bool,
     pub file_path: String,
     pub file_name: String,
+    pub local_file_cache: Option<LocalFileCache>,
+}
+
+/// 本机文件指纹与同一次读取得到的内容哈希，不参与远端数据库同步。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalFileCache {
+    pub file_size: i64,
+    pub modified_secs: i64,
+    pub modified_nanos: i64,
+    pub sha256: String,
 }
 
 /// Local legacy data read only during auxiliary-state upgrade.

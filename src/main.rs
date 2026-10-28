@@ -2,9 +2,9 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use database::state::LocalStateManager;
-use gpui::{
-    App, AppContext, AsyncApp, Bounds, KeyBinding, Point, WindowBounds, WindowOptions, px, size,
-};
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+use gpui::AsyncApp;
+use gpui::{App, AppContext, Bounds, KeyBinding, Point, WindowBounds, WindowOptions, px, size};
 use gpui_component::{Root, TitleBar};
 use i18n::Language;
 use log::{debug, error, info};
@@ -24,7 +24,6 @@ use models::config::AppConfig;
 use services::{
     app::MainApp,
     config::get_app_root_dir,
-    file_monitor::{FileEvent, FileMonitorService},
     query::data::{AppViewMode, SortField, SortOrder},
 };
 use std::sync::{Arc, LazyLock, atomic::Ordering};
@@ -570,98 +569,6 @@ fn main() {
                 },
             )
             .expect("无法打开窗口");
-
-            // 窗口创建后初始化统一文件监控服务
-            let attachments_dir = app_controller
-                .sync_service
-                .file_manager
-                .get_attachments_dir();
-            let app_for_monitor = app_controller.clone();
-            if let Some((watcher, mut rx)) = FileMonitorService::new(
-                attachments_dir,
-                config.themes_dir(),
-            ) {
-                cx.spawn(|wcx: &mut AsyncApp| {
-                    let wcx = wcx.clone();
-                    async move {
-                        let _keep = watcher;
-                        while let Some(event) = rx.recv().await {
-                            match event {
-                                FileEvent::AttachmentChanged(path) => {
-                                    let path_str = path.to_string_lossy().to_string();
-                                    let db = &app_for_monitor.db;
-
-                                    let mut found_att = db
-                                        .get_attachment_by_file_path(&path_str)
-                                        .ok()
-                                        .flatten();
-
-                                    if found_att.is_none()
-                                        && let Some(file_name) =
-                                            path.file_name().and_then(|n| n.to_str())
-                                        && let Ok(candidates) =
-                                            db.get_attachments_by_file_name(file_name)
-                                    {
-                                        let changed_canonical =
-                                            std::fs::canonicalize(&path).ok();
-                                        for att in candidates {
-                                            let db_canonical = std::fs::canonicalize(
-                                                std::path::Path::new(&att.file_path),
-                                            )
-                                            .ok();
-                                            if let (Some(p1), Some(p2)) =
-                                                (&changed_canonical, &db_canonical)
-                                                && p1 == p2
-                                            {
-                                                found_att = Some(att);
-                                                break;
-                                            }
-                                        }
-                                    }
-
-                                    if let Some(att) = found_att {
-                                        info!(
-                                            "文件监控: 附件 [{}] 检测到变更，标记为需要同步",
-                                            att.id
-                                        );
-                                        if let Err(e) = db.mark_attachment_dirty(&att.id) {
-                                            error!("文件监控: 标记附件失败: {e}");
-                                        } else {
-                                            app_for_monitor.notify_data_changed();
-                                        }
-                                    } else {
-                                        debug!("文件监控: 未找到对应附件记录: {path_str}");
-                                    }
-                                }
-                                FileEvent::ThemeChanged(paths) => {
-                                    let (mode, style, scale) = {
-                                        let config = app_for_monitor.config.lock().unwrap();
-                                        (
-                                            config.ui.theme_mode.clone(),
-                                            config.ui.theme_style.clone(),
-                                            config.ui.ui_scale,
-                                        )
-                                    };
-                                    wcx.update(|cx: &mut App| {
-                                        {
-                                            let mut loader =
-                                                cx.global::<ThemeLoaderState>().loader.clone();
-                                            for p in &paths {
-                                                if let Err(e) = loader.reload_theme_from_file(p) {
-                                                    error!("文件监控: 重载主题失败: {e}");
-                                                }
-                                            }
-                                            cx.set_global(ThemeLoaderState { loader });
-                                        }
-                                        lumen::ui::apply_theme(&mode, &style, scale, cx);
-                                    });
-                                }
-                            }
-                        }
-                    }
-                })
-                .detach();
-            }
 
             // 在 Linux 上启动单实例 socket 监听
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]

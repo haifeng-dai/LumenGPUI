@@ -174,7 +174,7 @@ type SummaryPersistOverride = Arc<dyn Fn(&FileSyncSummary) -> Result<()> + Send 
 #[derive(Clone)]
 pub struct SyncService {
     pub db: Arc<Database>,
-    pub file_manager: LocalFileManager,
+    pub(crate) file_manager: LocalFileManager,
     file_sync: Arc<FileSyncService>,
     database_sync: Arc<DatabaseSyncService>,
     sync_trigger: mpsc::Sender<()>,
@@ -688,7 +688,7 @@ impl SyncService {
                         info!("检测到本地变更，准备同步 (15秒防抖)...");
                         sleep(Duration::from_secs(15)).await;
                         while receiver.try_recv().is_ok() {}
-                        manager.request_automatic_sync();
+                        manager.request_automatic_database_sync();
                     }
                     _ = heartbeat.tick() => {
                         info!("执行周期性同步心跳...");
@@ -700,6 +700,11 @@ impl SyncService {
     }
 
     fn request_automatic_sync(&self) {
+        self.request_automatic_database_sync();
+        self.request_automatic_attachment_sync();
+    }
+
+    fn request_automatic_database_sync(&self) {
         if !self.queue.lock().unwrap().database_paused
             && self.database_sync.remote_database_enabled()
         {
@@ -714,6 +719,9 @@ impl SyncService {
                 }
             }
         }
+    }
+
+    fn request_automatic_attachment_sync(&self) {
         if !self.queue.lock().unwrap().files_paused {
             match self.file_sync.setup_pending() {
                 Ok(false) => self.enqueue_automatic(true),
@@ -909,7 +917,12 @@ impl SyncService {
             } else {
                 match self.file_sync_summary()? {
                     Some(view) => {
-                        let status = if view.state == FileSyncStatus::Syncing {
+                        let status = if view.state == FileSyncStatus::Syncing
+                            || (view.state == FileSyncStatus::NeedsAttention
+                                && persistent == 0
+                                && view.unrecoverable_missing == 0
+                                && view.failures == 0)
+                        {
                             FileSyncStatus::NeedsRecheck
                         } else {
                             view.state
@@ -1166,7 +1179,7 @@ impl SyncService {
         self.file_sync
             .resolve_conflict_keep_local(attachment_id, target_fingerprint, reason)
             .await?;
-        self.request_attachment_sync();
+        let _ = self.restore_file_status_from_persistent_conflicts();
         (self.notify_data)();
         (self.notify_ui)();
         Ok(())
@@ -1183,7 +1196,7 @@ impl SyncService {
         self.file_sync
             .resolve_conflict_take_remote(attachment_id, target_fingerprint, reason)
             .await?;
-        self.request_attachment_sync();
+        let _ = self.restore_file_status_from_persistent_conflicts();
         (self.notify_data)();
         (self.notify_ui)();
         Ok(())
@@ -1201,7 +1214,7 @@ impl SyncService {
             .file_sync
             .recheck_conflict(attachment_id, target_fingerprint, reason)
             .await?;
-        self.request_attachment_sync();
+        let _ = self.restore_file_status_from_persistent_conflicts();
         (self.notify_data)();
         (self.notify_ui)();
         Ok(resolved)
@@ -1352,7 +1365,8 @@ impl SyncService {
 #[cfg(test)]
 mod tests {
     use super::{
-        SyncQueue, SyncRunLog, SyncService, apply_persistent_file_conflict_overlay, overall_outcome,
+        SyncQueue, SyncRequest, SyncRunLog, SyncService, apply_persistent_file_conflict_overlay,
+        overall_outcome,
     };
     use crate::database_sync::DatabaseSyncService;
     use crate::sync::SyncError;
@@ -1644,6 +1658,29 @@ mod tests {
             notify_data: notify,
             summary_persist_override: None,
         }
+    }
+
+    #[test]
+    fn database_change_does_not_enqueue_attachment_round() {
+        let dir = unique_temp_dir("database-only-trigger");
+        let db = Arc::new(Database::new(":memory:").unwrap());
+        let service = test_sync_service(db.clone(), &dir, Arc::new(|| {}));
+        db.set_webdav_setup_pending(false).unwrap();
+        service.queue.lock().unwrap().worker_running = true;
+        service.request_automatic_database_sync();
+        assert!(service.queue.lock().unwrap().requests.is_empty());
+        service.request_automatic_sync();
+        assert!(matches!(
+            service
+                .queue
+                .lock()
+                .unwrap()
+                .requests
+                .front()
+                .map(|request| &request.operation),
+            Some(SyncRequest::Attachments)
+        ));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

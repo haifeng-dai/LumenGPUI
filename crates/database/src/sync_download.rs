@@ -127,6 +127,7 @@ impl Database {
             Self::insert_default_data(tx)?;
             for table in [
                 "file_sync_baselines",
+                "file_sync_local_cache",
                 "file_sync_conflicts",
                 "file_sync_downloads",
             ] {

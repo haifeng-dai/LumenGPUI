@@ -30,7 +30,7 @@ impl Database {
         now: i64,
     ) -> Result<()> {
         conn.execute(
-            "UPDATE attachments SET file_path = ?1, file_name = ?2, file_size = ?3, mime_type = ?4, etag = ?5, hash = ?6, is_main = ?7, is_deleted = 0, is_dirty = ?8, version = ?9, updated_at = ?10 WHERE id = ?11",
+            "UPDATE attachments SET file_path = ?1, file_name = ?2, file_size = ?3, mime_type = ?4, etag = ?5, hash = ?6, is_main = ?7, is_deleted = 0, is_dirty = CASE WHEN ?8 THEN 1 ELSE is_dirty END, version = CASE WHEN ?8 THEN ?9 ELSE version END, updated_at = CASE WHEN ?8 THEN ?10 ELSE updated_at END WHERE id = ?11",
             params![att.file_path, att.file_name, att.file_size as i64, att.mime_type, att.etag, att.hash, att.is_main, is_dirty, version, now, att.id],
         )?;
         Ok(())
@@ -212,54 +212,6 @@ impl Database {
                     updated_at: row.get(13)?,
                 })
             ).optional()
-        })
-    }
-
-    /// 根据文件名查询附件 (可能返回多个，需进一步确认路径)
-    pub fn get_attachments_by_file_name(&self, file_name: &str) -> Result<Vec<Attachment>> {
-        // 同样进行 NFC 规范化，虽然文件名匹配可能不需要，但保持一致
-        let normalized_name: String = file_name.nfc().collect();
-        debug!("数据库: 根据文件名查询附件 (name: {normalized_name})");
-        self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, literature_id, file_path, file_name, file_size, mime_type, etag, hash, is_main, is_dirty, is_deleted, version, created_at, updated_at FROM attachments WHERE file_name = ?1 AND is_deleted = 0"
-            )?;
-            let rows = stmt.query_map([&normalized_name], |row| {
-                Ok(Attachment {
-                    id: row.get(0)?,
-                    literature_id: row.get(1)?,
-                    file_path: row.get(2)?,
-                    file_name: row.get(3)?,
-                    file_size: row.get::<_, i64>(4)? as u64,
-                    mime_type: row.get(5)?,
-                    etag: row.get(6)?,
-                    hash: row.get(7)?,
-                    is_main: row.get(8)?,
-                    is_dirty: row.get(9)?,
-                    is_deleted: row.get(10)?,
-                    version: row.get(11)?,
-                    created_at: row.get(12)?,
-                    updated_at: row.get(13)?,
-                })
-            })?;
-
-            let mut attachments = Vec::new();
-            for att in rows {
-                attachments.push(att?);
-            }
-            Ok(attachments)
-        })
-    }
-
-    /// 将附件标记为 dirty (需要同步)
-    pub fn mark_attachment_dirty(&self, id: &str) -> Result<()> {
-        info!("数据库: 标记附件为需要同步 (ID: {id})");
-        self.with_conn(|conn| {
-            conn.execute(
-                "UPDATE attachments SET is_dirty = 1, etag = NULL, version = version + 1, updated_at = ?1 WHERE id = ?2",
-                params![chrono::Local::now().timestamp(), id],
-            )?;
-            Ok(())
         })
     }
 

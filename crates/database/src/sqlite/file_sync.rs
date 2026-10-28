@@ -6,7 +6,7 @@ const FILE_SYNC_LAST_SUMMARY_KEY: &str = "file_sync_last_summary";
 
 pub use models::file_sync::{
     AttachmentFileBaseline, AttachmentFileConflict, AttachmentPendingDownload,
-    AttachmentSyncSnapshot, FileSyncSummary, LegacyFileBinding,
+    AttachmentSyncSnapshot, FileSyncSummary, LegacyFileBinding, LocalFileCache,
 };
 
 fn object_key_from_attachment_id(attachment_id: &str) -> Result<String> {
@@ -16,8 +16,11 @@ fn object_key_from_attachment_id(attachment_id: &str) -> Result<String> {
 
 const ATTACHMENT_SNAPSHOT_SQL: &str =
     "SELECT a.id, a.version, a.is_deleted, a.file_path, a.file_name,
-            a.literature_id, COALESCE(l.title,''), l.is_deleted
-     FROM attachments a LEFT JOIN literatures l ON l.id=a.literature_id";
+            a.literature_id, COALESCE(l.title,''), l.is_deleted,
+            c.file_size, c.modified_secs, c.modified_nanos, c.sha256
+     FROM attachments a LEFT JOIN literatures l ON l.id=a.literature_id
+     LEFT JOIN file_sync_local_cache c ON c.attachment_id=a.id
+       AND c.attachment_version<=a.version AND c.file_path=a.file_path";
 
 fn map_attachment_snapshot(row: &rusqlite::Row<'_>) -> Result<AttachmentSyncSnapshot> {
     Ok(AttachmentSyncSnapshot {
@@ -29,10 +32,59 @@ fn map_attachment_snapshot(row: &rusqlite::Row<'_>) -> Result<AttachmentSyncSnap
         literature_id: row.get(5)?,
         literature_title: row.get(6)?,
         literature_deleted: row.get(7)?,
+        local_file_cache: match row.get(8)? {
+            Some(file_size) => Some(LocalFileCache {
+                file_size,
+                modified_secs: row.get(9)?,
+                modified_nanos: row.get(10)?,
+                sha256: row.get(11)?,
+            }),
+            None => None,
+        },
     })
 }
 
+fn write_local_cache(
+    conn: &rusqlite::Connection,
+    attachment_id: &str,
+    expected_version: Option<i64>,
+    expected_file_path: &str,
+    cache: &LocalFileCache,
+) -> Result<bool> {
+    let changed = conn.execute(
+        "INSERT INTO file_sync_local_cache
+            (attachment_id, attachment_version, file_path, file_size, modified_secs, modified_nanos, sha256)
+         SELECT a.id, a.version, a.file_path, ?4, ?5, ?6, ?7 FROM attachments a
+         JOIN literatures l ON l.id=a.literature_id
+         WHERE a.id=?1 AND (?2 IS NULL OR a.version=?2) AND a.file_path=?3 AND a.is_deleted=0 AND l.is_deleted=0
+         ON CONFLICT(attachment_id) DO UPDATE SET attachment_version=excluded.attachment_version,
+            file_path=excluded.file_path, file_size=excluded.file_size,
+            modified_secs=excluded.modified_secs, modified_nanos=excluded.modified_nanos, sha256=excluded.sha256",
+        params![attachment_id, expected_version, expected_file_path, cache.file_size, cache.modified_secs, cache.modified_nanos, cache.sha256],
+    )?;
+    Ok(changed == 1)
+}
+
 impl Database {
+    /// Cache a locally verified digest without changing sync versions or dirty state.
+    pub fn cache_attachment_local_file(
+        &self,
+        attachment_id: &str,
+        expected_version: i64,
+        expected_file_path: &str,
+        cache: &LocalFileCache,
+    ) -> Result<bool> {
+        self.with_conn(|conn| {
+            write_local_cache(
+                conn,
+                attachment_id,
+                Some(expected_version),
+                expected_file_path,
+                cache,
+            )
+        })
+    }
+
     pub fn webdav_setup_pending(&self) -> Result<bool> {
         self.with_conn(|conn| {
             conn.query_row(
@@ -194,12 +246,8 @@ impl Database {
         })
     }
 
-    /// 准备/即时恢复成功后单事务原子更新：
-    /// 1. 更新 Attachment file_path/hash；
-    /// 2. upsert 当前库 baseline；
-    /// 3. 删除当前库 pending download；
-    /// 4. 删除当前库已解决的 conflict 记录。
-    pub fn apply_prepared_attachment_success(
+    /// Confirm a transfer and its verified local cache in the same transaction.
+    pub fn apply_attachment_success(
         &self,
         target_fingerprint: &str,
         object_key: &str,
@@ -207,6 +255,8 @@ impl Database {
         local_sha256: &str,
         new_file_path: &str,
         expected: &models::file_sync::AttachmentFileGuard,
+        cache: Option<&LocalFileCache>,
+        uploaded_file_size: Option<i64>,
     ) -> Result<()> {
         let attachment_id = expected.attachment_id.as_str();
         let expected_key = object_key_from_attachment_id(attachment_id)?;
@@ -217,11 +267,25 @@ impl Database {
         let now = chrono::Utc::now().timestamp();
         self.with_transaction(|tx| {
             let changed = tx.execute(
-                "UPDATE attachments SET file_path=?1, hash=?2 WHERE id=?3 AND version=?4 AND file_path=?5 AND is_deleted=0
+                "UPDATE attachments SET file_path=?1, hash=?2,
+                 is_dirty=CASE WHEN ?6 IS NOT NULL AND file_size != ?6 THEN 1 ELSE is_dirty END,
+                 version=version+CASE WHEN ?6 IS NOT NULL AND file_size != ?6 THEN 1 ELSE 0 END,
+                 updated_at=CASE WHEN ?6 IS NOT NULL AND file_size != ?6 THEN ?7 ELSE updated_at END,
+                 file_size=COALESCE(?6,file_size)
+                 WHERE id=?3 AND version=?4 AND file_path=?5 AND is_deleted=0
                  AND EXISTS(SELECT 1 FROM literatures l WHERE l.id=attachments.literature_id AND l.is_deleted=0)",
-                params![new_file_path, local_sha256, attachment_id, expected.version, expected.file_path],
+                params![new_file_path, local_sha256, attachment_id, expected.version, expected.file_path, uploaded_file_size, now],
             )?;
             if changed != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+
+            if let Some(cache) = cache {
+                if cache.sha256 != local_sha256 { return Err(rusqlite::Error::InvalidQuery); }
+                if !write_local_cache(tx, attachment_id, None, new_file_path, cache)? {
+                    return Err(rusqlite::Error::QueryReturnedNoRows);
+                }
+            } else {
+                tx.execute("DELETE FROM file_sync_local_cache WHERE attachment_id=?1", [attachment_id])?;
+            }
 
             tx.execute(
                 "INSERT INTO file_sync_baselines (
@@ -813,7 +877,7 @@ mod tests {
         assert!(bl.local_presence);
 
         // 2. apply_prepared_attachment_success
-        db.apply_prepared_attachment_success(
+        db.apply_attachment_success(
             file_lib_id,
             &obj_key,
             "v-etag-2",
@@ -827,6 +891,8 @@ mod tests {
                     file_path: snapshot.file_path,
                 }
             },
+            None,
+            None,
         )
         .unwrap();
         let bl2 = db
@@ -907,7 +973,7 @@ mod tests {
         })
         .unwrap();
 
-        db.apply_prepared_attachment_success(
+        db.apply_attachment_success(
             "flib-A",
             &obj_key,
             "v2",
@@ -921,6 +987,8 @@ mod tests {
                     file_path: snapshot.file_path,
                 }
             },
+            None,
+            None,
         )
         .unwrap();
 
@@ -1002,7 +1070,7 @@ mod tests {
         })
         .unwrap();
 
-        let result = db.apply_prepared_attachment_success(
+        let result = db.apply_attachment_success(
             "flib-atomic",
             &obj_key,
             "v2",
@@ -1016,6 +1084,8 @@ mod tests {
                     file_path: snapshot.file_path,
                 }
             },
+            None,
+            None,
         );
         assert!(
             result.is_err(),
@@ -1319,6 +1389,243 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn local_file_cache_is_conditioned_on_attachment_version_and_path() {
+        let db = create_test_db();
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        insert_attachment_snapshot_fixture(&db, id, 3, 0);
+        let cache = LocalFileCache {
+            file_size: 42,
+            modified_secs: 123,
+            modified_nanos: 456,
+            sha256: "digest".into(),
+        };
+        assert!(
+            !db.cache_attachment_local_file(id, 2, "/dir/paper.pdf", &cache)
+                .unwrap()
+        );
+        assert!(
+            !db.cache_attachment_local_file(id, 3, "/old.pdf", &cache)
+                .unwrap()
+        );
+        assert!(
+            db.cache_attachment_local_file(id, 3, "/dir/paper.pdf", &cache)
+                .unwrap()
+        );
+        assert_eq!(
+            db.attachment_sync_snapshot(id)
+                .unwrap()
+                .unwrap()
+                .local_file_cache,
+            Some(cache)
+        );
+        db.with_conn(|conn| {
+            conn.execute("UPDATE attachments SET version=version+1 WHERE id=?1", [id])?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            db.attachment_sync_snapshot(id)
+                .unwrap()
+                .unwrap()
+                .local_file_cache
+                .is_some()
+        );
+        assert!(
+            !db.cache_attachment_local_file(
+                id,
+                3,
+                "/dir/paper.pdf",
+                &LocalFileCache {
+                    file_size: 1,
+                    modified_secs: 1,
+                    modified_nanos: 0,
+                    sha256: "stale".into(),
+                }
+            )
+            .unwrap()
+        );
+        db.with_conn(|conn| {
+            conn.execute("UPDATE attachments SET version=2 WHERE id=?1", [id])?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            db.attachment_sync_snapshot(id)
+                .unwrap()
+                .unwrap()
+                .local_file_cache
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn local_file_cache_survives_database_reopen() {
+        let path =
+            std::env::temp_dir().join(format!("lumen-file-cache-{}.db", uuid::Uuid::new_v4()));
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        let cache = LocalFileCache {
+            file_size: 42,
+            modified_secs: 123,
+            modified_nanos: 456,
+            sha256: "digest".into(),
+        };
+        {
+            let db = Database::new(&path).unwrap();
+            db.with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO literatures(id,title,type) VALUES('lit-1','Paper','article')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+            insert_attachment_snapshot_fixture(&db, id, 3, 0);
+            assert!(
+                db.cache_attachment_local_file(id, 3, "/dir/paper.pdf", &cache)
+                    .unwrap()
+            );
+        }
+        let db = Database::new(&path).unwrap();
+        assert_eq!(
+            db.attachment_sync_snapshot(id)
+                .unwrap()
+                .unwrap()
+                .local_file_cache,
+            Some(cache)
+        );
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn uploaded_size_and_cache_commit_with_baseline_and_guard() {
+        let db = create_test_db();
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        insert_attachment_snapshot_fixture(&db, id, 3, 0);
+        db.with_conn(|conn| {
+            conn.execute("UPDATE attachments SET is_dirty=0 WHERE id=?1", [id])?;
+            Ok(())
+        })
+        .unwrap();
+        let cache = LocalFileCache {
+            file_size: 42,
+            modified_secs: 123,
+            modified_nanos: 456,
+            sha256: "digest".into(),
+        };
+        let guard = models::file_sync::AttachmentFileGuard {
+            attachment_id: id.into(),
+            version: 3,
+            file_path: "/dir/paper.pdf".into(),
+        };
+        let key = format!("objects/v1/{id}");
+        db.apply_attachment_success(
+            "target",
+            &key,
+            "v1",
+            "digest",
+            &guard.file_path,
+            &guard,
+            Some(&cache),
+            Some(42),
+        )
+        .unwrap();
+        let attachment = db.get_attachment(id).unwrap().unwrap();
+        assert_eq!(attachment.file_size, 42);
+        assert_eq!(attachment.version, 4);
+        assert!(attachment.is_dirty);
+        let snapshot = db.attachment_sync_snapshot(id).unwrap().unwrap();
+        assert_eq!(snapshot.local_file_cache, Some(cache));
+        assert_eq!(
+            db.get_attachment_file_baseline(id, "target")
+                .unwrap()
+                .unwrap()
+                .local_sha256,
+            "digest"
+        );
+        assert!(
+            db.apply_attachment_success(
+                "target",
+                &key,
+                "v2",
+                "digest",
+                &guard.file_path,
+                &guard,
+                None,
+                Some(42)
+            )
+            .is_err()
+        );
+        assert_eq!(
+            db.get_attachment_file_baseline(id, "target")
+                .unwrap()
+                .unwrap()
+                .remote_version,
+            "v1"
+        );
+    }
+
+    #[test]
+    fn downloaded_file_cache_does_not_mark_shared_size_dirty() {
+        let db = create_test_db();
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        insert_attachment_snapshot_fixture(&db, id, 3, 0);
+        db.with_conn(|conn| {
+            conn.execute("UPDATE attachments SET is_dirty=0 WHERE id=?1", [id])?;
+            Ok(())
+        })
+        .unwrap();
+        let cache = LocalFileCache {
+            file_size: 42,
+            modified_secs: 123,
+            modified_nanos: 456,
+            sha256: "digest".into(),
+        };
+        let guard = models::file_sync::AttachmentFileGuard {
+            attachment_id: id.into(),
+            version: 3,
+            file_path: "/dir/paper.pdf".into(),
+        };
+        db.apply_attachment_success(
+            "target",
+            &format!("objects/v1/{id}"),
+            "v1",
+            "digest",
+            &guard.file_path,
+            &guard,
+            Some(&cache),
+            None,
+        )
+        .unwrap();
+        let attachment = db.get_attachment(id).unwrap().unwrap();
+        assert_eq!(attachment.file_size, 1024);
+        assert!(!attachment.is_dirty);
+        assert_eq!(attachment.version, 3);
+        assert_eq!(
+            db.attachment_sync_snapshot(id)
+                .unwrap()
+                .unwrap()
+                .local_file_cache,
+            Some(cache)
+        );
+    }
+
+    #[test]
+    fn unchanged_attachment_update_preserves_dirty_and_version() {
+        let db = create_test_db();
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        insert_attachment_snapshot_fixture(&db, id, 3, 0);
+        let attachment = db.get_attachment(id).unwrap().unwrap();
+        assert!(attachment.is_dirty);
+        db.with_conn(|conn| Database::update_attachment_conn(conn, &attachment, false, 4, 200))
+            .unwrap();
+        let saved = db.get_attachment(id).unwrap().unwrap();
+        assert!(saved.is_dirty);
+        assert_eq!(saved.version, 3);
+        assert_eq!(saved.updated_at, attachment.updated_at);
     }
 
     #[test]

@@ -12,7 +12,6 @@ pub mod app;
 pub mod config;
 pub mod database_sync;
 pub mod feed;
-pub mod file_monitor;
 pub mod library;
 pub mod notify;
 pub mod pdf;

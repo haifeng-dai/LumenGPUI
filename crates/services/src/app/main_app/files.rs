@@ -102,12 +102,9 @@ impl MainApp {
                 .prepare_attachment_for_open(&att_id)
                 .await
                 .map_err(|error| classify_prepare_attachment_error(&error));
-            if let Ok(p) = &prepared {
+            if prepared.is_ok() {
                 if let Some(tx) = &refresh_tx {
                     let _ = tx.send(RefreshMsg::DataChanged);
-                }
-                if p.issue.is_none() {
-                    sync.request_sync();
                 }
             }
             Self::dispatch_open_result(prepared, &refresh_tx, |p| {
