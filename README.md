@@ -7,7 +7,6 @@
 <p align="center">
   <a href="#core-features">Core Features</a> •
   <a href="#design-philosophy">Design Philosophy</a> •
-  <a href="#known-issues">Known Issues</a> •
   <a href="#license">License</a>
 </p>
 
@@ -23,7 +22,7 @@ By rejecting web-wrapper runtimes and leveraging modern systems programming, Lum
 
 ### GPU-Accelerated Native PDF Reader
 
-- **Hardware Rasterization:** Pure native rendering engine powered by GPU hardware acceleration, delivering fluid 60+ FPS continuous scrolling, dynamic scaling, and rapid page-flipping.
+- **Native PDF Reading:** Read with continuous scrolling, zooming, and page navigation in a GPU-accelerated interface.
 - **Deep Document Interaction:** Smooth multi-page text selection, high-precision search with instant result navigation, and rich color-coded highlight/underline annotations.
 - **Hierarchical Navigation:** Document outline tree, synchronized visual thumbnail strip with text preview, and quick bookmarking.
 
@@ -42,7 +41,7 @@ By rejecting web-wrapper runtimes and leveraging modern systems programming, Lum
 ### Literature & Citation Management
 
 - **Automated Metadata Extraction:** Instant bibliographic metadata parsing and completion from local PDF files, DOI identifiers, and arXiv links.
-- **Multi-Level Organization:** Infinite-depth hierarchical collection tree, flexible multi-tagging, reading progress tracking, and full-text search across library metadata.
+- **Multi-Level Organization:** Hierarchical collections, tags, reading progress, and library metadata search.
 - **Manuscript-Ready Export:** Standardized citation exports supporting BibTeX (`.bib`), IEEE, Elsevier, and APA formats.
 
 ### Multi-Platform Cloud Synchronization
@@ -50,8 +49,6 @@ By rejecting web-wrapper runtimes and leveraging modern systems programming, Lum
 - **Hybrid Synchronization Architecture:** Independent decoupled synchronization between file attachments and relational metadata.
 - **WebDAV Attachment Storage:** Connect private WebDAV endpoints or commercial cloud storage (Nutstore, InfiniCLOUD, Nextcloud, etc.) for cross-device PDF sync.
 - **Record Version Reconciliation:** MySQL metadata sync uses per-record versions and explicit conflict choices. Database and WebDAV target changes require confirmation.
-
-Current rules and test boundaries: [Sync system](docs/SYNC_SYSTEM.md) · [Isolated acceptance and remaining checks](docs/sync-issues/README.md).
 
 ### Integrated Translation & Native Cross-Platform
 
@@ -62,15 +59,9 @@ Current rules and test boundaries: [Sync system](docs/SYNC_SYSTEM.md) · [Isolat
 
 ## Design Philosophy
 
-- **Zero Perceptible Latency:** Native compilation with GPU rasterization ensures immediate response during navigation and reading.
-- **Minimal Resource Footprint:** Low memory footprint and instant startup times.
+- **Responsive Reading:** A native interface designed for smooth navigation and reading.
+- **Lightweight Architecture:** Built with Rust and GPUI without a browser runtime.
 - **Focused Simplicity:** Clean, distraction-free interface designed to keep focus strictly on reading and research.
-
----
-
-## Known Issues
-
-- **macOS PDF Render Memory Deallocation:** Due to how image and texture memory caching is handled in the upstream GPUI framework on macOS, rasterized PDF page memory may not be released immediately upon closing documents. This can cause higher memory consumption during extended multi-document reading sessions. We are actively tracking upstream developments and working on downstream memory eviction optimizations.
 
 ---
 
