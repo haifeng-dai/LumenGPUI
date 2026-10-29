@@ -1,4 +1,4 @@
-use super::{Exporter, publication_display_name};
+use super::{Exporter, conference_display_name, publication_display_name};
 use crate::normalize::author_initials;
 use anyhow::Result;
 use models::Literature;
@@ -56,7 +56,12 @@ impl IeeeExporter {
 
         // Venue (使用 publication 字段)
         let venue = lit.publication.as_ref().map_or_else(String::new, |p| {
-            publication_display_name(p, abbreviate_journal)
+            let name = publication_display_name(p, abbreviate_journal);
+            if lit.literature_type == models::LiteratureType::Conference {
+                conference_display_name(&name)
+            } else {
+                name
+            }
         });
         if !venue.is_empty() {
             write!(s, "{venue}, ").unwrap();

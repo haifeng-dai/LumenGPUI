@@ -32,6 +32,21 @@ fn publication_display_name(pub_info: &Publication, abbreviate_journal: bool) ->
     }
 }
 
+fn conference_display_name(name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() {
+        return String::new();
+    }
+    if name
+        .get(.."Proceedings of the".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Proceedings of the"))
+    {
+        name.to_string()
+    } else {
+        format!("Proceedings of the {name}")
+    }
+}
+
 /// 导出器基础 Trait
 pub trait Exporter: Send + Sync {
     fn format_name(&self) -> &str;

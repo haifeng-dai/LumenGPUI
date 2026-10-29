@@ -1,4 +1,4 @@
-use super::{Exporter, publication_display_name};
+use super::{Exporter, conference_display_name, publication_display_name};
 use anyhow::Result;
 use models::{Literature, LiteratureType, PublicationType};
 use regex::Regex;
@@ -85,19 +85,25 @@ impl BibTeXExporter {
             .join(" and ");
         Self::write_field(&mut s, "author", &authors);
 
-        // 使用 publication 字段代替旧的 journal/conference 字段
+        // 会议论文的 BibTeX 字段由文献类型决定，避免 publication 元数据不一致时导出为 journal。
         if let Some(ref pub_info) = lit.publication {
             let name = publication_display_name(pub_info, abbreviate_journal);
-            match pub_info.publication_type {
-                PublicationType::Journal => {
-                    Self::write_field(&mut s, "journal", &name);
+            match lit.literature_type {
+                LiteratureType::Conference => {
+                    let booktitle = conference_display_name(&name);
+                    Self::write_field(&mut s, "booktitle", &booktitle);
                 }
-                PublicationType::Conference => {
-                    Self::write_field(&mut s, "booktitle", &name);
-                }
-                PublicationType::Book => {
-                    Self::write_field(&mut s, "booktitle", &name);
-                }
+                _ => match pub_info.publication_type {
+                    PublicationType::Journal => {
+                        Self::write_field(&mut s, "journal", &name);
+                    }
+                    PublicationType::Conference => {
+                        Self::write_field(&mut s, "booktitle", &name);
+                    }
+                    PublicationType::Book => {
+                        Self::write_field(&mut s, "booktitle", &name);
+                    }
+                },
             }
         }
         if let Some(year) = lit.year {
@@ -121,6 +127,15 @@ impl BibTeXExporter {
         }
         if let Some(ref d) = lit.doi {
             Self::write_field(&mut s, "doi", d);
+        }
+        if entry_type == "misc"
+            && let Some(arxiv_id) = lit
+                .arxiv_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+        {
+            Self::write_field(&mut s, "note", &format!("arXiv: {arxiv_id}"));
         }
 
         s.push('}');

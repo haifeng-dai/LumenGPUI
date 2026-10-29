@@ -384,6 +384,19 @@ static RE_LEADING_YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{4}\s
 static RE_LEADING_ORDINAL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\d+(?:st|nd|rd|th)\s+").unwrap());
 
+static RE_LEADING_WRITTEN_ORDINAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^(?:(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|",
+        r"eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|",
+        r"eighteenth|nineteenth)|(?:twentieth|thirtieth|fortieth|fiftieth|sixtieth|",
+        r"seventieth|eightieth|ninetieth)(?:[- ](?:first|second|third|fourth|fifth|",
+        r"sixth|seventh|eighth|ninth))?|(?:twenty|thirty|forty|fifty|sixty|seventy|",
+        r"eighty|ninety)[- ](?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth))",
+        r"(?:\s+|[- ])"
+    ))
+    .unwrap()
+});
+
 static RE_PARENTHESIZED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*\([^()]*\)").unwrap());
 
 static RE_TRAILING_YEAR: LazyLock<Regex> =
@@ -443,6 +456,7 @@ pub fn clean_publication_name(text: &str) -> String {
 
     let text = strip_leading_year(&text);
     let text = RE_LEADING_ORDINAL.replace(&text, "").into_owned();
+    let text = RE_LEADING_WRITTEN_ORDINAL.replace(&text, "").into_owned();
     let text = RE_PARENTHESIZED.replace_all(&text, "").into_owned();
 
     let text = RE_TRAILING_YEAR.replace(&text, "").into_owned();
@@ -609,6 +623,14 @@ mod tests {
         assert_eq!(
             clean_publication_name("1st International Workshop on AI"),
             "International Workshop on AI",
+        );
+        assert_eq!(
+            clean_publication_name("Thirty-Fourth International Joint Conference on AI"),
+            "International Joint Conference on AI",
+        );
+        assert_eq!(
+            clean_publication_name("Twenty First International Conference on Networking"),
+            "International Conference on Networking",
         );
     }
 
