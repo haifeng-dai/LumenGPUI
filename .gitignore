@@ -13,3 +13,4 @@ dist/
 assets/png_exports/
 examples/
 /upstream/
+.agents/skills/
