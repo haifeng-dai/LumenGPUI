@@ -117,7 +117,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::FolderNamePlaceholder => "文件夹名称",
         I18nKey::TagNamePlaceholder => "标签名称",
         I18nKey::SearchOrCreateTags => "搜索或创建标签...",
-        I18nKey::CreateTag => "创建 \"{}\"",
+        I18nKey::CreateTag => "创建标签",
         I18nKey::Version => "版本",
         I18nKey::EmptyFolder => "当前文件夹为空",
         I18nKey::NoMatchFound => "未找到匹配的文献",

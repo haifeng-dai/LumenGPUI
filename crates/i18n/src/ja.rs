@@ -498,7 +498,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ConnectionSuccess => "接続成功",
         I18nKey::ConnectionFailed => "接続失敗",
         I18nKey::SearchOrCreateTags => "タグを検索または作成...",
-        I18nKey::CreateTag => "\"{}\" を作成",
+        I18nKey::CreateTag => "タグを作成",
 
         // PDF Viewer
         I18nKey::PdfViewerSettings => "PDF ビューア設定",

@@ -510,7 +510,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ConnectionSuccess => "Verbindung erfolgreich",
         I18nKey::ConnectionFailed => "Verbindung fehlgeschlagen",
         I18nKey::SearchOrCreateTags => "Tags suchen oder erstellen...",
-        I18nKey::CreateTag => "\"{}\" erstellen",
+        I18nKey::CreateTag => "Tag erstellen",
 
         // PDF Viewer
         I18nKey::PdfViewerSettings => "PDF-Viewer Einstellungen",

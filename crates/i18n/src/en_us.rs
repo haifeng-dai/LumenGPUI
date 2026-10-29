@@ -139,7 +139,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::FolderNamePlaceholder => "Folder Name",
         I18nKey::TagNamePlaceholder => "Tag Name",
         I18nKey::SearchOrCreateTags => "Search or create tags...",
-        I18nKey::CreateTag => "Create \"{}\"",
+        I18nKey::CreateTag => "Create tag",
         I18nKey::Version => "Version",
         I18nKey::EmptyFolder => "Folder is empty",
         I18nKey::NoMatchFound => "No matching literatures found",

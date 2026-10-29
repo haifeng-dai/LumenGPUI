@@ -502,7 +502,7 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::ConnectionSuccess => "Соединение установлено",
         I18nKey::ConnectionFailed => "Ошибка соединения",
         I18nKey::SearchOrCreateTags => "Найти или создать теги...",
-        I18nKey::CreateTag => "Создать \"{}\"",
+        I18nKey::CreateTag => "Создать тег",
 
         // PDF Viewer
         I18nKey::PdfViewerSettings => "Настройки PDF просмотрщика",

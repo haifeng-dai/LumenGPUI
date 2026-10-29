@@ -7,7 +7,7 @@ use gpui_component::input::InputEvent;
 use gpui_component::{
     ActiveTheme, Icon, h_flex, input::InputState, scroll::ScrollableElement, v_flex,
 };
-use i18n::{I18nKey, t, tf};
+use i18n::{I18nKey, t};
 use log::debug;
 use models::Tag;
 use services::app::MainApp;
@@ -184,10 +184,6 @@ impl Render for TagSelector {
                     .p_2()
                     .gap_2()
                     .child(
-                        // Pass reference to entity
-                        muted_input(&self.search_input, &theme),
-                    )
-                    .child(
                         v_flex()
                             .max_h(rems(12.5))
                             .overflow_y_scrollbar()
@@ -278,16 +274,13 @@ impl Render for TagSelector {
                                         }),
                                     )
                                     .child(Icon::new(IconName::Plus).size(rems(0.875)))
-                                    .child(div().text_sm().child(tf(
-                                        I18nKey::CreateTag,
-                                        lang,
-                                        &[&self.query],
-                                    )))
+                                    .child(div().text_sm().child(t(I18nKey::CreateTag, lang)))
                                     .into_any_element()
                             } else {
                                 h_flex().into_any_element()
                             }),
-                    ),
+                    )
+                    .child(muted_input(&self.search_input, &theme)),
             )
     }
 }
