@@ -245,7 +245,7 @@ impl SubscriptionListView {
                     if let Err(error) = app.set_feed_item_read_status(&sub_id, true) {
                         log::warn!("订阅项自动标记已读失败 (id={sub_id}): {error}");
                     } else {
-                        let _ = cx.update(|cx| {
+                        cx.update(|cx| {
                             data_store.update(cx, |store, cx| {
                                 if let Err(error) = store.refresh_feed_item_from_db(&sub_id, cx) {
                                     log::error!(
