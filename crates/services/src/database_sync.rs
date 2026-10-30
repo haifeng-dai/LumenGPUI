@@ -6,7 +6,7 @@ mod conflict;
 mod validation;
 
 use crate::sync::SyncError;
-use crate::sync::diagnostics::{error_details, error_message};
+use crate::sync::diagnostics::{error_details, error_message, format_sync_event};
 use crate::sync::error::failure;
 use crate::sync::progress::{DatabaseSyncStatus, SyncStateInner};
 use anyhow::Result;
@@ -42,27 +42,16 @@ impl SyncLogContext {
 
     fn event(&self, stage: &str, event: &str, fields: &str) {
         let elapsed_ms = self.started_at.elapsed().as_millis();
-        if fields.is_empty() {
-            log::log!(
-                if event == "failed" {
-                    log::Level::Error
-                } else {
-                    log::Level::Info
-                },
-                "[Sync][run={}][stage={stage}] event={event} elapsed_ms={elapsed_ms}",
-                self.run_id
-            );
+        let level = if event == "failed" {
+            log::Level::Error
         } else {
-            log::log!(
-                if event == "failed" {
-                    log::Level::Error
-                } else {
-                    log::Level::Info
-                },
-                "[Sync][run={}][stage={stage}] event={event} elapsed_ms={elapsed_ms} {fields}",
-                self.run_id
-            );
-        }
+            log::Level::Info
+        };
+        log::log!(
+            level,
+            "{}",
+            format_sync_event(&self.run_id, stage, event, elapsed_ms, fields)
+        );
     }
 
     fn slow(&self, stage: &str, fields: &str) {
@@ -279,7 +268,7 @@ impl DatabaseSyncService {
         let context = SyncLogContext::new(run_id);
         let mysql = &self.mysql;
         if !mysql.get_config().use_remote {
-            self.save_summary(DatabaseSyncSummary {
+            self.db.set_database_sync_summary(&DatabaseSyncSummary {
                 run_id: run_id.to_owned(),
                 complete: true,
                 setup_error: Some("Disabled".into()),
@@ -491,7 +480,8 @@ impl DatabaseSyncService {
             updated_at: chrono::Utc::now().timestamp(),
             ..Default::default()
         };
-        if let Err(save_error) = self.save_summary(summary) {
+        if let Err(save_error) = self.db.set_database_sync_summary(&summary) {
+            let save_error = anyhow::Error::from(save_error);
             log::error!(
                 "Database setup summary could not be saved: {}",
                 error_details(&save_error)
@@ -619,6 +609,7 @@ impl DatabaseSyncService {
             current.failures = result.failures;
             let should_log = should_log_upload_progress(current.completed, last_progress.elapsed());
             let completed = current.completed;
+            let total = current.total;
             drop(current);
             if should_log {
                 context.event(
@@ -626,11 +617,7 @@ impl DatabaseSyncService {
                     "progress",
                     &format!(
                         "total={} completed={} uploaded={} conflicts={} failures={}",
-                        progress.lock().unwrap().total,
-                        completed,
-                        result.uploaded,
-                        result.conflicts,
-                        result.failures
+                        total, completed, result.uploaded, result.conflicts, result.failures
                     ),
                 );
                 last_progress = Instant::now();
@@ -864,7 +851,7 @@ impl DatabaseSyncService {
         if persistent_db > 0 {
             summary.complete = false;
         }
-        self.save_summary(summary)?;
+        self.db.set_database_sync_summary(&summary)?;
         if let Ok(mut state) = self.sync_state.lock() {
             state.composite.database_conflict_count = persistent_db;
         }
@@ -909,11 +896,6 @@ impl DatabaseSyncService {
             updated_at: chrono::Utc::now().timestamp(),
             setup_error,
         }
-    }
-
-    fn save_summary(&self, summary: DatabaseSyncSummary) -> Result<()> {
-        self.db.set_database_sync_summary(&summary)?;
-        Ok(())
     }
 }
 

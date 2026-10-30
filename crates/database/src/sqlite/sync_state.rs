@@ -123,22 +123,12 @@ impl Database {
         entity: SyncEntityType,
         key: &SyncEntityKey,
     ) -> Result<Option<i64>> {
-        self.with_conn(|conn| match (entity, key) {
-            (SyncEntityType::Literature, SyncEntityKey::Id(id)) => conn.query_row("SELECT synced_version FROM literatures WHERE id = ?1", [id], |r| r.get(0)).optional(),
-            (SyncEntityType::Publication, SyncEntityKey::Id(id)) => conn.query_row("SELECT synced_version FROM publications WHERE id = ?1", [id], |r| r.get(0)).optional(),
-            (SyncEntityType::Author, SyncEntityKey::Id(id)) => conn.query_row("SELECT synced_version FROM authors WHERE id = ?1", [id], |r| r.get(0)).optional(),
-            (SyncEntityType::Folder, SyncEntityKey::Id(id)) => conn.query_row("SELECT synced_version FROM folders WHERE id = ?1", [id], |r| r.get(0)).optional(),
-            (SyncEntityType::Tag, SyncEntityKey::Id(id)) => conn.query_row("SELECT synced_version FROM tags WHERE id = ?1", [id], |r| r.get(0)).optional(),
-            (SyncEntityType::Attachment, SyncEntityKey::Id(id)) => conn.query_row("SELECT synced_version FROM attachments WHERE id = ?1", [id], |r| r.get(0)).optional(),
-            (SyncEntityType::Feed, SyncEntityKey::Id(id)) => conn.query_row("SELECT synced_version FROM feeds WHERE id = ?1", [id], |r| r.get(0)).optional(),
-            (SyncEntityType::FeedItem, SyncEntityKey::Id(id)) => conn.query_row("SELECT synced_version FROM feed_items WHERE id = ?1", [id], |r| r.get(0)).optional(),
-            (SyncEntityType::Annotation, SyncEntityKey::Id(id)) => conn.query_row("SELECT synced_version FROM annotations WHERE id = ?1", [id], |r| r.get(0)).optional(),
-            (SyncEntityType::LiteratureNote, SyncEntityKey::Id(id)) => conn.query_row("SELECT synced_version FROM literature_notes WHERE id = ?1", [id], |r| r.get(0)).optional(),
-            (SyncEntityType::LiteratureAuthor, SyncEntityKey::Relation { left, right }) => conn.query_row("SELECT synced_version FROM literature_authors WHERE literature_id = ?1 AND author_id = ?2", params![left, right], |r| r.get(0)).optional(),
-            (SyncEntityType::LiteratureFolder, SyncEntityKey::Relation { left, right }) => conn.query_row("SELECT synced_version FROM literature_folders WHERE literature_id = ?1 AND folder_id = ?2", params![left, right], |r| r.get(0)).optional(),
-            (SyncEntityType::LiteratureTag, SyncEntityKey::Relation { left, right }) => conn.query_row("SELECT synced_version FROM literature_tags WHERE literature_id = ?1 AND tag_id = ?2", params![left, right], |r| r.get(0)).optional(),
-            (SyncEntityType::Citation, SyncEntityKey::Relation { left, right }) => conn.query_row("SELECT synced_version FROM literature_citations WHERE source_id = ?1 AND target_id = ?2", params![left, right], |r| r.get(0)).optional(),
-            _ => Err(rusqlite::Error::InvalidQuery),
+        let (table, where_sql, values) = key_sql(entity, key, 0)?;
+        let sql = format!("SELECT synced_version FROM {table} WHERE {where_sql}");
+        self.with_conn(|conn| {
+            conn.prepare_cached(&sql)?
+                .query_row(rusqlite::params_from_iter(values.iter()), |row| row.get(0))
+                .optional()
         })
     }
 
@@ -148,25 +138,15 @@ impl Database {
         key: &SyncEntityKey,
         version: i64,
     ) -> Result<bool> {
+        let (table, where_sql, values) = key_sql(entity, key, 1)?;
+        let sql = format!("UPDATE {table} SET synced_version = ?1 WHERE {where_sql}");
+        let mut bind = vec![rusqlite::types::Value::Integer(version)];
+        bind.extend(values);
         self.with_conn(|conn| {
-            let changed = match (entity, key) {
-                (SyncEntityType::Literature, SyncEntityKey::Id(id)) => conn.execute("UPDATE literatures SET synced_version = ?1 WHERE id = ?2", params![version, id])?,
-                (SyncEntityType::Publication, SyncEntityKey::Id(id)) => conn.execute("UPDATE publications SET synced_version = ?1 WHERE id = ?2", params![version, id])?,
-                (SyncEntityType::Author, SyncEntityKey::Id(id)) => conn.execute("UPDATE authors SET synced_version = ?1 WHERE id = ?2", params![version, id])?,
-                (SyncEntityType::Folder, SyncEntityKey::Id(id)) => conn.execute("UPDATE folders SET synced_version = ?1 WHERE id = ?2", params![version, id])?,
-                (SyncEntityType::Tag, SyncEntityKey::Id(id)) => conn.execute("UPDATE tags SET synced_version = ?1 WHERE id = ?2", params![version, id])?,
-                (SyncEntityType::Attachment, SyncEntityKey::Id(id)) => conn.execute("UPDATE attachments SET synced_version = ?1 WHERE id = ?2", params![version, id])?,
-                (SyncEntityType::Feed, SyncEntityKey::Id(id)) => conn.execute("UPDATE feeds SET synced_version = ?1 WHERE id = ?2", params![version, id])?,
-                (SyncEntityType::FeedItem, SyncEntityKey::Id(id)) => conn.execute("UPDATE feed_items SET synced_version = ?1 WHERE id = ?2", params![version, id])?,
-                (SyncEntityType::Annotation, SyncEntityKey::Id(id)) => conn.execute("UPDATE annotations SET synced_version = ?1 WHERE id = ?2", params![version, id])?,
-                (SyncEntityType::LiteratureNote, SyncEntityKey::Id(id)) => conn.execute("UPDATE literature_notes SET synced_version = ?1 WHERE id = ?2", params![version, id])?,
-                (SyncEntityType::LiteratureAuthor, SyncEntityKey::Relation { left, right }) => conn.execute("UPDATE literature_authors SET synced_version = ?1 WHERE literature_id = ?2 AND author_id = ?3", params![version, left, right])?,
-                (SyncEntityType::LiteratureFolder, SyncEntityKey::Relation { left, right }) => conn.execute("UPDATE literature_folders SET synced_version = ?1 WHERE literature_id = ?2 AND folder_id = ?3", params![version, left, right])?,
-                (SyncEntityType::LiteratureTag, SyncEntityKey::Relation { left, right }) => conn.execute("UPDATE literature_tags SET synced_version = ?1 WHERE literature_id = ?2 AND tag_id = ?3", params![version, left, right])?,
-                (SyncEntityType::Citation, SyncEntityKey::Relation { left, right }) => conn.execute("UPDATE literature_citations SET synced_version = ?1 WHERE source_id = ?2 AND target_id = ?3", params![version, left, right])?,
-                _ => return Err(rusqlite::Error::InvalidQuery),
-            };
-            Ok(changed > 0)
+            Ok(conn
+                .prepare_cached(&sql)?
+                .execute(rusqlite::params_from_iter(bind))?
+                > 0)
         })
     }
     pub fn get_local_sync_state(&self) -> Result<LocalSyncState> {
@@ -287,23 +267,10 @@ fn conflict_confirmation_matches(
 }
 
 fn parse_entity_type(value: &str) -> Result<SyncEntityType> {
-    match value {
-        "literatures" => Ok(SyncEntityType::Literature),
-        "publications" => Ok(SyncEntityType::Publication),
-        "authors" => Ok(SyncEntityType::Author),
-        "literature_authors" => Ok(SyncEntityType::LiteratureAuthor),
-        "folders" => Ok(SyncEntityType::Folder),
-        "literature_folders" => Ok(SyncEntityType::LiteratureFolder),
-        "tags" => Ok(SyncEntityType::Tag),
-        "literature_tags" => Ok(SyncEntityType::LiteratureTag),
-        "attachments" => Ok(SyncEntityType::Attachment),
-        "feeds" => Ok(SyncEntityType::Feed),
-        "feed_items" => Ok(SyncEntityType::FeedItem),
-        "literature_citations" => Ok(SyncEntityType::Citation),
-        "annotations" => Ok(SyncEntityType::Annotation),
-        "literature_notes" => Ok(SyncEntityType::LiteratureNote),
-        _ => Err(rusqlite::Error::InvalidQuery),
-    }
+    SyncEntityType::ALL
+        .into_iter()
+        .find(|entity| entity.as_str() == value)
+        .ok_or(rusqlite::Error::InvalidQuery)
 }
 
 fn parse_entity_key(entity: SyncEntityType, value: &str) -> Result<SyncEntityKey> {
@@ -560,6 +527,48 @@ mod tests {
             .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn version_mapping_accepts_each_entity_key_shape_and_rejects_wrong_shape() {
+        let db = Database::new(":memory:").unwrap();
+        for entity in SyncEntityType::ALL {
+            let single = SyncEntityKey::Id("missing".into());
+            let relation = SyncEntityKey::Relation {
+                left: "missing-left".into(),
+                right: "missing-right".into(),
+            };
+            let (valid, invalid) = if entity.key_columns().len() == 1 {
+                (&single, &relation)
+            } else {
+                (&relation, &single)
+            };
+            assert_eq!(
+                db.get_synced_version(entity, valid).unwrap(),
+                None,
+                "{entity:?}"
+            );
+            assert!(
+                !db.set_synced_version(entity, valid, 7).unwrap(),
+                "{entity:?}"
+            );
+            assert!(
+                db.get_synced_version(entity, invalid).is_err(),
+                "{entity:?}"
+            );
+            assert!(
+                db.set_synced_version(entity, invalid, 7).is_err(),
+                "{entity:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn persisted_entity_names_round_trip_for_all_known_types() {
+        for entity in SyncEntityType::ALL {
+            assert_eq!(super::parse_entity_type(entity.as_str()).unwrap(), entity);
+        }
+        assert!(super::parse_entity_type("unknown_entity").is_err());
     }
 
     #[test]

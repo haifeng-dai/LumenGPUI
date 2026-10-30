@@ -3,6 +3,29 @@ use rusqlite::{OptionalExtension, Result, params};
 
 /// `sync_meta` 中持久化文件同步最近一轮结果的固定 key。
 const FILE_SYNC_LAST_SUMMARY_KEY: &str = "file_sync_last_summary";
+const ACTIVE_CONFLICT_FILTER: &str = "(target_fingerprint=(SELECT value FROM sync_meta WHERE key='active_file_target') OR (target_fingerprint LIKE 'legacy:%' AND NOT EXISTS(SELECT 1 FROM sync_meta WHERE key='legacy_file_target:' || substr(target_fingerprint,8))))";
+
+fn map_file_conflict(row: &rusqlite::Row<'_>) -> Result<AttachmentFileConflict> {
+    Ok(AttachmentFileConflict {
+        attachment_id: row.get(0)?,
+        target_fingerprint: row.get(1)?,
+        object_key: row.get(2)?,
+        remote_version: row.get(3)?,
+        local_sha256: row.get(4)?,
+        reason: row.get(5)?,
+        created_at: row.get(6)?,
+    })
+}
+
+fn map_pending_download(row: &rusqlite::Row<'_>) -> Result<AttachmentPendingDownload> {
+    Ok(AttachmentPendingDownload {
+        attachment_id: row.get(0)?,
+        target_fingerprint: row.get(1)?,
+        object_key: row.get(2)?,
+        remote_version: row.get(3)?,
+        created_at: row.get(4)?,
+    })
+}
 
 pub use models::file_sync::{
     AttachmentFileBaseline, AttachmentFileConflict, AttachmentPendingDownload,
@@ -247,6 +270,10 @@ impl Database {
     }
 
     /// Confirm a transfer and its verified local cache in the same transaction.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the atomic write requires independent remote, local, guard and cache values"
+    )]
     pub fn apply_attachment_success(
         &self,
         target_fingerprint: &str,
@@ -487,31 +514,19 @@ impl Database {
                 "SELECT attachment_id, target_fingerprint, object_key, remote_version, local_sha256, reason, created_at
                  FROM file_sync_conflicts WHERE target_fingerprint = ?1 ORDER BY created_at ASC",
             )?;
-            let rows = stmt.query_map([target_fingerprint], |row| {
-                Ok(AttachmentFileConflict {
-                    attachment_id: row.get(0)?,
-                    target_fingerprint: row.get(1)?,
-                    object_key: row.get(2)?,
-                    remote_version: row.get(3)?,
-                    local_sha256: row.get(4)?,
-                    reason: row.get(5)?,
-                    created_at: row.get(6)?,
-                })
-            })?;
-            let mut conflicts = Vec::new();
-            for item in rows {
-                conflicts.push(item?);
-            }
-            Ok(conflicts)
+            let rows = stmt.query_map([target_fingerprint], map_file_conflict)?;
+            rows.collect()
         })
     }
 
     /// Count active-target conflicts and unresolved legacy recovery records.
     pub fn count_attachment_file_conflicts(&self) -> Result<usize> {
         self.with_conn(|conn| {
-            let n: i64 = conn.query_row("SELECT COUNT(*) FROM file_sync_conflicts WHERE (target_fingerprint=(SELECT value FROM sync_meta WHERE key='active_file_target') OR (target_fingerprint LIKE 'legacy:%' AND NOT EXISTS(SELECT 1 FROM sync_meta WHERE key='legacy_file_target:' || substr(target_fingerprint,8))))", [], |row| {
-                row.get(0)
-            })?;
+            let n: i64 = conn.query_row(
+                &format!("SELECT COUNT(*) FROM file_sync_conflicts WHERE {ACTIVE_CONFLICT_FILTER}"),
+                [],
+                |row| row.get(0),
+            )?;
             Ok(n as usize)
         })
     }
@@ -519,26 +534,9 @@ impl Database {
     /// List active-target conflicts and unresolved legacy recovery records.
     pub fn list_all_file_conflicts(&self) -> Result<Vec<AttachmentFileConflict>> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT attachment_id, target_fingerprint, object_key, remote_version, local_sha256, reason, created_at
-                 FROM file_sync_conflicts WHERE (target_fingerprint=(SELECT value FROM sync_meta WHERE key='active_file_target') OR (target_fingerprint LIKE 'legacy:%' AND NOT EXISTS(SELECT 1 FROM sync_meta WHERE key='legacy_file_target:' || substr(target_fingerprint,8)))) ORDER BY created_at ASC",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                Ok(AttachmentFileConflict {
-                    attachment_id: row.get(0)?,
-                    target_fingerprint: row.get(1)?,
-                    object_key: row.get(2)?,
-                    remote_version: row.get(3)?,
-                    local_sha256: row.get(4)?,
-                    reason: row.get(5)?,
-                    created_at: row.get(6)?,
-                })
-            })?;
-            let mut conflicts = Vec::new();
-            for item in rows {
-                conflicts.push(item?);
-            }
-            Ok(conflicts)
+            let mut stmt = conn.prepare(&format!("SELECT attachment_id, target_fingerprint, object_key, remote_version, local_sha256, reason, created_at FROM file_sync_conflicts WHERE {ACTIVE_CONFLICT_FILTER} ORDER BY created_at ASC"))?;
+            let rows = stmt.query_map([], map_file_conflict)?;
+            rows.collect()
         })
     }
 
@@ -553,22 +551,8 @@ impl Database {
                 "SELECT attachment_id, target_fingerprint, object_key, remote_version, local_sha256, reason, created_at
                  FROM file_sync_conflicts WHERE attachment_id = ?1 AND target_fingerprint = ?2 ORDER BY created_at ASC",
             )?;
-            let rows = stmt.query_map(params![attachment_id, target_fingerprint], |row| {
-                Ok(AttachmentFileConflict {
-                    attachment_id: row.get(0)?,
-                    target_fingerprint: row.get(1)?,
-                    object_key: row.get(2)?,
-                    remote_version: row.get(3)?,
-                    local_sha256: row.get(4)?,
-                    reason: row.get(5)?,
-                    created_at: row.get(6)?,
-                })
-            })?;
-            let mut conflicts = Vec::new();
-            for item in rows {
-                conflicts.push(item?);
-            }
-            Ok(conflicts)
+            let rows = stmt.query_map(params![attachment_id, target_fingerprint], map_file_conflict)?;
+            rows.collect()
         })
     }
 
@@ -644,15 +628,7 @@ impl Database {
                 "SELECT attachment_id, target_fingerprint, object_key, remote_version, created_at
                  FROM file_sync_downloads WHERE attachment_id = ?1 AND target_fingerprint = ?2",
                 params![attachment_id, target_fingerprint],
-                |row| {
-                    Ok(AttachmentPendingDownload {
-                        attachment_id: row.get(0)?,
-                        target_fingerprint: row.get(1)?,
-                        object_key: row.get(2)?,
-                        remote_version: row.get(3)?,
-                        created_at: row.get(4)?,
-                    })
-                },
+                map_pending_download,
             )
             .optional()
         })
@@ -681,20 +657,8 @@ impl Database {
                 "SELECT attachment_id, target_fingerprint, object_key, remote_version, created_at
                  FROM file_sync_downloads WHERE target_fingerprint = ?1 ORDER BY created_at ASC",
             )?;
-            let rows = stmt.query_map([target_fingerprint], |row| {
-                Ok(AttachmentPendingDownload {
-                    attachment_id: row.get(0)?,
-                    target_fingerprint: row.get(1)?,
-                    object_key: row.get(2)?,
-                    remote_version: row.get(3)?,
-                    created_at: row.get(4)?,
-                })
-            })?;
-            let mut pendings = Vec::new();
-            for item in rows {
-                pendings.push(item?);
-            }
-            Ok(pendings)
+            let rows = stmt.query_map([target_fingerprint], map_pending_download)?;
+            rows.collect()
         })
     }
 

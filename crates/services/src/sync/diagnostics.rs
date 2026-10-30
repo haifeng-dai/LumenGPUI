@@ -2,6 +2,22 @@
 use regex::{Captures, Regex};
 use std::{fmt::Display, sync::LazyLock};
 
+pub(crate) fn format_sync_event(
+    run_id: &str,
+    stage: &str,
+    event: &str,
+    elapsed_ms: u128,
+    fields: &str,
+) -> String {
+    let mut line =
+        format!("[Sync][run={run_id}][stage={stage}] event={event} elapsed_ms={elapsed_ms}");
+    if !fields.is_empty() {
+        line.push(' ');
+        line.push_str(fields);
+    }
+    line
+}
+
 static URL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)\b(?:https?|mysql|mariadb|webdavs?)://[^\s<>\"']+"#)
         .expect("valid URL log pattern")

@@ -320,14 +320,14 @@ impl MainApp {
             || old_config.google_drive != new_config.google_drive;
         let completion =
             if sync_config_changed || database_setup.is_some() || webdav_setup.is_some() {
-                self.sync_service.queue_config_update(
+                Some(self.sync_service.queue_config_update(
                     &new_config,
                     backend_name,
                     &backend_config_json,
                     on_demand,
                     database_setup,
                     webdav_setup,
-                )
+                ))
             } else {
                 None
             };

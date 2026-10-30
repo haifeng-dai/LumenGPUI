@@ -9,7 +9,7 @@
 //! `notify_data` 仅发 `DataChanged`（与 `MainApp::data_changed_notify` 语义一致，
 //! 不再顺带 `request_sync`，避免同步成功后无限重触发）。
 
-use super::diagnostics::error_details;
+use super::diagnostics::{error_details, format_sync_event};
 use crate::database_sync::{DatabaseSetupDirection, DatabaseSyncService, DatabaseSyncTarget};
 use crate::runtime::RUNTIME;
 use crate::sync::SyncError;
@@ -62,17 +62,7 @@ impl SyncRunLog {
 
     fn event(&self, stage: &str, event: &str, fields: &str) {
         let elapsed_ms = self.started_at.elapsed().as_millis();
-        let line = if fields.is_empty() {
-            format!(
-                "[Sync][run={}][stage={stage}] event={event} elapsed_ms={elapsed_ms}",
-                self.run_id
-            )
-        } else {
-            format!(
-                "[Sync][run={}][stage={stage}] event={event} elapsed_ms={elapsed_ms} {fields}",
-                self.run_id
-            )
-        };
+        let line = format_sync_event(&self.run_id, stage, event, elapsed_ms, fields);
         if event == "failed" {
             error!("{line}");
         } else {
@@ -289,7 +279,7 @@ impl SyncService {
         on_demand: bool,
         database_setup: Option<(DatabaseSyncTarget, DatabaseSetupDirection)>,
         webdav_setup: Option<WebDavSetupDirection>,
-    ) -> Option<tokio::sync::oneshot::Receiver<Result<(), SyncError>>> {
+    ) -> tokio::sync::oneshot::Receiver<Result<(), SyncError>> {
         let candidate = SyncConfigCandidate {
             config: config.clone(),
             backend_name: backend_name.to_string(),
@@ -298,7 +288,7 @@ impl SyncService {
             database_setup,
             webdav_setup,
         };
-        Some(self.enqueue(SyncRequest::Configure(Box::new(candidate))))
+        self.enqueue(SyncRequest::Configure(Box::new(candidate)))
     }
 
     fn enqueue(
@@ -1103,7 +1093,7 @@ impl SyncService {
             return Ok(None);
         };
         // Validate even an inactive legacy result; corruption must remain observable.
-        FileSyncSummaryView::from_persisted(&summary)?;
+        let view = FileSyncSummaryView::from_persisted(&summary)?;
         if let Some(target) = summary.target_fingerprint.as_ref()
             && uuid::Uuid::parse_str(target).is_ok()
         {
@@ -1119,7 +1109,7 @@ impl SyncService {
         if summary.target_fingerprint != active {
             return Ok(None);
         }
-        Ok(Some(FileSyncSummaryView::from_persisted(&summary)?))
+        Ok(Some(view))
     }
 
     pub async fn test_backend_config(&self, name: &str, config_json: &str) -> Result<()> {
@@ -1658,6 +1648,22 @@ mod tests {
             notify_data: notify,
             summary_persist_override: None,
         }
+    }
+
+    #[tokio::test]
+    async fn config_update_returns_busy_through_its_receiver() {
+        let dir = unique_temp_dir("config-busy");
+        let db = Arc::new(Database::new(":memory:").unwrap());
+        let service = test_sync_service(db, &dir, Arc::new(|| {}));
+        service.queue.lock().unwrap().configuration_pending = true;
+        let config = crate::config::default_app_config();
+        let result = service
+            .queue_config_update(&config, "noop", "", false, None, None)
+            .await
+            .unwrap();
+        assert_eq!(result, Err(SyncError::Busy));
+        assert!(service.configuration_pending());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
