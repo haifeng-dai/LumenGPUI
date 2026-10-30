@@ -173,6 +173,9 @@ pub(super) fn kind(entity: &str) -> I18nKey {
 }
 
 fn field_label(field: &str, lang: Language) -> String {
+    if let Some(name) = field.strip_prefix("bibtex.") {
+        return format!("BibTeX: {name}");
+    }
     if field == "arxiv_id" {
         return "arXiv".to_string();
     }

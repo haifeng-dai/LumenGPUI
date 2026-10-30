@@ -47,7 +47,7 @@ impl DataStore {
     pub fn refresh_from_db(&mut self, cx: &mut Context<Self>) -> Result<()> {
         info!("[DataStore] 开始从数据库刷新全量缓存...");
 
-        self.literatures = self
+        let literatures = self
             .db
             .get_all_literatures()
             .map_err(|e| {
@@ -57,7 +57,7 @@ impl DataStore {
             .into_iter()
             .map(Arc::new)
             .collect();
-        self.folders = self
+        let folders = self
             .db
             .get_all_folders()
             .map_err(|e| {
@@ -67,7 +67,7 @@ impl DataStore {
             .into_iter()
             .map(Arc::new)
             .collect();
-        self.tags = self
+        let tags = self
             .db
             .get_all_tags_with_counts()
             .map_err(|e| {
@@ -77,7 +77,7 @@ impl DataStore {
             .into_iter()
             .map(|(t, n)| (Arc::new(t), n))
             .collect();
-        self.feeds = self
+        let feeds: Vec<Arc<Feed>> = self
             .db
             .get_all_feeds()
             .map_err(|e| {
@@ -89,7 +89,7 @@ impl DataStore {
             .collect();
 
         let mut all_items: Vec<Arc<FeedItem>> = Vec::new();
-        for feed in &self.feeds {
+        for feed in &feeds {
             if feed.id != models::ids::FEED_ALL
                 && feed.id != models::ids::FEED_UNREAD
                 && let Ok(items) = self.db.get_feed_items_by_feed(&feed.id)
@@ -97,6 +97,10 @@ impl DataStore {
                 all_items.extend(items.into_iter().map(Arc::new));
             }
         }
+        self.literatures = literatures;
+        self.folders = folders;
+        self.tags = tags;
+        self.feeds = feeds;
         self.feed_items = all_items;
 
         debug!(

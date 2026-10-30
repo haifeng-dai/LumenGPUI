@@ -21,7 +21,12 @@ struct Pair {
 
 impl Pair {
     fn new(left: Literature, right: Literature, lang: Language) -> Self {
-        let fields = metadata::fields(&left, &right, lang);
+        let mut fields = metadata::fields(&left, &right, lang);
+        for field in &mut fields {
+            if field.different && field.left.trim().is_empty() != field.right.trim().is_empty() {
+                field.choice = Some(field.left.trim().is_empty());
+            }
+        }
         let keep = left
             .attachments
             .iter()
@@ -351,6 +356,22 @@ mod tests {
         assert_eq!(merged.id, pair.right.id);
         assert_eq!(merged.title, pair.left.title);
         assert_eq!(merged.attachments, pair.right.attachments);
+    }
+
+    #[test]
+    fn duplicate_merge_defaults_to_the_present_value_for_either_primary() {
+        let mut left = create_literature("left", "Title", LiteratureType::Article);
+        let mut right = create_literature("right", "Title", LiteratureType::Article);
+        left.url = Some("https://example.com".into());
+        right.doi = Some("10.1000/example".into());
+        let mut pair = Pair::new(left, right, Language::En);
+        for master_right in [false, true] {
+            pair.master_right = master_right;
+            let (master, _) = pair.master_and_source();
+            let merged = metadata::apply_to(master, &pair.left, &pair.right, &pair.fields);
+            assert_eq!(merged.doi.as_deref(), Some("10.1000/example"));
+            assert_eq!(merged.url.as_deref(), Some("https://example.com"));
+        }
     }
 
     #[test]

@@ -227,11 +227,7 @@ impl super::LiteratureDetailView {
                                     ),
                             )
                             .when_some(
-                                literature
-                                    .publication
-                                    .as_ref()
-                                    .and_then(|p| p.publisher.as_ref())
-                                    .filter(|p| !p.trim().is_empty()),
+                                literature.publisher().filter(|p| !p.trim().is_empty()),
                                 |this, pub_name| {
                                     this.child(self.render_field_row(
                                         t(I18nKey::Publisher, lang),

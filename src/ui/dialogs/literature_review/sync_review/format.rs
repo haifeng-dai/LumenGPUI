@@ -15,6 +15,27 @@ pub(super) fn conflict_display_fields(
             publication.get("id").cloned().unwrap_or(Value::Null),
         );
     }
+    if let Some(data) = fields.remove("bibtex_data") {
+        let data = match data {
+            Value::String(text) => serde_json::from_str(&text).unwrap_or(Value::String(text)),
+            other => other,
+        };
+        if let Value::Object(data) = data {
+            for (key, value) in data {
+                if matches!(key.as_str(), "fields" | "unknown_fields") {
+                    if let Value::Object(entries) = value {
+                        for (name, value) in entries {
+                            fields.insert(format!("bibtex.{key}.{name}"), value);
+                        }
+                    }
+                } else {
+                    fields.insert(format!("bibtex.{key}"), value);
+                }
+            }
+        } else if !data.is_null() {
+            fields.insert("bibtex_data".into(), data);
+        }
+    }
     for field in ["attachments", "tags", "folder_ids"]
         .into_iter()
         .chain(models::sync::ATTACHMENT_LOCAL_FIELDS)
@@ -141,6 +162,9 @@ pub(super) fn conflict_field_value(
     lang: i18n::Language,
 ) -> String {
     use i18n::LiteratureTypeExt;
+    if field.starts_with("bibtex.") && (value.is_object() || value.is_array()) {
+        return serde_json::to_string(value).unwrap_or_default();
+    }
     if field == "type"
         && let Ok(kind) = serde_json::from_value::<models::LiteratureType>(value.clone())
     {
@@ -197,4 +221,24 @@ pub(super) fn conflict_field_value(
         }
     }
     conflict_display_value(value, lang)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bibtex_string_and_object_have_identical_conflict_fields() {
+        let bibtex = serde_json::json!({
+            "entry_type": "inproceedings",
+            "fields": {"note": "note"},
+            "unknown_fields": {"custom": {"value": "kept"}},
+            "editors": [{"Organization": {"name": "Example", "source": null}}]
+        });
+        let object = conflict_display_fields(serde_json::json!({"bibtex_data": bibtex}));
+        let text = conflict_display_fields(serde_json::json!({"bibtex_data": bibtex.to_string()}));
+        assert_eq!(object, text);
+        assert_eq!(object["bibtex.fields.note"], "note");
+        assert_eq!(object["bibtex.unknown_fields.custom"]["value"], "kept");
+    }
 }

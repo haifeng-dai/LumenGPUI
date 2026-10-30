@@ -12,7 +12,7 @@ use gpui_component::{ActiveTheme, Icon, Theme, h_flex, v_flex};
 use log::{debug, info, warn};
 
 // ── 3. 工作区依赖库导入 (Workspace Crates) ──
-use i18n::{I18nKey, Language, LiteratureTypeExt, t};
+use i18n::{I18nKey, Language, t};
 use models::{Literature, ReadingStatus, Tag};
 use parser::normalize::author_full_name;
 
@@ -103,7 +103,7 @@ impl LiteratureItemViewModel {
                     .join(", ");
 
                 // Pre-compute meta details line
-                let type_name = t(literature.literature_type.i18n_key(), language);
+                let type_name = i18n::literature_type::literature_type_label(&literature, language);
                 let journal = literature
                     .publication
                     .as_ref()
