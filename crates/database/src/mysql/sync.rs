@@ -73,7 +73,7 @@ pub enum VersionedWriteResult {
 /// `entity_spec` 固定，payload 仅承载该实体的序列化业务字段。
 #[derive(Clone, Debug)]
 pub enum SyncEntityPayload {
-    Literature(Literature),
+    Literature(Box<Literature>),
     Publication(Publication),
     Author(Author),
     LiteratureAuthor(RelationAuthor),
@@ -247,6 +247,7 @@ pub(super) fn entity_spec(
                 "version",
                 "created_at",
                 "updated_at",
+                "bibtex_data",
             ],
         ),
         SyncEntityType::Publication => (
@@ -464,6 +465,7 @@ impl MySqlManager {
         use models::sync::{SyncEntityKey, SyncRecordVersion};
         let pool = self.get_pool().await?;
         let mut conn = pool.get_conn().await?;
+        self.verify_sync_connection(&mut conn).await?;
         begin_read_snapshot(&mut conn, run_id).await?;
         let result = async {
             let mut entries = Vec::new();
@@ -528,6 +530,7 @@ impl MySqlManager {
         }
         let pool = self.get_pool().await?;
         let mut conn = pool.get_conn().await?;
+        self.verify_sync_connection(&mut conn).await?;
         begin_read_snapshot(&mut conn, run_id).await?;
         let result = async {
             let mut records = Vec::new();
@@ -590,6 +593,7 @@ impl MySqlManager {
     ) -> Result<Vec<crate::RemoteRecord>> {
         let pool = self.get_pool().await?;
         let mut conn = pool.get_conn().await?;
+        self.verify_sync_connection(&mut conn).await?;
         begin_read_snapshot(&mut conn, run_id).await?;
         let result = async {
             let mut records = Vec::new();
@@ -635,6 +639,7 @@ impl MySqlManager {
             .join(" AND ");
         let pool = self.get_pool().await?;
         let mut conn = pool.get_conn().await?;
+        self.verify_sync_connection(&mut conn).await?;
         let mut tx = trace_mysql_operation(run_id, "upload_start_transaction", || async {
             conn.start_transaction(TxOpts::default())
                 .await
@@ -821,7 +826,21 @@ fn decode_entity_rows(
             let value = row
                 .get::<MySqlValue, _>(index)
                 .ok_or_else(|| anyhow!("missing remote column {column}"))?;
-            payload.insert((*column).to_string(), mysql_json(value));
+            let value = if *column == "bibtex_data" {
+                match value {
+                    MySqlValue::NULL => JsonValue::Null,
+                    MySqlValue::Bytes(bytes) => JsonValue::String(String::from_utf8(bytes)?),
+                    _ => return Err(anyhow!("invalid remote bibtex_data column")),
+                }
+            } else {
+                mysql_json(value)
+            };
+            payload.insert((*column).to_string(), value);
+        }
+        if entity == SyncEntityType::Literature {
+            crate::sync_download::validate_bibtex_value(&payload["bibtex_data"]).map_err(
+                |reason| anyhow!("invalid_remote_record reason={reason} field=bibtex_data"),
+            )?;
         }
         let entity_type = entity;
         let canonical_payload = if entity_type == crate::SyncEntityType::Annotation {
@@ -894,6 +913,9 @@ fn normalized_fields(entity: SyncEntityType, mut value: JsonValue) -> JsonValue 
                 .and_then(|publication| publication.get("id").cloned())
                 .unwrap_or(JsonValue::Null);
             fields.insert("publication_id".to_string(), publication_id);
+            if let Some(value @ JsonValue::Object(_)) = fields.get_mut("bibtex_data") {
+                *value = JsonValue::String(value.to_string());
+            }
         }
     }
     value
@@ -913,6 +935,12 @@ pub(super) fn validate_fields(value: &JsonValue, columns: &[&str]) -> Result<()>
         if value.get(*column).is_none() {
             return Err(anyhow!("sync payload is missing required field: {column}"));
         }
+    }
+    if columns.contains(&"bibtex_data") {
+        crate::sync_download::validate_bibtex_value(
+            value.get("bibtex_data").unwrap_or(&JsonValue::Null),
+        )
+        .map_err(|reason| anyhow!("invalid_remote_record reason={reason} field=bibtex_data"))?;
     }
     if columns.contains(&"rect_x") {
         let kind = value["kind"]

@@ -68,6 +68,7 @@ impl MySqlManager {
         );
         let pool = self.get_pool().await.context("获取快照覆盖连接池失败")?;
         let mut conn = pool.get_conn().await.context("等待快照覆盖连接失败")?;
+        self.verify_sync_connection(&mut conn).await?;
         let max_packet: u64 = conn
             .query_first("SELECT @@max_allowed_packet")
             .await

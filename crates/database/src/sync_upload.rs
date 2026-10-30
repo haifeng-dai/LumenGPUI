@@ -23,7 +23,7 @@ impl Database {
         macro_rules! add {
             ($entity:expr, $rows:expr, $payload:ident) => {
                 for value in $rows? {
-                    let payload = SyncEntityPayload::$payload(value);
+                    let payload = SyncEntityPayload::$payload(value.into());
                     let key = payload_key(&payload);
 
                     let expected_remote_version =

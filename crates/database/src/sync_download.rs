@@ -872,7 +872,38 @@ fn validate_remote_columns(
             .into());
         }
     }
+    if entity == SyncEntityType::Literature {
+        validate_bibtex_value(canon_obj.get("bibtex_data").unwrap_or(&JsonValue::Null)).map_err(
+            |reason| RemoteRecordValidationError {
+                entity_type: entity,
+                batch_index,
+                reason,
+                kind_encoding: None,
+                rect_presence: None,
+                field: Some("bibtex_data"),
+            },
+        )?;
+    }
     Ok(())
+}
+
+/// Validate both SQLite text and model JSON forms before writing either backend.
+pub(crate) fn validate_bibtex_value(value: &JsonValue) -> Result<(), &'static str> {
+    if value.is_null() {
+        return Ok(());
+    }
+    let text = match value {
+        JsonValue::String(text) => text.clone(),
+        JsonValue::Object(_) => value.to_string(),
+        _ => return Err("invalid_bibtex_data_shape"),
+    };
+    if text.len() > 16_777_215 {
+        return Err("bibtex_data_exceeds_mysql_mediumtext");
+    }
+    let data: models::BibtexData =
+        serde_json::from_str(&text).map_err(|_| "invalid_bibtex_data")?;
+    data.validate()
+        .map_err(|_| "unsupported_or_invalid_bibtex_data")
 }
 
 /// 两种写入共用字段映射；SQL 只生成一次，预编译语句由 SQLite 连接缓存。
@@ -1086,6 +1117,7 @@ fn columns(
                 "version",
                 "created_at",
                 "updated_at",
+                "bibtex_data",
             ],
         ),
         SyncEntityType::Publication => (
@@ -1431,6 +1463,83 @@ impl Database {
 mod tests {
     use super::*;
     use crate::Database;
+
+    #[test]
+    fn bibtex_payload_validation_preserves_supported_data_and_rejects_invalid() {
+        let data = models::BibtexData::from_legacy_type("conference");
+        let object = serde_json::to_value(&data).unwrap();
+        assert!(validate_bibtex_value(&object).is_ok());
+        assert!(validate_bibtex_value(&JsonValue::String(object.to_string())).is_ok());
+        assert!(validate_bibtex_value(&JsonValue::Null).is_ok());
+        assert!(validate_bibtex_value(&serde_json::json!({"schema_version": 2})).is_err());
+        assert!(validate_bibtex_value(&serde_json::json!("{invalid")).is_err());
+    }
+
+    #[test]
+    fn bibtex_data_survives_snapshot_and_download() {
+        let source = Database::new(":memory:").unwrap();
+        let destination = Database::new(":memory:").unwrap();
+        let id = "91370046-7b9c-4663-ab5a-c3d9e361316a";
+        let mut literature =
+            models::create_literature(id, "Example", models::LiteratureType::Conference);
+        let mut bibtex = models::BibtexData::from_legacy_type("conference");
+        bibtex.editors.push(models::BibtexEditor::Organization {
+            name: "Editorial Group".into(),
+            source: None,
+        });
+        bibtex.unknown_fields.insert(
+            "custom".into(),
+            models::BibtexUnknownField {
+                value: "preserve".into(),
+            },
+        );
+        bibtex.source = Some(models::BibtexSource {
+            original_booktitle: Some("Original proceedings".into()),
+            ..Default::default()
+        });
+        literature.bibtex_data = Some(bibtex.clone());
+        source.insert_literature(&literature).unwrap();
+        let records = source.read_sync_snapshot().unwrap();
+        let record = records
+            .into_iter()
+            .find(|record| {
+                record.entity_type == SyncEntityType::Literature && record.payload["id"] == id
+            })
+            .unwrap();
+        destination
+            .apply_remote_download_atomically(std::slice::from_ref(&record), |_, _| {
+                DownloadAction::Apply
+            })
+            .unwrap();
+        let result = destination
+            .read_sync_snapshot()
+            .unwrap()
+            .into_iter()
+            .find(|record| {
+                record.entity_type == SyncEntityType::Literature && record.payload["id"] == id
+            })
+            .unwrap();
+        let restored: models::BibtexData =
+            serde_json::from_str(result.payload["bibtex_data"].as_str().unwrap()).unwrap();
+        assert_eq!(restored, bibtex);
+        let mut invalid = record;
+        invalid.payload["bibtex_data"] = serde_json::json!("{invalid");
+        assert!(
+            destination
+                .apply_remote_download_atomically(&[invalid], |_, _| DownloadAction::Apply)
+                .is_err()
+        );
+        let unchanged = destination
+            .read_sync_snapshot()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.entity_type == SyncEntityType::Literature && row.payload["id"] == id)
+            .unwrap();
+        assert_eq!(
+            unchanged.payload["bibtex_data"],
+            result.payload["bibtex_data"]
+        );
+    }
 
     fn tag_record(id: &str, version: i64, name: &str) -> RemoteRecord {
         RemoteRecord {

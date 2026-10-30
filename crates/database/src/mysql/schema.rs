@@ -3,9 +3,41 @@ use anyhow::{Result, anyhow};
 use log::info;
 use mysql_async::prelude::*;
 
+pub(super) async fn verify_bibtex_schema(conn: &mut mysql_async::Conn) -> Result<()> {
+    let column: Option<(String, Option<String>, String)> = conn.exec_first(
+        "SELECT DATA_TYPE, CHARACTER_SET_NAME, IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='literatures' AND COLUMN_NAME='bibtex_data'", (),
+    ).await?;
+    if column != Some(("mediumtext".into(), Some("utf8mb4".into()), "YES".into())) {
+        return Err(anyhow!("remote database requires BibTeX schema upgrade"));
+    }
+    Ok(())
+}
+
 pub async fn ensure_remote_tables(conn: &mut mysql_async::Conn) -> Result<()> {
+    let lock_name: String = conn
+        .query_first("SELECT CONCAT('lumen-schema-', LEFT(SHA2(DATABASE(), 256), 48))")
+        .await?
+        .ok_or_else(|| anyhow!("database is not selected"))?;
+    let acquired: Option<u8> = conn
+        .exec_first("SELECT GET_LOCK(?, 30)", (&lock_name,))
+        .await?;
+    if acquired != Some(1) {
+        return Err(anyhow!("could not acquire remote schema migration lock"));
+    }
+    let result = ensure_remote_tables_locked(conn).await;
+    let release = conn
+        .exec_first::<u8, _, _>("SELECT RELEASE_LOCK(?)", (&lock_name,))
+        .await;
+    result?;
+    if release? != Some(1) {
+        return Err(anyhow!("could not release remote schema migration lock"));
+    }
+    Ok(())
+}
+
+async fn ensure_remote_tables_locked(conn: &mut mysql_async::Conn) -> Result<()> {
     let create_tables = [
-        "CREATE TABLE IF NOT EXISTS literatures (id VARCHAR(64) PRIMARY KEY, title TEXT NOT NULL, year INT, month INT, day INT, type TEXT NOT NULL, publication_id VARCHAR(64), volume TEXT, issue TEXT, pages TEXT, abstract_text MEDIUMTEXT, doi TEXT, arxiv_id TEXT, url TEXT, rating INT DEFAULT 0, reading_status TEXT, is_deleted BOOLEAN DEFAULT 0, version INT DEFAULT 1, created_at BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL DEFAULT 0) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+        "CREATE TABLE IF NOT EXISTS literatures (id VARCHAR(64) PRIMARY KEY, title TEXT NOT NULL, year INT, month INT, day INT, type TEXT NOT NULL, publication_id VARCHAR(64), volume TEXT, issue TEXT, pages TEXT, abstract_text MEDIUMTEXT, doi TEXT, arxiv_id TEXT, url TEXT, rating INT DEFAULT 0, reading_status TEXT, is_deleted BOOLEAN DEFAULT 0, version INT DEFAULT 1, created_at BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL DEFAULT 0, bibtex_data MEDIUMTEXT CHARACTER SET utf8mb4 NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
         "CREATE TABLE IF NOT EXISTS publications (id VARCHAR(64) PRIMARY KEY, name TEXT NOT NULL, publication_type TEXT NOT NULL, abbreviation TEXT, publisher TEXT, ccf_rank TEXT, jcr_rank TEXT, cas_rank TEXT, is_deleted BOOLEAN DEFAULT 0, version INT DEFAULT 1, created_at BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL DEFAULT 0) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
         "CREATE TABLE IF NOT EXISTS authors (id VARCHAR(64) PRIMARY KEY, first_name TEXT NOT NULL, last_name TEXT NOT NULL, middle_name TEXT, is_deleted BOOLEAN DEFAULT 0, version INT DEFAULT 1, created_at BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL DEFAULT 0) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
         "CREATE TABLE IF NOT EXISTS literature_authors (literature_id VARCHAR(64) NOT NULL, author_id VARCHAR(64) NOT NULL, sort_order INT DEFAULT 0, is_deleted BOOLEAN DEFAULT 0, version INT DEFAULT 1, updated_at BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (literature_id, author_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
@@ -22,6 +54,21 @@ pub async fn ensure_remote_tables(conn: &mut mysql_async::Conn) -> Result<()> {
     ];
     for sql in create_tables {
         conn.query_drop(sql).await?;
+    }
+
+    let column: Option<(String, Option<String>, String)> = conn.exec_first(
+        "SELECT DATA_TYPE, CHARACTER_SET_NAME, IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='literatures' AND COLUMN_NAME='bibtex_data'",
+        (),
+    ).await?;
+    if column.is_none() {
+        conn.query_drop(
+            "ALTER TABLE literatures ADD COLUMN bibtex_data MEDIUMTEXT CHARACTER SET utf8mb4 NULL",
+        )
+        .await?;
+    } else if column != Some(("mediumtext".into(), Some("utf8mb4".into()), "YES".into())) {
+        return Err(anyhow!(
+            "incompatible remote literatures.bibtex_data column"
+        ));
     }
 
     let indexes = [
