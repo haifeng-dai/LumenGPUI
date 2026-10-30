@@ -9,7 +9,6 @@ anyhow = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
 log = { workspace = true }
 mysql_async = { version = "0.37", features = ["chrono"] }
-mysql_common = "0.38"
 rusqlite = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

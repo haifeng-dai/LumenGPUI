@@ -317,275 +317,6 @@ fn unique_attachment_filename(root: &Path, filename: &str, attachment_id: &str) 
     format!("{stem}_{attachment_id}{extension}")
 }
 
-#[cfg(test)]
-mod attachment_rename_path_tests {
-    use super::LiteratureService;
-    use models::{
-        LiteratureType,
-        constructors::{create_attachment, create_literature},
-    };
-    use std::{fs, path::Path, sync::Arc};
-
-    #[test]
-    fn detail_save_failure_restores_renamed_attachment() {
-        let root =
-            std::env::temp_dir().join(format!("lumen-detail-rollback-{}", uuid::Uuid::new_v4()));
-        let attachment_dir = root.join("attachments");
-        fs::create_dir_all(&attachment_dir).unwrap();
-        let original = attachment_dir.join("old.pdf");
-        fs::write(&original, b"pdf contents").unwrap();
-        let db_path = root.join("library.sqlite");
-        let db = Arc::new(database::Database::new(&db_path).unwrap());
-        let mut item = create_literature("work", "Old", LiteratureType::Article);
-        let mut attachment = create_attachment(
-            "att".into(),
-            "work".into(),
-            original.to_string_lossy().into_owned(),
-            "old.pdf".into(),
-            12,
-        );
-        attachment.is_main = true;
-        item.attachments.push(attachment);
-        db.insert_literature(&item).unwrap();
-        let mut edited = db.get_literature("work").unwrap().unwrap();
-        edited.title = "New".into();
-        let conn = rusqlite::Connection::open(&db_path).unwrap();
-        conn.execute_batch("CREATE TRIGGER deny_literature_update BEFORE UPDATE ON literatures BEGIN SELECT RAISE(ABORT, 'injected save failure'); END;").unwrap();
-        let service = LiteratureService::new();
-        assert!(
-            service
-                .update_literature_details(
-                    db.clone(),
-                    Arc::new(|| {}),
-                    "{title}",
-                    &attachment_dir,
-                    edited
-                )
-                .is_err()
-        );
-        assert_eq!(fs::read(&original).unwrap(), b"pdf contents");
-        assert_eq!(fs::read_dir(&attachment_dir).unwrap().count(), 1);
-        let saved = db.get_literature("work").unwrap().unwrap();
-        assert_eq!(saved.title, "Old");
-        assert_eq!(Path::new(&saved.attachments[0].file_path), original);
-        drop(conn);
-        drop(db);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn restore_renamed_paths_preserves_existing_files() {
-        let root = std::env::temp_dir().join(format!("lumen-restore-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
-        let original = root.join("nested").join("original.pdf");
-        let renamed = root.join("renamed.pdf");
-        fs::write(&renamed, b"attachment").unwrap();
-        let paths = vec![(
-            original.to_string_lossy().into_owned(),
-            renamed.to_string_lossy().into_owned(),
-        )];
-        assert!(LiteratureService::restore_renamed_paths(&paths).is_empty());
-        assert_eq!(fs::read(&original).unwrap(), b"attachment");
-        assert!(!renamed.exists());
-        fs::write(&renamed, b"other").unwrap();
-        let failures = LiteratureService::restore_renamed_paths(&paths);
-        assert_eq!(failures.len(), 1);
-        assert_eq!(fs::read(&original).unwrap(), b"attachment");
-        assert_eq!(fs::read(&renamed).unwrap(), b"other");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn saves_preserve_bibtex_data_and_invalidate_only_changed_expression() {
-        let db = Arc::new(database::Database::new(":memory:").unwrap());
-        let service = LiteratureService::new();
-        let mut item = create_literature("work", "Original", LiteratureType::Article);
-        let mut data = models::BibtexData::from_legacy_type("article");
-        data.editors.push(models::BibtexEditor::Organization {
-            name: "Institute".into(),
-            source: None,
-        });
-        let expression = |value: &str| models::BibtexExpression {
-            expression: value.into(),
-            value_fingerprint: value.into(),
-            valid: true,
-            dependencies: Vec::new(),
-        };
-        let mut source = models::BibtexSource::default();
-        source
-            .expressions
-            .insert("TITLE".into(), expression("Original"));
-        source.expressions.insert("note".into(), expression("Note"));
-        data.source = Some(source);
-        data.fields.insert("note".into(), "Note".into());
-        item.bibtex_data = Some(data);
-        service
-            .save_literature(db.clone(), Arc::new(|| {}), item)
-            .unwrap();
-        let mut saved = db.get_literature("work").unwrap().unwrap();
-        saved.title = "Edited".into();
-        service
-            .save_literature(db.clone(), Arc::new(|| {}), saved)
-            .unwrap();
-        let mut saved = db.get_literature("work").unwrap().unwrap();
-        let data = saved.bibtex_data.as_ref().unwrap();
-        assert_eq!(data.editors.len(), 1);
-        let source = data.source.as_ref().unwrap();
-        assert!(!source.expressions["TITLE"].valid);
-        assert!(source.expressions["note"].valid);
-        saved.attachments.push(create_attachment(
-            "att".into(),
-            "work".into(),
-            "/tmp/isolated.pdf".into(),
-            "isolated.pdf".into(),
-            0,
-        ));
-        service
-            .save_literature(db.clone(), Arc::new(|| {}), saved.clone())
-            .unwrap();
-        let reloaded = db.get_literature("work").unwrap().unwrap();
-        assert_eq!(reloaded.bibtex_data, saved.bibtex_data);
-        assert_eq!(reloaded.attachments.len(), 1);
-    }
-
-    #[test]
-    fn save_keeps_bibtex_doi_and_arxiv_url_as_separate_fields() {
-        let db = Arc::new(database::Database::new(":memory:").unwrap());
-        let mut item = create_literature("work", "A preprint", LiteratureType::Preprint);
-        item.doi = Some("10.48550/arXiv.2401.01234".into());
-        item.url = Some("https://arxiv.org/abs/2401.01234".into());
-        item.arxiv_id = Some("2401.01234".into());
-        let mut data = models::BibtexData::from_legacy_type("preprint");
-        data.source = Some(models::BibtexSource::default());
-        item.bibtex_data = Some(data);
-
-        LiteratureService::new()
-            .save_literature(db.clone(), Arc::new(|| {}), item)
-            .unwrap();
-
-        let saved = db.get_literature("work").unwrap().unwrap();
-        assert_eq!(saved.doi.as_deref(), Some("10.48550/arXiv.2401.01234"));
-        assert_eq!(
-            saved.url.as_deref(),
-            Some("https://arxiv.org/abs/2401.01234")
-        );
-        assert_eq!(saved.arxiv_id.as_deref(), Some("2401.01234"));
-    }
-
-    #[test]
-    fn bibtex_institutional_author_is_not_reused_as_a_person_with_same_display_name() {
-        use parser::export::{BibTeXExporter, Exporter};
-        let db = Arc::new(database::Database::new(":memory:").unwrap());
-        let mut person = create_literature("person", "Existing", LiteratureType::Article);
-        person
-            .authors
-            .push(models::create_author("Society", "Test Research"));
-        db.insert_literature(&person).unwrap();
-        let item = parser::BibTeXParser::parse(
-            "@article{k,title={Paper},author={{Test Research Society}}}",
-        )
-        .unwrap()
-        .remove(0);
-        LiteratureService::new()
-            .save_literature(db.clone(), Arc::new(|| {}), item.clone())
-            .unwrap();
-        let saved = db.get_literature(&item.id).unwrap().unwrap();
-        assert_eq!(saved.authors[0].last_name, "Test Research Society");
-        assert!(saved.authors[0].first_name.is_empty());
-        assert!(
-            BibTeXExporter
-                .export_to_string(&[saved], false)
-                .unwrap()
-                .contains("author = {{Test Research Society}}")
-        );
-    }
-
-    #[test]
-    fn batch_rename_handles_root_and_literature_uuid_directories_in_place() {
-        let temp_dir =
-            std::env::temp_dir().join(format!("lumen-rename-paths-{}", uuid::Uuid::new_v4()));
-        let attachments_dir = temp_dir.join("attachments");
-        let literature_id = uuid::Uuid::new_v4().to_string();
-        let nested_dir = attachments_dir.join(&literature_id);
-        fs::create_dir_all(&nested_dir).unwrap();
-
-        let root_file = attachments_dir.join("old_ab12.pdf");
-        let nested_file = nested_dir.join("old_att_cd34.pdf");
-        let occupied_target = attachments_dir.join("A Paper_ab12.pdf");
-        fs::write(&root_file, b"root attachment").unwrap();
-        fs::write(&nested_file, b"nested attachment").unwrap();
-        fs::write(&occupied_target, b"preserve existing file").unwrap();
-
-        let mut literature =
-            create_literature(literature_id.clone(), "A Paper", LiteratureType::Article);
-        let mut root_attachment = create_attachment(
-            "root-attachment".into(),
-            literature_id.clone(),
-            root_file.to_string_lossy().into_owned(),
-            "old_ab12.pdf".into(),
-            15,
-        );
-        root_attachment.is_main = true;
-        literature.attachments.push(root_attachment);
-        literature.attachments.push(create_attachment(
-            "nested-attachment".into(),
-            literature_id,
-            nested_file.to_string_lossy().into_owned(),
-            "old_att_cd34.pdf".into(),
-            18,
-        ));
-
-        let service = LiteratureService::new();
-        let stats = service.rename_local_attachments(&mut literature, "{title}", &attachments_dir);
-        assert_eq!(stats.success, 2);
-        assert_eq!(stats.skipped, 0);
-        assert!(stats.failures.is_empty());
-
-        let root_renamed = Path::new(&literature.attachments[0].file_path).to_path_buf();
-        let nested_renamed = attachments_dir.join("A Paper_att_cd34.pdf");
-        assert!(root_renamed.is_file());
-        assert_ne!(root_renamed, occupied_target);
-        assert_eq!(
-            fs::read(&occupied_target).unwrap(),
-            b"preserve existing file"
-        );
-        assert!(nested_renamed.is_file());
-        assert!(!root_file.exists());
-        assert!(!nested_file.exists());
-        assert!(!nested_dir.exists());
-        assert_eq!(
-            Path::new(&literature.attachments[0].file_path),
-            root_renamed
-        );
-        assert_eq!(
-            Path::new(&literature.attachments[1].file_path),
-            nested_renamed
-        );
-
-        let db = Arc::new(database::Database::new(":memory:").unwrap());
-        service
-            .save_literature(db.clone(), Arc::new(|| {}), literature.clone())
-            .unwrap();
-        let persisted = db.get_literature(&literature.id).unwrap().unwrap();
-        assert_eq!(
-            persisted.attachments[0].file_path,
-            root_renamed.to_string_lossy()
-        );
-        assert_eq!(
-            persisted.attachments[1].file_path,
-            nested_renamed.to_string_lossy()
-        );
-
-        let second_pass =
-            service.rename_local_attachments(&mut literature, "{title}", &attachments_dir);
-        assert_eq!(second_pass.success, 0, "renamed={:?}", second_pass.renamed);
-        assert_eq!(second_pass.skipped, 2);
-        assert!(second_pass.failures.is_empty());
-
-        fs::remove_dir_all(temp_dir).unwrap();
-    }
-}
-
 impl Default for LiteratureService {
     fn default() -> Self {
         Self::new()
@@ -1008,5 +739,274 @@ impl LiteratureService {
 
     pub fn delete_note(&self, db: &Database, note_id: &str) -> bool {
         db.delete_note(note_id).unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod attachment_rename_path_tests {
+    use super::LiteratureService;
+    use models::{
+        LiteratureType,
+        constructors::{create_attachment, create_literature},
+    };
+    use std::{fs, path::Path, sync::Arc};
+
+    #[test]
+    fn detail_save_failure_restores_renamed_attachment() {
+        let root =
+            std::env::temp_dir().join(format!("lumen-detail-rollback-{}", uuid::Uuid::new_v4()));
+        let attachment_dir = root.join("attachments");
+        fs::create_dir_all(&attachment_dir).unwrap();
+        let original = attachment_dir.join("old.pdf");
+        fs::write(&original, b"pdf contents").unwrap();
+        let db_path = root.join("library.sqlite");
+        let db = Arc::new(database::Database::new(&db_path).unwrap());
+        let mut item = create_literature("work", "Old", LiteratureType::Article);
+        let mut attachment = create_attachment(
+            "att".into(),
+            "work".into(),
+            original.to_string_lossy().into_owned(),
+            "old.pdf".into(),
+            12,
+        );
+        attachment.is_main = true;
+        item.attachments.push(attachment);
+        db.insert_literature(&item).unwrap();
+        let mut edited = db.get_literature("work").unwrap().unwrap();
+        edited.title = "New".into();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TRIGGER deny_literature_update BEFORE UPDATE ON literatures BEGIN SELECT RAISE(ABORT, 'injected save failure'); END;").unwrap();
+        let service = LiteratureService::new();
+        assert!(
+            service
+                .update_literature_details(
+                    db.clone(),
+                    Arc::new(|| {}),
+                    "{title}",
+                    &attachment_dir,
+                    edited
+                )
+                .is_err()
+        );
+        assert_eq!(fs::read(&original).unwrap(), b"pdf contents");
+        assert_eq!(fs::read_dir(&attachment_dir).unwrap().count(), 1);
+        let saved = db.get_literature("work").unwrap().unwrap();
+        assert_eq!(saved.title, "Old");
+        assert_eq!(Path::new(&saved.attachments[0].file_path), original);
+        drop(conn);
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_renamed_paths_preserves_existing_files() {
+        let root = std::env::temp_dir().join(format!("lumen-restore-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let original = root.join("nested").join("original.pdf");
+        let renamed = root.join("renamed.pdf");
+        fs::write(&renamed, b"attachment").unwrap();
+        let paths = vec![(
+            original.to_string_lossy().into_owned(),
+            renamed.to_string_lossy().into_owned(),
+        )];
+        assert!(LiteratureService::restore_renamed_paths(&paths).is_empty());
+        assert_eq!(fs::read(&original).unwrap(), b"attachment");
+        assert!(!renamed.exists());
+        fs::write(&renamed, b"other").unwrap();
+        let failures = LiteratureService::restore_renamed_paths(&paths);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(fs::read(&original).unwrap(), b"attachment");
+        assert_eq!(fs::read(&renamed).unwrap(), b"other");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saves_preserve_bibtex_data_and_invalidate_only_changed_expression() {
+        let db = Arc::new(database::Database::new(":memory:").unwrap());
+        let service = LiteratureService::new();
+        let mut item = create_literature("work", "Original", LiteratureType::Article);
+        let mut data = models::BibtexData::from_legacy_type("article");
+        data.editors.push(models::BibtexEditor::Organization {
+            name: "Institute".into(),
+            source: None,
+        });
+        let expression = |value: &str| models::BibtexExpression {
+            expression: value.into(),
+            value_fingerprint: value.into(),
+            valid: true,
+            dependencies: Vec::new(),
+        };
+        let mut source = models::BibtexSource::default();
+        source
+            .expressions
+            .insert("TITLE".into(), expression("Original"));
+        source.expressions.insert("note".into(), expression("Note"));
+        data.source = Some(source);
+        data.fields.insert("note".into(), "Note".into());
+        item.bibtex_data = Some(data);
+        service
+            .save_literature(db.clone(), Arc::new(|| {}), item)
+            .unwrap();
+        let mut saved = db.get_literature("work").unwrap().unwrap();
+        saved.title = "Edited".into();
+        service
+            .save_literature(db.clone(), Arc::new(|| {}), saved)
+            .unwrap();
+        let mut saved = db.get_literature("work").unwrap().unwrap();
+        let data = saved.bibtex_data.as_ref().unwrap();
+        assert_eq!(data.editors.len(), 1);
+        let source = data.source.as_ref().unwrap();
+        assert!(!source.expressions["TITLE"].valid);
+        assert!(source.expressions["note"].valid);
+        saved.attachments.push(create_attachment(
+            "att".into(),
+            "work".into(),
+            "/tmp/isolated.pdf".into(),
+            "isolated.pdf".into(),
+            0,
+        ));
+        service
+            .save_literature(db.clone(), Arc::new(|| {}), saved.clone())
+            .unwrap();
+        let reloaded = db.get_literature("work").unwrap().unwrap();
+        assert_eq!(reloaded.bibtex_data, saved.bibtex_data);
+        assert_eq!(reloaded.attachments.len(), 1);
+    }
+
+    #[test]
+    fn save_keeps_bibtex_doi_and_arxiv_url_as_separate_fields() {
+        let db = Arc::new(database::Database::new(":memory:").unwrap());
+        let mut item = create_literature("work", "A preprint", LiteratureType::Preprint);
+        item.doi = Some("10.48550/arXiv.2401.01234".into());
+        item.url = Some("https://arxiv.org/abs/2401.01234".into());
+        item.arxiv_id = Some("2401.01234".into());
+        let mut data = models::BibtexData::from_legacy_type("preprint");
+        data.source = Some(models::BibtexSource::default());
+        item.bibtex_data = Some(data);
+
+        LiteratureService::new()
+            .save_literature(db.clone(), Arc::new(|| {}), item)
+            .unwrap();
+
+        let saved = db.get_literature("work").unwrap().unwrap();
+        assert_eq!(saved.doi.as_deref(), Some("10.48550/arXiv.2401.01234"));
+        assert_eq!(
+            saved.url.as_deref(),
+            Some("https://arxiv.org/abs/2401.01234")
+        );
+        assert_eq!(saved.arxiv_id.as_deref(), Some("2401.01234"));
+    }
+
+    #[test]
+    fn bibtex_institutional_author_is_not_reused_as_a_person_with_same_display_name() {
+        use parser::export::{BibTeXExporter, Exporter};
+        let db = Arc::new(database::Database::new(":memory:").unwrap());
+        let mut person = create_literature("person", "Existing", LiteratureType::Article);
+        person
+            .authors
+            .push(models::create_author("Society", "Test Research"));
+        db.insert_literature(&person).unwrap();
+        let item = parser::BibTeXParser::parse(
+            "@article{k,title={Paper},author={{Test Research Society}}}",
+        )
+        .unwrap()
+        .remove(0);
+        LiteratureService::new()
+            .save_literature(db.clone(), Arc::new(|| {}), item.clone())
+            .unwrap();
+        let saved = db.get_literature(&item.id).unwrap().unwrap();
+        assert_eq!(saved.authors[0].last_name, "Test Research Society");
+        assert!(saved.authors[0].first_name.is_empty());
+        assert!(
+            BibTeXExporter
+                .export_to_string(&[saved], false)
+                .unwrap()
+                .contains("author = {{Test Research Society}}")
+        );
+    }
+
+    #[test]
+    fn batch_rename_handles_root_and_literature_uuid_directories_in_place() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("lumen-rename-paths-{}", uuid::Uuid::new_v4()));
+        let attachments_dir = temp_dir.join("attachments");
+        let literature_id = uuid::Uuid::new_v4().to_string();
+        let nested_dir = attachments_dir.join(&literature_id);
+        fs::create_dir_all(&nested_dir).unwrap();
+
+        let root_file = attachments_dir.join("old_ab12.pdf");
+        let nested_file = nested_dir.join("old_att_cd34.pdf");
+        let occupied_target = attachments_dir.join("A Paper_ab12.pdf");
+        fs::write(&root_file, b"root attachment").unwrap();
+        fs::write(&nested_file, b"nested attachment").unwrap();
+        fs::write(&occupied_target, b"preserve existing file").unwrap();
+
+        let mut literature =
+            create_literature(literature_id.clone(), "A Paper", LiteratureType::Article);
+        let mut root_attachment = create_attachment(
+            "root-attachment".into(),
+            literature_id.clone(),
+            root_file.to_string_lossy().into_owned(),
+            "old_ab12.pdf".into(),
+            15,
+        );
+        root_attachment.is_main = true;
+        literature.attachments.push(root_attachment);
+        literature.attachments.push(create_attachment(
+            "nested-attachment".into(),
+            literature_id,
+            nested_file.to_string_lossy().into_owned(),
+            "old_att_cd34.pdf".into(),
+            18,
+        ));
+
+        let service = LiteratureService::new();
+        let stats = service.rename_local_attachments(&mut literature, "{title}", &attachments_dir);
+        assert_eq!(stats.success, 2);
+        assert_eq!(stats.skipped, 0);
+        assert!(stats.failures.is_empty());
+
+        let root_renamed = Path::new(&literature.attachments[0].file_path).to_path_buf();
+        let nested_renamed = attachments_dir.join("A Paper_att_cd34.pdf");
+        assert!(root_renamed.is_file());
+        assert_ne!(root_renamed, occupied_target);
+        assert_eq!(
+            fs::read(&occupied_target).unwrap(),
+            b"preserve existing file"
+        );
+        assert!(nested_renamed.is_file());
+        assert!(!root_file.exists());
+        assert!(!nested_file.exists());
+        assert!(!nested_dir.exists());
+        assert_eq!(
+            Path::new(&literature.attachments[0].file_path),
+            root_renamed
+        );
+        assert_eq!(
+            Path::new(&literature.attachments[1].file_path),
+            nested_renamed
+        );
+
+        let db = Arc::new(database::Database::new(":memory:").unwrap());
+        service
+            .save_literature(db.clone(), Arc::new(|| {}), literature.clone())
+            .unwrap();
+        let persisted = db.get_literature(&literature.id).unwrap().unwrap();
+        assert_eq!(
+            persisted.attachments[0].file_path,
+            root_renamed.to_string_lossy()
+        );
+        assert_eq!(
+            persisted.attachments[1].file_path,
+            nested_renamed.to_string_lossy()
+        );
+
+        let second_pass =
+            service.rename_local_attachments(&mut literature, "{title}", &attachments_dir);
+        assert_eq!(second_pass.success, 0, "renamed={:?}", second_pass.renamed);
+        assert_eq!(second_pass.skipped, 2);
+        assert!(second_pass.failures.is_empty());
+
+        fs::remove_dir_all(temp_dir).unwrap();
     }
 }

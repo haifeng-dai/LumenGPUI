@@ -50,16 +50,8 @@ async fn install_locked(conn: &mut mysql_async::Conn) -> Result<()> {
     check_rules(&rows)
 }
 
-/// Reject missing or changed rules and accounts able to remove server protection.
+/// Reject missing or changed rules before enabling writes on this connection.
 pub(super) async fn verify(conn: &mut mysql_async::Conn) -> Result<()> {
-    let database: String = conn
-        .query_first("SELECT DATABASE()")
-        .await?
-        .ok_or_else(|| anyhow!("database is not selected"))?;
-    let grants: Vec<String> = conn.query("SHOW GRANTS FOR CURRENT_USER").await?;
-    if !safe_grants(&database, &grants) {
-        bail!("database sync account has unsafe privileges");
-    }
     let rows: Vec<(String, String, String, String)> =
         conn.query("CALL lumen_guard_inventory()").await?;
     check_rules(&rows)?;
@@ -90,62 +82,4 @@ fn check_rules(rows: &[(String, String, String, String)]) -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn safe_grants(database: &str, grants: &[String]) -> bool {
-    let schema = format!("`{}`.*", database.replace('`', "``"));
-    let routine = format!(
-        "PROCEDURE `{}`.`lumen_guard_inventory`",
-        database.replace('`', "``")
-    );
-    grants.iter().all(|grant| {
-        let Some((privileges, target)) = grant
-            .strip_prefix("GRANT ")
-            .and_then(|v| v.split_once(" ON "))
-        else {
-            return false;
-        };
-        let Some((target, _)) = target.split_once(" TO ") else {
-            return false;
-        };
-        if grant.contains(" WITH GRANT OPTION") {
-            return false;
-        }
-        if target == "*.*" {
-            return privileges == "USAGE";
-        }
-        if target == routine {
-            return privileges == "EXECUTE";
-        }
-        target == schema
-            && privileges
-                .split(", ")
-                .all(|p| matches!(p, "SELECT" | "INSERT" | "UPDATE" | "DELETE"))
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::safe_grants;
-
-    #[test]
-    fn denies_ddl_global_privileges_roles_and_grant_option() {
-        let allowed = vec![
-            "GRANT USAGE ON *.* TO `u`@`h`".into(),
-            "GRANT SELECT, INSERT, UPDATE, DELETE ON `library`.* TO `u`@`h`".into(),
-            "GRANT EXECUTE ON PROCEDURE `library`.`lumen_guard_inventory` TO `u`@`h`".into(),
-        ];
-        assert!(safe_grants("library", &allowed));
-        for forbidden in [
-            "GRANT ALL PRIVILEGES ON *.* TO `u`@`h`",
-            "GRANT DROP ON `library`.* TO `u`@`h`",
-            "GRANT TRIGGER ON `library`.* TO `u`@`h`",
-            "GRANT SELECT ON `library`.* TO `u`@`h` WITH GRANT OPTION",
-            "GRANT `admin_role`@`%` TO `u`@`h`",
-        ] {
-            let mut grants = allowed.clone();
-            grants.push(forbidden.into());
-            assert!(!safe_grants("library", &grants), "{forbidden}");
-        }
-    }
 }

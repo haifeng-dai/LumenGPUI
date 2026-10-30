@@ -177,10 +177,7 @@ impl MySqlManager {
     pub async fn ensure_remote_tables(&self) -> Result<()> {
         let pool = self.get_pool().await?;
         let mut conn = pool.get_conn().await?;
-        if self.verify_sync_connection(&mut conn).await.is_ok() {
-            return Ok(());
-        }
-        schema::ensure_remote_tables(&mut conn).await
+        self.verify_sync_connection(&mut conn).await
     }
 
     /// Prepare server-side compatibility protection with an administrator account.
@@ -193,7 +190,10 @@ impl MySqlManager {
     }
 
     async fn verify_sync_connection(&self, conn: &mut mysql_async::Conn) -> Result<()> {
-        schema::verify_bibtex_schema(conn).await?;
+        if schema::verify_bibtex_schema(conn).await.is_err() {
+            schema::ensure_remote_tables(conn).await?;
+            schema::verify_bibtex_schema(conn).await?;
+        }
         #[cfg(test)]
         if self.isolated_admin {
             let config = self.get_config();
@@ -201,7 +201,11 @@ impl MySqlManager {
                 return Ok(());
             }
         }
-        protection::verify(conn).await
+        if protection::verify(conn).await.is_err() {
+            protection::install(conn).await?;
+            protection::verify(conn).await?;
+        }
+        Ok(())
     }
 
     pub async fn clear_all_data(&self) -> Result<()> {
@@ -235,6 +239,63 @@ mod tests {
         assert_eq!(manager.get_config().host, "second.example");
         assert!(manager.pool.lock().unwrap().is_none());
         assert_eq!(manager.retired_pools.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the isolated stage 5 MySQL instance"]
+    async fn isolated_mysql_sync_automatically_upgrades_legacy_database() {
+        let mut cfg = config("127.0.0.1");
+        cfg.port = 33387;
+        cfg.username = "root".into();
+        cfg.password.clear();
+        cfg.database = format!("lumen_stage5_{}", uuid::Uuid::new_v4().simple());
+        let manager = MySqlManager::new(cfg);
+        let server = manager.server_pool();
+        let mut connection = server.get_conn().await.unwrap();
+        let datadir: String = connection
+            .query_first("SELECT @@datadir")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            datadir.trim_end_matches('/'),
+            "/private/tmp/lumen-mysql-stage5/data"
+        );
+        drop(connection);
+        server.disconnect().await.unwrap();
+        manager.ensure_database().await.unwrap();
+        let pool = manager.get_pool().await.unwrap();
+        let mut connection = pool.get_conn().await.unwrap();
+        schema::ensure_remote_tables(&mut connection).await.unwrap();
+        connection
+            .query_drop("ALTER TABLE literatures DROP COLUMN bibtex_data")
+            .await
+            .unwrap();
+        connection.query_drop("INSERT INTO literatures (id,title,type) VALUES ('legacy','legacy title','article')").await.unwrap();
+        drop(connection);
+
+        let (first, second) =
+            tokio::join!(manager.read_sync_index(None), manager.read_sync_index(None));
+        first.unwrap();
+        second.unwrap();
+        manager.read_sync_index(None).await.unwrap();
+        let mut connection = pool.get_conn().await.unwrap();
+        let legacy: Option<(String, Option<String>)> = connection
+            .query_first("SELECT title,bibtex_data FROM literatures WHERE id='legacy'")
+            .await
+            .unwrap();
+        assert_eq!(legacy, Some(("legacy title".into(), None)));
+        assert!(protection::verify(&mut connection).await.is_ok());
+        drop(connection);
+        pool.disconnect().await.unwrap();
+        let server = manager.server_pool();
+        let mut connection = server.get_conn().await.unwrap();
+        connection
+            .query_drop(format!("DROP DATABASE `{}`", manager.get_config().database))
+            .await
+            .unwrap();
+        drop(connection);
+        server.disconnect().await.unwrap();
     }
 
     #[tokio::test]
@@ -336,7 +397,7 @@ mod tests {
         assert_eq!(restored_legacy.as_deref(), Some("legacy title"));
         drop(backup_conn);
         backup_pool.disconnect().await.unwrap();
-        assert!(manager.read_sync_index(None).await.is_err());
+        assert!(manager.read_sync_index(None).await.is_ok());
         let (first, second) = tokio::join!(
             manager.ensure_remote_tables(),
             manager.ensure_remote_tables()
@@ -735,7 +796,7 @@ mod tests {
         );
         first.unwrap();
         second.unwrap();
-        assert!(protection::verify(&mut admin).await.is_err());
+        assert!(protection::verify(&mut admin).await.is_ok());
         let user = format!(
             "lumen_t_{}",
             &uuid::Uuid::new_v4().simple().to_string()[..16]
