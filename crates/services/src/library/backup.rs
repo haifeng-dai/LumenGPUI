@@ -172,6 +172,7 @@ fn filter_bundle(
         };
         let export_file_name = unique_export_file_name(&raw.file_name, &mut used_export_file_names);
         let dest_path = attachments_root.join(&export_file_name);
+        fs::create_dir_all(&attachments_root).context("create export attachments directory")?;
         fs::copy(&src, &dest_path).with_context(|| format!("copy attachment {}", raw.file_name))?;
         exported_att_ids.insert(raw.id.clone());
         bundle.attachments.push(AttachmentExportRow {

@@ -26,6 +26,7 @@ pub fn create_literature(
         month: None,
         day: None,
         literature_type: lit_type,
+        bibtex_data: None,
         publication: None,
         volume: None,
         issue: None,

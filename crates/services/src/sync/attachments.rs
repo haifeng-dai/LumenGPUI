@@ -2222,6 +2222,10 @@ fn persist_planned_cache(
 }
 
 /// Commit only the hash of the file that was actually verified after transfer.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the transfer result and local concurrency guard are independent inputs"
+)]
 pub(super) fn commit_attachment_success(
     db: &Database,
     target: &str,
@@ -3496,6 +3500,7 @@ mod tests {
             month: None,
             day: None,
             literature_type: models::LiteratureType::Article,
+            bibtex_data: None,
             publication: None,
             volume: None,
             issue: None,
@@ -3638,6 +3643,7 @@ mod tests {
             month: None,
             day: None,
             literature_type: models::LiteratureType::Article,
+            bibtex_data: None,
             publication: None,
             volume: None,
             issue: None,

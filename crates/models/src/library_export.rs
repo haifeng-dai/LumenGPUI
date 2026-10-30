@@ -1,4 +1,4 @@
-//! 全库导出包 DTO（format_version = 2）
+//! 全库导出包 DTO。
 //!
 //! 仅描述导出侧逻辑 JSON 形态；无 IO、无 database 依赖。
 //! 导入/恢复不在本模块范围。
@@ -6,14 +6,14 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AnnotationColor, AnnotationKind, FeedType, LiteratureType, PublicationType, ReadingStatus,
-    TextRange,
+    AnnotationColor, AnnotationKind, BibtexData, FeedType, LiteratureType, PublicationType,
+    ReadingStatus, TextRange,
 };
 
 /// 导出包格式标识
 pub const LIBRARY_EXPORT_FORMAT: &str = "lumen-library-export";
 /// 当前导出包 schema 版本
-pub const LIBRARY_EXPORT_FORMAT_VERSION: u32 = 2;
+pub const LIBRARY_EXPORT_FORMAT_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportManifest {
@@ -78,6 +78,8 @@ pub struct LiteratureExportRow {
     pub day: Option<i32>,
     #[serde(rename = "type")]
     pub literature_type: LiteratureType,
+    #[serde(default)]
+    pub bibtex_data: Option<BibtexData>,
     pub publication_id: Option<String>,
     pub volume: Option<String>,
     pub issue: Option<String>,

@@ -48,7 +48,10 @@ pub use library_export::{
     LiteratureNoteExportRow, LiteratureTagExportRow, PreparedAttachmentInsert,
     PreparedLibraryImport, PublicationExportRow, TagExportRow,
 };
-pub use literature::{Literature, LiteratureType, ReadingStatus};
+pub use literature::{
+    BibtexAuthorIdentity, BibtexData, BibtexEditor, BibtexExpression, BibtexSource,
+    BibtexUnknownField, Literature, LiteratureType, ReadingStatus,
+};
 pub use literature_note::LiteratureNote;
 pub use local_state::{AppUiState, PdfState, WindowState};
 pub use publication::{Publication, PublicationType};

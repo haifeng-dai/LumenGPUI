@@ -268,16 +268,20 @@ impl Database {
             }
 
             for lit in &plan.literatures {
+                let bibtex_data = lit.bibtex_data.as_ref().map(|data| {
+                    data.validate().map_err(|message| rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, message))))?;
+                    serde_json::to_string(data).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+                }).transpose()?;
                 tx.execute(
-                    "INSERT INTO literatures (id, title, year, month, day, type, publication_id, volume, issue, pages, abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, is_deleted, version, created_at, updated_at, synced_version)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,1,0,?17,?18,?19,0)",
+                    "INSERT INTO literatures (id, title, year, month, day, type, publication_id, volume, issue, pages, abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, is_deleted, version, created_at, updated_at, synced_version, bibtex_data)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,1,0,?17,?18,?19,0,?20)",
                     params![
                         lit.id,
                         lit.title,
                         lit.year,
                         lit.month,
                         lit.day,
-                        lit.literature_type.as_str(),
+                        lit.bibtex_data.as_ref().map(|data| data.legacy_projection()).unwrap_or_else(|| lit.literature_type.clone()).as_str(),
                         lit.publication_id,
                         lit.volume,
                         lit.issue,
@@ -290,7 +294,8 @@ impl Database {
                         lit.reading_status.to_string(),
                         lit.version,
                         lit.created_at,
-                        lit.updated_at
+                        lit.updated_at,
+                        bibtex_data
                     ],
                 )?;
             }
@@ -424,7 +429,10 @@ impl Database {
         if manifest.format != models::LIBRARY_EXPORT_FORMAT {
             return Err(format!("unsupported format: {}", manifest.format));
         }
-        if manifest.format_version != models::LIBRARY_EXPORT_FORMAT_VERSION {
+        if !matches!(
+            manifest.format_version,
+            2 | models::LIBRARY_EXPORT_FORMAT_VERSION
+        ) {
             return Err(format!(
                 "format_version {} is incompatible with supported {}",
                 manifest.format_version,
@@ -472,6 +480,7 @@ mod tests {
                 month: None,
                 day: None,
                 literature_type: LiteratureType::Article,
+                bibtex_data: None,
                 publication_id: None,
                 volume: None,
                 issue: None,
@@ -516,6 +525,13 @@ mod tests {
     fn validate_manifest_rejects_bad_format() {
         let mut m = ExportManifest::new(0, "0", "pkg", models::ExportCounts::default());
         assert!(Database::validate_import_manifest(&m).is_ok());
+        m.format_version = 2;
+        assert!(Database::validate_import_manifest(&m).is_ok());
+        m.format_version = 1;
+        assert!(Database::validate_import_manifest(&m).is_err());
+        m.format_version = models::LIBRARY_EXPORT_FORMAT_VERSION + 1;
+        assert!(Database::validate_import_manifest(&m).is_err());
+        m.format_version = models::LIBRARY_EXPORT_FORMAT_VERSION;
         m.format = "nope".into();
         assert!(Database::validate_import_manifest(&m).is_err());
     }

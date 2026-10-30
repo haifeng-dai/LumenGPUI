@@ -30,7 +30,7 @@ impl FromStr for PublicationType {
             "journal" => Ok(PublicationType::Journal),
             "conference" => Ok(PublicationType::Conference),
             "book" => Ok(PublicationType::Book),
-            _ => Ok(PublicationType::Journal),
+            _ => Err(()),
         }
     }
 }

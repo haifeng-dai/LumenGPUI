@@ -10,12 +10,10 @@ impl Database {
             let mut stmt = conn.prepare("SELECT id, name, publication_type, abbreviation, publisher, ccf_rank, jcr_rank, cas_rank, is_dirty, is_deleted, version, created_at, updated_at FROM publications WHERE is_dirty = 1")?;
             let iter = stmt.query_map([], |row| {
                  let pt_str: String = row.get(2)?;
-                 let pt = match pt_str.as_str() {
-                     "Journal" => PublicationType::Journal,
-                     "Conference" => PublicationType::Conference,
-                     "Book" => PublicationType::Book,
-                     _ => PublicationType::Journal,
-                 };
+                 let pt = pt_str.parse::<PublicationType>().map_err(|()| rusqlite::Error::FromSqlConversionFailure(
+                     2, rusqlite::types::Type::Text,
+                     Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("unknown publication type: {pt_str}"))),
+                 ))?;
                  Ok(Publication {
                     id: row.get(0)?,
                     name: row.get(1)?,

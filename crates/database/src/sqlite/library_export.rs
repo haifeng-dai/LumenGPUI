@@ -109,7 +109,7 @@ fn read_literatures(conn: &Connection) -> Result<Vec<LiteratureExportRow>> {
     let mut stmt = conn.prepare(
         "SELECT id, title, year, month, day, type, publication_id, volume, issue, pages,
                 abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, version,
-                created_at, updated_at
+                created_at, updated_at, bibtex_data
          FROM literatures WHERE is_deleted = 0",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -120,6 +120,30 @@ fn read_literatures(conn: &Connection) -> Result<Vec<LiteratureExportRow>> {
             month: row.get(3)?,
             day: row.get(4)?,
             literature_type: parse_literature_type(&row.get::<_, String>(5)?),
+            bibtex_data: row
+                .get::<_, Option<String>>(20)?
+                .map(|json| {
+                    let data: models::BibtexData =
+                        serde_json::from_str(&json).map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                20,
+                                rusqlite::types::Type::Text,
+                                Box::new(error),
+                            )
+                        })?;
+                    data.validate().map_err(|message| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            20,
+                            rusqlite::types::Type::Text,
+                            Box::new(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                message,
+                            )),
+                        )
+                    })?;
+                    Ok::<_, rusqlite::Error>(data)
+                })
+                .transpose()?,
             publication_id: row.get(6)?,
             volume: row.get(7)?,
             issue: row.get(8)?,

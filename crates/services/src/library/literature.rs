@@ -20,11 +20,27 @@ use crate::utils::filename::{
 
 pub struct LiteratureService;
 
-fn resolve_author_ids(db: &Database, authors: &mut [Author]) -> Result<()> {
+fn resolve_author_ids(
+    db: &Database,
+    authors: &mut [Author],
+    preserve_bibtex_names: bool,
+) -> Result<()> {
     if authors.is_empty() {
         return Ok(());
     }
     let existing = db.get_all_authors()?;
+    if preserve_bibtex_names {
+        for author in authors {
+            if let Some(existing) = existing.iter().find(|candidate| {
+                candidate.first_name == author.first_name
+                    && candidate.middle_name == author.middle_name
+                    && candidate.last_name == author.last_name
+            }) {
+                author.id.clone_from(&existing.id);
+            }
+        }
+        return Ok(());
+    }
     let mut by_identity = HashMap::new();
     for author in existing {
         by_identity
@@ -45,6 +61,78 @@ fn resolve_author_ids(db: &Database, authors: &mut [Author]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn invalidate_changed_bibtex_expressions(previous: &Literature, current: &mut Literature) {
+    let mut changed_extra = Vec::new();
+    let author_identity = |item: &Literature| {
+        item.bibtex_data
+            .as_ref()
+            .and_then(|data| data.source.as_ref())
+            .and_then(|source| source.author_identity.clone())
+    };
+    let previous_author_identity = author_identity(previous);
+    let current_author_identity = author_identity(current);
+    let selected_author_source = current_author_identity
+        .as_ref()
+        .is_some_and(|identity| identity.valid)
+        && previous_author_identity != current_author_identity;
+    if let (Some(old), Some(new)) = (previous.bibtex_data.as_ref(), current.bibtex_data.as_ref()) {
+        for key in old.fields.keys().chain(new.fields.keys()) {
+            if old.fields.get(key) != new.fields.get(key) {
+                changed_extra.push(key.clone());
+            }
+        }
+        for key in old.unknown_fields.keys().chain(new.unknown_fields.keys()) {
+            if old.unknown_fields.get(key) != new.unknown_fields.get(key) {
+                changed_extra.push(key.clone());
+            }
+        }
+        if old.editors != new.editors {
+            changed_extra.push("editor".into());
+        }
+    }
+    let Some(data) = current.bibtex_data.as_mut() else {
+        return;
+    };
+    let Some(source) = data.source.as_mut() else {
+        return;
+    };
+    for key in changed_extra {
+        source.invalidate(&key);
+    }
+    for (field, changed) in [
+        ("title", previous.title != current.title),
+        ("year", previous.year != current.year),
+        ("month", previous.month != current.month),
+        ("day", previous.day != current.day),
+        ("volume", previous.volume != current.volume),
+        ("number", previous.issue != current.issue),
+        ("pages", previous.pages != current.pages),
+        ("doi", previous.doi != current.doi),
+        ("eprint", previous.arxiv_id != current.arxiv_id),
+        ("arxiv_id", previous.arxiv_id != current.arxiv_id),
+        ("url", previous.url != current.url),
+        ("abstract", previous.abstract_text != current.abstract_text),
+        (
+            "author",
+            previous.authors != current.authors && !selected_author_source,
+        ),
+        (
+            "booktitle",
+            previous.publication.as_ref().map(|p| &p.name)
+                != current.publication.as_ref().map(|p| &p.name),
+        ),
+        (
+            "journal",
+            previous.publication.as_ref().map(|p| &p.name)
+                != current.publication.as_ref().map(|p| &p.name),
+        ),
+    ] {
+        if changed {
+            source.invalidate(field);
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -70,6 +158,33 @@ pub enum BatchRenameFailureKind {
 }
 
 impl LiteratureService {
+    pub(crate) fn restore_renamed_paths(paths: &[(String, String)]) -> Vec<String> {
+        let mut failures = Vec::new();
+        for (original, renamed) in paths.iter().rev() {
+            let original = Path::new(original);
+            let renamed = Path::new(renamed);
+            let restore = (|| -> std::io::Result<()> {
+                if let Some(parent) = original
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::hard_link(renamed, original)?;
+                fs::remove_file(renamed)
+            })();
+            if let Err(error) = restore {
+                failures.push(format!(
+                    "{} -> {}: {}",
+                    renamed.display(),
+                    original.display(),
+                    error
+                ));
+            }
+        }
+        failures
+    }
+
     pub(crate) fn rename_local_attachments(
         &self,
         lit: &mut Literature,
@@ -210,6 +325,180 @@ mod attachment_rename_path_tests {
         constructors::{create_attachment, create_literature},
     };
     use std::{fs, path::Path, sync::Arc};
+
+    #[test]
+    fn detail_save_failure_restores_renamed_attachment() {
+        let root =
+            std::env::temp_dir().join(format!("lumen-detail-rollback-{}", uuid::Uuid::new_v4()));
+        let attachment_dir = root.join("attachments");
+        fs::create_dir_all(&attachment_dir).unwrap();
+        let original = attachment_dir.join("old.pdf");
+        fs::write(&original, b"pdf contents").unwrap();
+        let db_path = root.join("library.sqlite");
+        let db = Arc::new(database::Database::new(&db_path).unwrap());
+        let mut item = create_literature("work", "Old", LiteratureType::Article);
+        let mut attachment = create_attachment(
+            "att".into(),
+            "work".into(),
+            original.to_string_lossy().into_owned(),
+            "old.pdf".into(),
+            12,
+        );
+        attachment.is_main = true;
+        item.attachments.push(attachment);
+        db.insert_literature(&item).unwrap();
+        let mut edited = db.get_literature("work").unwrap().unwrap();
+        edited.title = "New".into();
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TRIGGER deny_literature_update BEFORE UPDATE ON literatures BEGIN SELECT RAISE(ABORT, 'injected save failure'); END;").unwrap();
+        let service = LiteratureService::new();
+        assert!(
+            service
+                .update_literature_details(
+                    db.clone(),
+                    Arc::new(|| {}),
+                    "{title}",
+                    &attachment_dir,
+                    edited
+                )
+                .is_err()
+        );
+        assert_eq!(fs::read(&original).unwrap(), b"pdf contents");
+        assert_eq!(fs::read_dir(&attachment_dir).unwrap().count(), 1);
+        let saved = db.get_literature("work").unwrap().unwrap();
+        assert_eq!(saved.title, "Old");
+        assert_eq!(Path::new(&saved.attachments[0].file_path), original);
+        drop(conn);
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restore_renamed_paths_preserves_existing_files() {
+        let root = std::env::temp_dir().join(format!("lumen-restore-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let original = root.join("nested").join("original.pdf");
+        let renamed = root.join("renamed.pdf");
+        fs::write(&renamed, b"attachment").unwrap();
+        let paths = vec![(
+            original.to_string_lossy().into_owned(),
+            renamed.to_string_lossy().into_owned(),
+        )];
+        assert!(LiteratureService::restore_renamed_paths(&paths).is_empty());
+        assert_eq!(fs::read(&original).unwrap(), b"attachment");
+        assert!(!renamed.exists());
+        fs::write(&renamed, b"other").unwrap();
+        let failures = LiteratureService::restore_renamed_paths(&paths);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(fs::read(&original).unwrap(), b"attachment");
+        assert_eq!(fs::read(&renamed).unwrap(), b"other");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saves_preserve_bibtex_data_and_invalidate_only_changed_expression() {
+        let db = Arc::new(database::Database::new(":memory:").unwrap());
+        let service = LiteratureService::new();
+        let mut item = create_literature("work", "Original", LiteratureType::Article);
+        let mut data = models::BibtexData::from_legacy_type("article");
+        data.editors.push(models::BibtexEditor::Organization {
+            name: "Institute".into(),
+            source: None,
+        });
+        let expression = |value: &str| models::BibtexExpression {
+            expression: value.into(),
+            value_fingerprint: value.into(),
+            valid: true,
+            dependencies: Vec::new(),
+        };
+        let mut source = models::BibtexSource::default();
+        source
+            .expressions
+            .insert("TITLE".into(), expression("Original"));
+        source.expressions.insert("note".into(), expression("Note"));
+        data.source = Some(source);
+        data.fields.insert("note".into(), "Note".into());
+        item.bibtex_data = Some(data);
+        service
+            .save_literature(db.clone(), Arc::new(|| {}), item)
+            .unwrap();
+        let mut saved = db.get_literature("work").unwrap().unwrap();
+        saved.title = "Edited".into();
+        service
+            .save_literature(db.clone(), Arc::new(|| {}), saved)
+            .unwrap();
+        let mut saved = db.get_literature("work").unwrap().unwrap();
+        let data = saved.bibtex_data.as_ref().unwrap();
+        assert_eq!(data.editors.len(), 1);
+        let source = data.source.as_ref().unwrap();
+        assert!(!source.expressions["TITLE"].valid);
+        assert!(source.expressions["note"].valid);
+        saved.attachments.push(create_attachment(
+            "att".into(),
+            "work".into(),
+            "/tmp/isolated.pdf".into(),
+            "isolated.pdf".into(),
+            0,
+        ));
+        service
+            .save_literature(db.clone(), Arc::new(|| {}), saved.clone())
+            .unwrap();
+        let reloaded = db.get_literature("work").unwrap().unwrap();
+        assert_eq!(reloaded.bibtex_data, saved.bibtex_data);
+        assert_eq!(reloaded.attachments.len(), 1);
+    }
+
+    #[test]
+    fn save_keeps_bibtex_doi_and_arxiv_url_as_separate_fields() {
+        let db = Arc::new(database::Database::new(":memory:").unwrap());
+        let mut item = create_literature("work", "A preprint", LiteratureType::Preprint);
+        item.doi = Some("10.48550/arXiv.2401.01234".into());
+        item.url = Some("https://arxiv.org/abs/2401.01234".into());
+        item.arxiv_id = Some("2401.01234".into());
+        let mut data = models::BibtexData::from_legacy_type("preprint");
+        data.source = Some(models::BibtexSource::default());
+        item.bibtex_data = Some(data);
+
+        LiteratureService::new()
+            .save_literature(db.clone(), Arc::new(|| {}), item)
+            .unwrap();
+
+        let saved = db.get_literature("work").unwrap().unwrap();
+        assert_eq!(saved.doi.as_deref(), Some("10.48550/arXiv.2401.01234"));
+        assert_eq!(
+            saved.url.as_deref(),
+            Some("https://arxiv.org/abs/2401.01234")
+        );
+        assert_eq!(saved.arxiv_id.as_deref(), Some("2401.01234"));
+    }
+
+    #[test]
+    fn bibtex_institutional_author_is_not_reused_as_a_person_with_same_display_name() {
+        use parser::export::{BibTeXExporter, Exporter};
+        let db = Arc::new(database::Database::new(":memory:").unwrap());
+        let mut person = create_literature("person", "Existing", LiteratureType::Article);
+        person
+            .authors
+            .push(models::create_author("Society", "Test Research"));
+        db.insert_literature(&person).unwrap();
+        let item = parser::BibTeXParser::parse(
+            "@article{k,title={Paper},author={{Test Research Society}}}",
+        )
+        .unwrap()
+        .remove(0);
+        LiteratureService::new()
+            .save_literature(db.clone(), Arc::new(|| {}), item.clone())
+            .unwrap();
+        let saved = db.get_literature(&item.id).unwrap().unwrap();
+        assert_eq!(saved.authors[0].last_name, "Test Research Society");
+        assert!(saved.authors[0].first_name.is_empty());
+        assert!(
+            BibTeXExporter
+                .export_to_string(&[saved], false)
+                .unwrap()
+                .contains("author = {{Test Research Society}}")
+        );
+    }
 
     #[test]
     fn batch_rename_handles_root_and_literature_uuid_directories_in_place() {
@@ -358,7 +647,39 @@ impl LiteratureService {
         mut lit: Literature,
     ) -> Result<()> {
         sanitize_arxiv_identifiers(&mut lit);
-        resolve_author_ids(&db, &mut lit.authors)?;
+        let previous = db.get_literature(&lit.id)?;
+        if lit.bibtex_data.is_none() {
+            if let Some(old) = previous.as_ref() {
+                lit.bibtex_data = old.bibtex_data.clone();
+                if old.literature_type != lit.literature_type
+                    && let Some(data) = lit.bibtex_data.as_mut()
+                {
+                    let replacement =
+                        models::BibtexData::from_legacy_type(lit.literature_type.as_str());
+                    data.entry_type = replacement.entry_type;
+                    data.legacy_type = replacement.legacy_type;
+                    data.type_certainty = replacement.type_certainty;
+                }
+            } else {
+                let mut data = models::BibtexData::from_legacy_type(lit.literature_type.as_str());
+                if let Some(publisher) = lit
+                    .publication
+                    .as_ref()
+                    .and_then(|publication| publication.publisher.as_ref())
+                    && !publisher.trim().is_empty()
+                {
+                    data.fields.insert("publisher".into(), publisher.clone());
+                }
+                lit.bibtex_data = Some(data);
+            }
+        }
+        let preserve_bibtex_names = lit
+            .bibtex_data
+            .as_ref()
+            .and_then(|data| data.source.as_ref())
+            .and_then(|source| source.author_identity.as_ref())
+            .is_some_and(|identity| identity.valid);
+        resolve_author_ids(&db, &mut lit.authors, preserve_bibtex_names)?;
         if let Some(ref mut pub_info) = lit.publication {
             fill_publication_abbreviation(pub_info);
         }
@@ -383,15 +704,19 @@ impl LiteratureService {
             lit.attachments.len()
         );
 
-        let was_new = db.get_literature(&lit.id)?.is_none();
+        if let Some(previous) = previous.as_ref() {
+            invalidate_changed_bibtex_expressions(previous, &mut lit);
+        }
+        let was_new = previous.is_none();
         debug!(
             "保存文献: '{}' 为{}记录",
             lit.title,
             if was_new { "新" } else { "已有" }
         );
         let old_pub_name = if !was_new {
-            db.get_literature(&lit.id)?
-                .and_then(|l| l.publication.map(|p| p.name))
+            previous
+                .as_ref()
+                .and_then(|l| l.publication.as_ref().map(|p| p.name.clone()))
         } else {
             None
         };
@@ -400,8 +725,11 @@ impl LiteratureService {
             .inspect_err(|e| error!("数据库管理: 保存文献到数据库失败: {e}"))?;
 
         // --- 批量更新同名期刊的 CCF 分级 ---
-        if let (Some(rank), Some(pub_name)) = (new_ccf_rank, pub_name_for_update) {
-            let all_lits = db.get_all_literatures()?;
+        if let (Some(rank), Some(pub_name)) = (new_ccf_rank, pub_name_for_update)
+            && let Ok(all_lits) = db.get_all_literatures().inspect_err(|error| {
+                warn!("CCF: 文献已保存，但读取其他文献失败: {error}");
+            })
+        {
             let mut updates = Vec::new();
             for mut other_lit in all_lits {
                 if other_lit.id == lit.id {
@@ -428,13 +756,8 @@ impl LiteratureService {
             }
         }
 
-        // 重新从数据库加载以获取规范化后的作者 ID 等信息
-        let reloaded_lit = db
-            .get_literature(&lit.id)?
-            .ok_or_else(|| anyhow::anyhow!("保存后无法重新获取文献记录 (ID: {})", lit.id))?;
-
         let name_changed = if !was_new {
-            let new_name = reloaded_lit.publication.as_ref().map(|p| p.name.as_str());
+            let new_name = lit.publication.as_ref().map(|p| p.name.as_str());
             old_pub_name.as_deref() != new_name
         } else {
             false
@@ -460,7 +783,24 @@ impl LiteratureService {
         let lit_id = lit.id.clone();
         info!("更新文献[{lit_id}]: {}", lit.title);
 
+        // A malformed or newer BibTeX record cannot be saved safely. Detect
+        // that before attachment renaming changes files on disk.
+        let current = db
+            .get_literature(&lit_id)?
+            .ok_or_else(|| anyhow::anyhow!("literature no longer exists"))?;
+        if current.is_deleted {
+            anyhow::bail!("literature has been deleted");
+        }
+        if current.version != lit.version {
+            anyhow::bail!("literature changed since it was loaded");
+        }
+
         // --- 智能重命名逻辑 ---
+        let original_paths: HashMap<_, _> = lit
+            .attachments
+            .iter()
+            .map(|attachment| (attachment.id.clone(), attachment.file_path.clone()))
+            .collect();
         let rename_stats =
             self.rename_local_attachments(&mut lit, filename_template, attachments_root);
         debug!(
@@ -470,11 +810,31 @@ impl LiteratureService {
             rename_stats.failures.len()
         );
 
-        // 更新版本和时间
-        lit.version += 1;
+        // 版本由数据库在条件写入时递增。
         lit.updated_at = chrono::Local::now().timestamp();
 
-        self.save_literature(db, notify, lit)?;
+        let renamed_paths: Vec<_> = rename_stats
+            .renamed
+            .iter()
+            .filter_map(|(id, _)| {
+                let original = original_paths.get(id)?;
+                let current = lit
+                    .attachments
+                    .iter()
+                    .find(|attachment| &attachment.id == id)?;
+                Some((original.clone(), current.file_path.clone()))
+            })
+            .collect();
+        if let Err(error) = self.save_literature(db, notify, lit) {
+            let failures = Self::restore_renamed_paths(&renamed_paths);
+            if !failures.is_empty() {
+                anyhow::bail!(
+                    "{error:#}; attachment restore failed: {}",
+                    failures.join("; ")
+                );
+            }
+            return Err(error);
+        }
 
         info!("文献详细信息更新流程完成 (ID: {lit_id})");
         Ok(rename_stats.renamed)
@@ -537,7 +897,7 @@ impl LiteratureService {
         literature_id: &str,
         mut authors: Vec<Author>,
     ) -> Result<()> {
-        resolve_author_ids(db, &mut authors)?;
+        resolve_author_ids(db, &mut authors, false)?;
         info!(
             "数据库管理: 正在更新文献作者关联 (文献ID: {}, 作者数: {})",
             literature_id,

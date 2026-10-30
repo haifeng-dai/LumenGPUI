@@ -1,4 +1,5 @@
 pub mod abbreviation;
+mod bibtex;
 pub mod export;
 pub mod metadata;
 pub mod normalize;
@@ -12,6 +13,7 @@ pub use metadata::BibTeXParser;
 pub use metadata::DblpParser;
 pub use metadata::DoiParser;
 pub use metadata::OpenAlexParser;
+pub use metadata::institutional_author_flags;
 pub use subscription::ElsevierSubscriptionParser;
 pub use subscription::IeeeSubscriptionParser;
 pub use subscription::NatureSubscriptionParser;

@@ -127,6 +127,14 @@ fn validate_pair(
         master.id != source.id && merged.id == master.id && !merged.is_deleted,
         "Invalid duplicate merge identities"
     );
+    if let Some(data) = merged.bibtex_data.as_ref() {
+        data.validate()
+            .map_err(|message| anyhow::anyhow!("Invalid merged BibTeX data: {message}"))?;
+        ensure!(
+            data.legacy_projection() == merged.literature_type,
+            "Merged literature type disagrees with its BibTeX type"
+        );
+    }
     ensure!(
         review_record(db, &master.id)? == *master && review_record(db, &source.id)? == *source,
         "Duplicate records changed after review"
@@ -196,7 +204,20 @@ mod tests {
         let a = review_record(&db, &a.id).unwrap();
         let b = review_record(&db, &b.id).unwrap();
         assert!(validate_pair(&db, &a, &b, &a, &HashSet::new()).is_ok());
+        let mut invalid = a.clone();
+        invalid.bibtex_data.as_mut().unwrap().schema_version = 99;
+        assert!(validate_pair(&db, &a, &b, &invalid, &HashSet::new()).is_err());
         assert!(validate_pair(&db, &a, &b, &a, &HashSet::from(["unknown".to_string()])).is_err());
+        let mut changed_bibtex = b.clone();
+        changed_bibtex
+            .bibtex_data
+            .as_mut()
+            .unwrap()
+            .fields
+            .insert("note".into(), "Changed after review".into());
+        db.insert_literature(&changed_bibtex).unwrap();
+        assert!(validate_pair(&db, &a, &b, &a, &HashSet::new()).is_err());
+        let b = review_record(&db, &b.id).unwrap();
         let mut edited = b.clone();
         edited.title = "Edited after display".into();
         db.insert_literature(&edited).unwrap();
@@ -242,6 +263,83 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert_eq!(db.get_literature(&a.id).unwrap().unwrap(), a);
         assert_eq!(db.get_literature(&b.id).unwrap().unwrap(), b);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn merge_retains_selected_bibtex_metadata_and_both_attachments() {
+        let root =
+            std::env::temp_dir().join(format!("lumen-bibtex-merge-{}", uuid::Uuid::new_v4()));
+        let mut config = crate::config::default_app_config();
+        config.base_dir = root.join("config");
+        config.attachment_path = root.join("attachments");
+        config.database.use_remote = false;
+        config.webdav.enabled = false;
+        config.google_drive.enabled = false;
+        let state = std::sync::Arc::new(database::state::LocalStateManager::new(
+            config.base_dir.clone(),
+        ));
+        state.init().unwrap();
+        let (app, _receiver) = MainApp::new(config, state, models::AppUiState::default());
+        let mut master = parser::BibTeXParser::parse(r#"@inproceedings{master,title={Paper},author={Doe, Jane},booktitle={Proceedings of the Test Conference},year={2025}}"#).unwrap().remove(0);
+        let mut source = parser::BibTeXParser::parse(r#"@inproceedings{source,title={Paper},author={Doe, Jane},editor={{Test Society}},booktitle={Proceedings of the 42nd Test Conference},year={2025},note={Selected note},custom={Extra}}"#).unwrap().remove(0);
+        for (index, item) in [&mut master, &mut source].into_iter().enumerate() {
+            let path = app
+                .file_manager
+                .get_attachments_dir()
+                .join(format!("file-{index}.pdf"));
+            std::fs::write(&path, format!("pdf-{index}")).unwrap();
+            let mut attachment = models::create_attachment(
+                uuid::Uuid::new_v4().to_string(),
+                item.id.clone(),
+                path.to_string_lossy().into_owned(),
+                format!("file-{index}.pdf"),
+                5,
+            );
+            attachment.is_main = index == 0;
+            item.attachments.push(attachment);
+            app.db.insert_literature(item).unwrap();
+        }
+        let master = app.literature_for_review(&master.id).unwrap();
+        let source = app.literature_for_review(&source.id).unwrap();
+        let keep = master
+            .attachments
+            .iter()
+            .chain(&source.attachments)
+            .map(|attachment| attachment.id.clone())
+            .collect();
+        let mut merged = master.clone();
+        merged.bibtex_data = source.bibtex_data.clone();
+        let result = app
+            .merge_duplicate_literature(&master, &source, merged, &keep)
+            .unwrap();
+        let data = result.bibtex_data.as_ref().unwrap();
+        assert_eq!(data.fields["note"], "Selected note");
+        assert_eq!(data.unknown_fields["custom"].value, "Extra");
+        assert_eq!(
+            data.source.as_ref().unwrap().original_booktitle.as_deref(),
+            Some("Proceedings of the 42nd Test Conference")
+        );
+        assert!(
+            matches!(&data.editors[0], models::BibtexEditor::Organization { name, .. } if name == "Test Society")
+        );
+        assert_eq!(result.authors.len(), 1);
+        assert_eq!(result.attachments.len(), 2);
+        assert!(
+            result
+                .attachments
+                .iter()
+                .all(|attachment| std::path::Path::new(&attachment.file_path).is_file())
+        );
+        assert!(
+            app.db
+                .get_literature(&source.id)
+                .unwrap()
+                .unwrap()
+                .folder_ids
+                .contains(&models::ids::FOLDER_TRASH.to_string())
+        );
+        drop(app);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

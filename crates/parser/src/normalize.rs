@@ -5,72 +5,79 @@ use regex::Regex;
 pub fn sanitize_arxiv_identifiers(lit: &mut Literature) {
     let title_preview: String = lit.title.chars().take(60).collect();
     debug!("ID 规范化: 处理文献 '{}' (ID: {})", title_preview, lit.id);
-    if lit.doi.is_none() {
-        if let Some(url) = &lit.url
+    let has_bibtex_source = lit
+        .bibtex_data
+        .as_ref()
+        .and_then(|data| data.source.as_ref())
+        .is_some();
+    if !has_bibtex_source {
+        if lit.doi.is_none() {
+            if let Some(url) = &lit.url
+                && (url.contains("doi.org/") || url.contains("dx.doi.org/"))
+            {
+                let re = Regex::new(r"(?:dx\.)?doi\.org/(.+)").unwrap();
+                if let Some(caps) = re.captures(url) {
+                    let doi = caps.get(1).unwrap().as_str().trim();
+                    let doi = doi.split('?').next().unwrap_or(doi);
+                    if !doi.is_empty() {
+                        lit.doi = Some(doi.to_string());
+                        lit.url = None;
+                    }
+                }
+            }
+        } else if let Some(url) = &lit.url
             && (url.contains("doi.org/") || url.contains("dx.doi.org/"))
         {
-            let re = Regex::new(r"(?:dx\.)?doi\.org/(.+)").unwrap();
-            if let Some(caps) = re.captures(url) {
-                let doi = caps.get(1).unwrap().as_str().trim();
-                let doi = doi.split('?').next().unwrap_or(doi);
-                if !doi.is_empty() {
-                    lit.doi = Some(doi.to_string());
-                    lit.url = None;
-                }
-            }
+            lit.url = None;
         }
-    } else if let Some(url) = &lit.url
-        && (url.contains("doi.org/") || url.contains("dx.doi.org/"))
-    {
-        lit.url = None;
-    }
 
-    if let Some(doi) = &lit.doi
-        && doi.starts_with("10.48550/arXiv.")
-    {
-        let id = doi.replace("10.48550/arXiv.", "").trim().to_string();
-        if lit.arxiv_id.is_none() {
-            lit.arxiv_id = Some(id);
-        }
-        lit.doi = None;
-    }
-
-    if let Some(url) = &lit.url
-        && url.contains("arxiv.org")
-    {
-        if lit.arxiv_id.is_none() {
-            let re = Regex::new(r"(\d{4}\.\d{4,5})").unwrap();
-            if let Some(caps) = re.captures(url) {
-                lit.arxiv_id = Some(caps.get(1).unwrap().as_str().to_string());
-            } else {
-                let old_re = Regex::new(r"([a-z\-]+/\d{7})").unwrap();
-                if let Some(caps) = old_re.captures(url) {
-                    lit.arxiv_id = Some(caps.get(1).unwrap().as_str().to_string());
-                }
-            }
-        }
-        lit.url = None;
-    }
-
-    if let Some(doi) = &lit.doi {
-        let mut cleaned = doi.trim();
-        if cleaned.to_lowercase().starts_with("doi:") {
-            cleaned = &cleaned[4..];
-        }
-        // 移除 URL 前缀，确保存储纯粹的 DOI
-        if let Some(stripped) = cleaned
-            .strip_prefix("https://doi.org/")
-            .or_else(|| cleaned.strip_prefix("http://dx.doi.org/"))
-            .or_else(|| cleaned.strip_prefix("http://doi.org/"))
+        if let Some(doi) = &lit.doi
+            && doi.starts_with("10.48550/arXiv.")
         {
-            cleaned = stripped;
+            let id = doi.replace("10.48550/arXiv.", "").trim().to_string();
+            if lit.arxiv_id.is_none() {
+                lit.arxiv_id = Some(id);
+            }
+            lit.doi = None;
         }
-        let cleaned = cleaned.trim().to_string();
-        lit.doi = if cleaned.is_empty() {
-            None
-        } else {
-            Some(cleaned)
-        };
+
+        if let Some(url) = &lit.url
+            && url.contains("arxiv.org")
+        {
+            if lit.arxiv_id.is_none() {
+                let re = Regex::new(r"(\d{4}\.\d{4,5})").unwrap();
+                if let Some(caps) = re.captures(url) {
+                    lit.arxiv_id = Some(caps.get(1).unwrap().as_str().to_string());
+                } else {
+                    let old_re = Regex::new(r"([a-z\-]+/\d{7})").unwrap();
+                    if let Some(caps) = old_re.captures(url) {
+                        lit.arxiv_id = Some(caps.get(1).unwrap().as_str().to_string());
+                    }
+                }
+            }
+            lit.url = None;
+        }
+
+        if let Some(doi) = &lit.doi {
+            let mut cleaned = doi.trim();
+            if cleaned.to_lowercase().starts_with("doi:") {
+                cleaned = &cleaned[4..];
+            }
+            // 移除 URL 前缀，确保存储纯粹的 DOI
+            if let Some(stripped) = cleaned
+                .strip_prefix("https://doi.org/")
+                .or_else(|| cleaned.strip_prefix("http://dx.doi.org/"))
+                .or_else(|| cleaned.strip_prefix("http://doi.org/"))
+            {
+                cleaned = stripped;
+            }
+            let cleaned = cleaned.trim().to_string();
+            lit.doi = if cleaned.is_empty() {
+                None
+            } else {
+                Some(cleaned)
+            };
+        }
     }
 
     if let Some(id) = &lit.arxiv_id {
@@ -217,4 +224,30 @@ pub fn parse_author_list(s: &str) -> Vec<Author> {
         .collect();
     debug!("作者解析: 解析出 {} 位作者", result.len());
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use models::{BibtexData, BibtexSource, LiteratureType, constructors::create_literature};
+
+    #[test]
+    fn arxiv_sanitizing_preserves_bibtex_doi_and_url_fields() {
+        let mut item = create_literature("work", "Title", LiteratureType::Article);
+        item.doi = Some("10.48550/arXiv.2401.01234".into());
+        item.url = Some("https://arxiv.org/abs/2401.01234".into());
+        item.arxiv_id = Some("2401.01234".into());
+        let mut data = BibtexData::from_legacy_type("article");
+        data.source = Some(BibtexSource::default());
+        item.bibtex_data = Some(data);
+
+        sanitize_arxiv_identifiers(&mut item);
+
+        assert_eq!(item.doi.as_deref(), Some("10.48550/arXiv.2401.01234"));
+        assert_eq!(
+            item.url.as_deref(),
+            Some("https://arxiv.org/abs/2401.01234")
+        );
+        assert_eq!(item.arxiv_id.as_deref(), Some("2401.01234"));
+    }
 }

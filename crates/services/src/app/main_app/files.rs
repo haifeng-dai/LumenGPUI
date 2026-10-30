@@ -51,14 +51,17 @@ impl MainApp {
             Some(&self.config.lock().unwrap().filename_template.clone()),
         );
         let mut new_lit = lit.clone();
+        let old_main_paths: Vec<String> = if is_main {
+            new_lit
+                .attachments
+                .iter()
+                .filter(|attachment| attachment.is_main)
+                .map(|attachment| attachment.file_path.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         if is_main {
-            for a in &new_lit.attachments {
-                if a.is_main
-                    && let Err(e) = self.file_manager.trash_file(&a.file_path)
-                {
-                    warn!("文件系统: 移入回收站失败 [{}]: {e}", a.file_path);
-                }
-            }
             new_lit.attachments.retain(|a| !a.is_main);
         }
         let result = self.file_manager.upload_file_with_name(path, &name)?;
@@ -71,15 +74,26 @@ impl MainApp {
         );
         att.is_main = is_main;
         new_lit.attachments.push(att);
-        new_lit.version += 1;
         new_lit.updated_at = chrono::Local::now().timestamp();
-        self.op_notify(|| {
+        if let Err(error) = self.op_notify(|| {
             self.literature_service.save_literature(
                 self.db.clone(),
                 self.data_changed_notify(),
                 new_lit,
             )
-        })
+        }) {
+            warn!(
+                "附件保存失败，原文件已保留；新复制文件留在 {}: {error}",
+                result.final_path.display()
+            );
+            return Err(error);
+        }
+        for old_path in old_main_paths {
+            if let Err(error) = self.file_manager.trash_file(&old_path) {
+                warn!("文件系统: 移入回收站失败 [{old_path}]: {error}");
+            }
+        }
+        Ok(())
     }
 
     pub fn open_attachment(&self, id: &str) -> Result<()> {
@@ -102,10 +116,10 @@ impl MainApp {
                 .prepare_attachment_for_open(&att_id)
                 .await
                 .map_err(|error| classify_prepare_attachment_error(&error));
-            if prepared.is_ok() {
-                if let Some(tx) = &refresh_tx {
-                    let _ = tx.send(RefreshMsg::DataChanged);
-                }
+            if prepared.is_ok()
+                && let Some(tx) = &refresh_tx
+            {
+                let _ = tx.send(RefreshMsg::DataChanged);
             }
             Self::dispatch_open_result(prepared, &refresh_tx, |p| {
                 Self::open_file_with_config(p, &config)

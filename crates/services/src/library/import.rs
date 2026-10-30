@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use database::Database;
 use file::LocalFileManager;
-use log::{debug, info};
+use log::{error, info};
 use models::LibraryImportReport;
 use models::library_export::{
     AnnotationExportRow, AttachmentExportRow, AuthorExportRow, CitationExportRow, ExportManifest,
@@ -88,6 +88,16 @@ pub fn load_export_bundle(package_root: &Path) -> Result<(ExportManifest, Librar
         feeds: read_json_or_default(&lib.join("feeds.json"))?,
         feed_items: read_json_or_default(&lib.join("feed_items.json"))?,
     };
+    for literature in &bundle.literatures {
+        if let Some(data) = literature.bibtex_data.as_ref() {
+            data.validate().map_err(|message| {
+                anyhow!(
+                    "Invalid BibTeX data for literature '{}': {message}",
+                    literature.id
+                )
+            })?;
+        }
+    }
     Ok((manifest, bundle))
 }
 
@@ -108,6 +118,7 @@ where
 
 fn resolve_author_id(
     a: &AuthorExportRow,
+    exact_names: Option<&[AuthorExportRow]>,
     authors_by_identity: &mut HashMap<String, String>,
     taken_author_ids: &mut HashSet<String>,
     author_map: &mut HashMap<String, String>,
@@ -118,16 +129,31 @@ fn resolve_author_id(
         return id.clone();
     }
     let key = author_identity_key_parts(&a.first_name, a.middle_name.as_deref(), &a.last_name);
-    let id = if !key.is_empty()
-        && let Some(local) = authors_by_identity.get(&key)
-    {
+    let matching = if let Some(existing_authors) = exact_names {
+        existing_authors
+            .iter()
+            .chain(&plan.authors)
+            .find(|candidate| {
+                candidate.first_name == a.first_name
+                    && candidate.middle_name == a.middle_name
+                    && candidate.last_name == a.last_name
+            })
+            .map(|candidate| candidate.id.clone())
+    } else if !key.is_empty() {
+        authors_by_identity.get(&key).cloned()
+    } else {
+        None
+    };
+    let id = if let Some(local) = matching {
         counts.authors_reused += 1;
-        local.clone()
+        local
     } else {
         let nid = import_id(&a.id, taken_author_ids);
         taken_author_ids.insert(nid.clone());
         if !key.is_empty() {
-            authors_by_identity.insert(key, nid.clone());
+            authors_by_identity
+                .entry(key)
+                .or_insert_with(|| nid.clone());
         }
         plan.authors.push(AuthorExportRow {
             id: nid.clone(),
@@ -417,6 +443,7 @@ pub fn plan_import(
             month: lit.month,
             day: lit.day,
             literature_type: lit.literature_type.clone(),
+            bibtex_data: lit.bibtex_data.clone(),
             publication_id,
             volume: lit.volume.clone(),
             issue: lit.issue.clone(),
@@ -440,6 +467,25 @@ pub fn plan_import(
         .filter_map(|l| lit_map.get(&l.id).cloned())
         .collect();
 
+    let protected_literatures = bundle
+        .literatures
+        .iter()
+        .filter(|literature| {
+            literature
+                .bibtex_data
+                .as_ref()
+                .and_then(|data| data.source.as_ref())
+                .and_then(|source| source.author_identity.as_ref())
+                .is_some_and(|identity| identity.valid)
+        })
+        .map(|literature| literature.id.as_str())
+        .collect::<HashSet<_>>();
+    let protected_authors = bundle
+        .literature_authors
+        .iter()
+        .filter(|relation| protected_literatures.contains(relation.literature_id.as_str()))
+        .map(|relation| relation.author_id.as_str())
+        .collect::<HashSet<_>>();
     for r in &bundle.literature_authors {
         let Some(new_lit) = lit_map.get(&r.literature_id) else {
             continue;
@@ -450,6 +496,9 @@ pub fn plan_import(
         };
         let author_id = resolve_author_id(
             auth,
+            protected_authors
+                .contains(auth.id.as_str())
+                .then_some(maps.authors.as_slice()),
             &mut authors_by_identity,
             &mut taken_author_ids,
             &mut author_map,
@@ -656,14 +705,33 @@ fn rename_imported_attachments(
         if lit.attachments.is_empty() {
             continue;
         }
+        let original_paths = lit
+            .attachments
+            .iter()
+            .map(|attachment| (attachment.id.clone(), attachment.file_path.clone()))
+            .collect::<std::collections::HashMap<_, _>>();
         let stats = service.rename_local_attachments(&mut lit, template, attachments_root);
-        counts.attachments_template_renamed += stats.success;
         counts.attachments_template_rename_failed += stats.failures.len();
-        if stats.success > 0
-            && let Err(e) = db.insert_literature(&lit)
-        {
-            debug!("导入: 模板重命名后保存失败 lit={lit_id}: {e}");
-            counts.attachments_template_rename_failed += 1;
+        if stats.success > 0 {
+            if let Err(error) = db.insert_literature(&lit) {
+                let paths = stats
+                    .renamed
+                    .iter()
+                    .filter_map(|(id, _)| {
+                        let old = original_paths.get(id)?;
+                        let current = lit
+                            .attachments
+                            .iter()
+                            .find(|attachment| &attachment.id == id)?;
+                        Some((old.clone(), current.file_path.clone()))
+                    })
+                    .collect::<Vec<_>>();
+                let failures = crate::library::LiteratureService::restore_renamed_paths(&paths);
+                error!("导入: 模板重命名后保存失败 lit={lit_id}: {error}; 恢复失败: {failures:?}");
+                counts.attachments_template_rename_failed += stats.success;
+            } else {
+                counts.attachments_template_renamed += stats.success;
+            }
         }
     }
 }
@@ -678,20 +746,29 @@ pub fn import_library(
     filename_template: &str,
 ) -> Result<LibraryImportReport> {
     let package_root = resolve_package_root(selected)?;
-    info!("导入: v2 合并导入 package_root={}", package_root.display());
+    info!("导入: 合并导入 package_root={}", package_root.display());
 
     let (_manifest, bundle) = load_export_bundle(&package_root)?;
     let maps = db.import_lookup_maps()?;
     let (mut plan, mut counts) = plan_import(&bundle, &maps);
-    copy_attachments(
+    if let Err(error) = copy_attachments(
         &package_root,
         &bundle,
         &mut plan,
         attachments_dir,
         &mut counts,
-    )?;
+    ) {
+        cleanup_imported_files(&plan);
+        return Err(error);
+    }
 
-    let written = db.import_prepared_library(&plan)?;
+    let written = match db.import_prepared_library(&plan) {
+        Ok(written) => written,
+        Err(error) => {
+            cleanup_imported_files(&plan);
+            return Err(error.into());
+        }
+    };
     counts.attachments_inserted = written.attachments_inserted;
     counts.annotations_inserted = written.annotations_inserted;
     counts.literature_notes_inserted = written.literature_notes_inserted;
@@ -721,6 +798,19 @@ pub fn import_library(
         counts,
         imported_literature_ids: plan.imported_literature_ids,
     })
+}
+
+fn cleanup_imported_files(plan: &PreparedLibraryImport) {
+    for attachment in &plan.attachments {
+        if !attachment.file_path.is_empty()
+            && let Err(error) = fs::remove_file(&attachment.file_path)
+        {
+            error!(
+                "导入失败后无法清理新复制的附件 {}: {error}",
+                attachment.file_path
+            );
+        }
+    }
 }
 
 #[cfg(test)]

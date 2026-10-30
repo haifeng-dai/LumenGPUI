@@ -189,6 +189,11 @@ impl MainApp {
         let mut persisted_changes = false;
 
         for mut literature in literatures {
+            let original_paths = literature
+                .attachments
+                .iter()
+                .map(|attachment| (attachment.id.clone(), attachment.file_path.clone()))
+                .collect::<std::collections::HashMap<_, _>>();
             let stats = self.literature_service.rename_local_attachments(
                 &mut literature,
                 template,
@@ -200,6 +205,18 @@ impl MainApp {
 
             if stats.success > 0 {
                 let literature_id = literature.id.clone();
+                let renamed_paths = stats
+                    .renamed
+                    .iter()
+                    .filter_map(|(id, _)| {
+                        let old = original_paths.get(id)?;
+                        let new = literature
+                            .attachments
+                            .iter()
+                            .find(|attachment| &attachment.id == id)?;
+                        Some((old.clone(), new.file_path.clone()))
+                    })
+                    .collect::<Vec<_>>();
                 match self.literature_service.save_literature(
                     self.db.clone(),
                     self.data_changed_notify(),
@@ -207,6 +224,18 @@ impl MainApp {
                 ) {
                     Ok(()) => persisted_changes = true,
                     Err(err) => {
+                        let restore_failures =
+                            crate::library::LiteratureService::restore_renamed_paths(
+                                &renamed_paths,
+                            );
+                        let detail = if restore_failures.is_empty() {
+                            err.to_string()
+                        } else {
+                            format!(
+                                "{err}; attachment restore failed: {}",
+                                restore_failures.join("; ")
+                            )
+                        };
                         error!(
                             "批量重命名保存失败: 文献={}, 本篇已改名={}, 底层错误={err}",
                             literature_id, stats.success
@@ -214,9 +243,12 @@ impl MainApp {
                         for failure in &summary.failures {
                             warn!("MainApp: 保存失败前已收集失败项: {failure:?}");
                         }
+                        if persisted_changes {
+                            self.notify_data_changed();
+                        }
                         return Err(anyhow::Error::new(BatchRenameSaveError {
-                            detail: err.to_string(),
-                            renamed_count: stats.success,
+                            detail,
+                            renamed_count: restore_failures.len(),
                         }));
                     }
                 }

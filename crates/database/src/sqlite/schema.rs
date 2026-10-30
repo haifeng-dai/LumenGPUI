@@ -401,7 +401,28 @@ impl Database {
         // new columns and may contain successfully synchronized records.
         // Run the data change in one transaction so a failed startup cannot
         // leave a partially migrated set of entities.
-        self.migrate_legacy_sync_state(added_sync_columns)
+        self.migrate_legacy_sync_state(added_sync_columns)?;
+        self.with_transaction(|tx| {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('literatures') WHERE name = 'bibtex_data')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                tx.execute("ALTER TABLE literatures ADD COLUMN bibtex_data TEXT", [])?;
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_meta (key, value) VALUES ('bibtex_storage_schema', '1')",
+                [],
+            )?;
+            let version: String = tx.query_row(
+                "SELECT value FROM sync_meta WHERE key = 'bibtex_storage_schema'", [], |row| row.get(0),
+            )?;
+            if version != "1" {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            Ok(())
+        })
     }
 
     fn migrate_legacy_sync_state(&self, added_sync_columns: bool) -> Result<()> {
@@ -479,6 +500,242 @@ impl Database {
 mod tests {
     use super::Database;
     use crate::{SyncEntityKey, SyncEntityType};
+
+    #[test]
+    fn disk_full_during_bibtex_migration_rolls_back_new_column() {
+        let db = Database::new(":memory:").unwrap();
+        db.insert_literature(&models::create_literature(
+            "legacy",
+            "Original",
+            models::LiteratureType::Thesis,
+        ))
+        .unwrap();
+        db.with_conn(|conn| {
+            conn.execute("ALTER TABLE literatures DROP COLUMN bibtex_data", [])?;
+            conn.execute("DELETE FROM sync_meta WHERE key='bibtex_storage_schema'", [])?;
+            conn.execute_batch("CREATE TRIGGER fill_on_bibtex_marker BEFORE INSERT ON sync_meta WHEN NEW.key='bibtex_storage_schema' BEGIN INSERT INTO sync_meta(key,value) VALUES ('test_padding', printf('%.*c', 2000000, 'x')); END;")?;
+            let pages: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0))?;
+            conn.pragma_update(None, "max_page_count", pages)?;
+            Ok(())
+        }).unwrap();
+        let error = db.init_tables().unwrap_err();
+        assert!(
+            matches!(error, rusqlite::Error::SqliteFailure(ref inner, _) if inner.code == rusqlite::ErrorCode::DiskFull),
+            "{error:?}"
+        );
+        db.with_conn(|conn| {
+            let has_column: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('literatures') WHERE name='bibtex_data')", [], |row| row.get(0))?;
+            assert!(!has_column);
+            let title: String = conn.query_row("SELECT title FROM literatures WHERE id='legacy'", [], |row| row.get(0))?;
+            assert_eq!(title, "Original");
+            let marker_exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sync_meta WHERE key='bibtex_storage_schema')", [], |row| row.get(0))?;
+            assert!(!marker_exists);
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn interrupted_sqlite_transaction_preserves_original_data() {
+        const CHILD: &str = "LUMEN_BIBTEX_INTERRUPTION_DB";
+        if let Some(path) = std::env::var_os(CHILD) {
+            let conn = rusqlite::Connection::open(path).unwrap();
+            conn.execute_batch(
+                "BEGIN IMMEDIATE; UPDATE literatures SET title='Uncommitted' WHERE id='legacy';",
+            )
+            .unwrap();
+            std::process::exit(23);
+        }
+        let path = std::env::temp_dir().join(format!(
+            "lumen-bibtex-interrupt-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        {
+            let db = Database::new(&path).unwrap();
+            db.insert_literature(&models::create_literature(
+                "legacy",
+                "Original",
+                models::LiteratureType::Article,
+            ))
+            .unwrap();
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("sqlite::schema::tests::interrupted_sqlite_transaction_preserves_original_data")
+            .env(CHILD, &path)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(23));
+        {
+            let db = Database::new(&path).unwrap();
+            let saved = db.get_literature("legacy").unwrap().unwrap();
+            assert_eq!(saved.title, "Original");
+            assert_eq!(saved.version, 1);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn interrupted_bibtex_migration_can_restart() {
+        const CHILD: &str = "LUMEN_BIBTEX_MIGRATION_INTERRUPT_DB";
+        if let Some(path) = std::env::var_os(CHILD) {
+            let conn = rusqlite::Connection::open(path).unwrap();
+            conn.execute_batch("BEGIN IMMEDIATE; ALTER TABLE literatures ADD COLUMN bibtex_data TEXT; INSERT INTO sync_meta(key,value) VALUES ('bibtex_storage_schema','1');").unwrap();
+            std::process::exit(24);
+        }
+        let path = std::env::temp_dir().join(format!(
+            "lumen-bibtex-schema-interrupt-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        {
+            let db = Database::new(&path).unwrap();
+            db.insert_literature(&models::create_literature(
+                "legacy",
+                "Original",
+                models::LiteratureType::Thesis,
+            ))
+            .unwrap();
+            db.with_conn(|conn| {
+                conn.execute("ALTER TABLE literatures DROP COLUMN bibtex_data", [])?;
+                conn.execute(
+                    "DELETE FROM sync_meta WHERE key='bibtex_storage_schema'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("sqlite::schema::tests::interrupted_bibtex_migration_can_restart")
+            .env(CHILD, &path)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(24));
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let has_column: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('literatures') WHERE name='bibtex_data')", [], |row| row.get(0)).unwrap();
+            assert!(!has_column);
+        }
+        {
+            let db = Database::new(&path).unwrap();
+            let item = db.get_literature("legacy").unwrap().unwrap();
+            assert_eq!(item.title, "Original");
+            assert_eq!(item.literature_type, models::LiteratureType::Thesis);
+            assert_eq!(item.bibtex_data.unwrap().entry_type, None);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn bibtex_column_is_added_to_legacy_database_and_reopen_is_idempotent() {
+        let path = std::env::temp_dir().join(format!(
+            "lumen-bibtex-migration-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let backup_path = path.with_extension("backup.sqlite");
+        {
+            let db = Database::new(&path).unwrap();
+            let mut legacy =
+                models::create_literature("legacy", "Old title", models::LiteratureType::Thesis);
+            legacy.authors.push(models::create_author("Smith", "Jane"));
+            legacy.folder_ids.push(models::ids::FOLDER_ALL.into());
+            legacy.attachments.push(models::create_attachment(
+                "legacy-att".into(),
+                "legacy".into(),
+                "/tmp/legacy-isolated.pdf".into(),
+                "legacy.pdf".into(),
+                42,
+            ));
+            db.insert_literature(&legacy).unwrap();
+            db.with_conn(|conn| {
+                conn.execute("ALTER TABLE literatures DROP COLUMN bibtex_data", [])?;
+                conn.execute(
+                    "DELETE FROM sync_meta WHERE key = 'bibtex_storage_schema'",
+                    [],
+                )?;
+                let mut backup = rusqlite::Connection::open(&backup_path)?;
+                rusqlite::backup::Backup::new(conn, &mut backup)?.run_to_completion(
+                    16,
+                    std::time::Duration::from_millis(1),
+                    None,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        for _ in 0..2 {
+            let db = Database::new(&path).unwrap();
+            let item = db.get_literature("legacy").unwrap().unwrap();
+            assert_eq!(item.title, "Old title");
+            assert_eq!(item.literature_type, models::LiteratureType::Thesis);
+            assert_eq!(item.authors.len(), 1);
+            assert_eq!(item.authors[0].last_name, "Smith");
+            assert!(
+                item.folder_ids
+                    .iter()
+                    .any(|id| id == models::ids::FOLDER_ALL)
+            );
+            assert_eq!(item.attachments.len(), 1);
+            assert_eq!(item.attachments[0].id, "legacy-att");
+            assert_eq!(item.attachments[0].file_size, 42);
+            let data = item.bibtex_data.unwrap();
+            assert_eq!(data.entry_type, None);
+            assert_eq!(data.legacy_type.as_deref(), Some("thesis"));
+            assert_eq!(item.version, 1);
+        }
+        let backup = rusqlite::Connection::open(&backup_path).unwrap();
+        let title: String = backup
+            .query_row(
+                "SELECT title FROM literatures WHERE id='legacy'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(title, "Old title");
+        let has_column: bool = backup.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('literatures') WHERE name='bibtex_data')", [], |row| row.get(0),
+        ).unwrap();
+        assert!(!has_column);
+        drop(backup);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(backup_path).unwrap();
+    }
+
+    #[test]
+    fn unsupported_bibtex_schema_rolls_back_column_migration() {
+        let path = std::env::temp_dir().join(format!(
+            "lumen-bibtex-rollback-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        {
+            let db = Database::new(&path).unwrap();
+            db.with_conn(|conn| {
+                conn.execute("ALTER TABLE literatures DROP COLUMN bibtex_data", [])?;
+                conn.execute(
+                    "UPDATE sync_meta SET value='2' WHERE key='bibtex_storage_schema'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        assert!(Database::new(&path).is_err());
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let has_column: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('literatures') WHERE name='bibtex_data')", [], |row| row.get(0),
+        ).unwrap();
+        assert!(!has_column);
+        let version: String = conn
+            .query_row(
+                "SELECT value FROM sync_meta WHERE key='bibtex_storage_schema'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, "2");
+        drop(conn);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn legacy_sync_migration_marks_existing_rows_dirty_once() {
