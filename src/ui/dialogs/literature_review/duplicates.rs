@@ -27,11 +27,20 @@ impl Pair {
                 field.choice = Some(field.left.trim().is_empty());
             }
         }
+        let mut has_main = false;
         let keep = left
             .attachments
             .iter()
             .chain(&right.attachments)
-            .filter(|a| !a.is_deleted)
+            .filter(|a| {
+                if a.is_deleted {
+                    false
+                } else if a.is_main {
+                    !std::mem::replace(&mut has_main, true)
+                } else {
+                    true
+                }
+            })
             .map(|a| a.id.clone())
             .collect();
         Self {
@@ -48,6 +57,21 @@ impl Pair {
             (&self.right, &self.left)
         } else {
             (&self.left, &self.right)
+        }
+    }
+
+    fn select_attachment(&mut self, id: &str, is_main: bool, checked: bool) {
+        if is_main && checked {
+            for attachment in self.left.attachments.iter().chain(&self.right.attachments) {
+                if attachment.is_main {
+                    self.keep.remove(&attachment.id);
+                }
+            }
+        }
+        if checked {
+            self.keep.insert(id.to_owned());
+        } else {
+            self.keep.remove(id);
         }
     }
 }
@@ -324,6 +348,41 @@ mod tests {
         LiteratureType,
         constructors::{create_attachment, create_literature},
     };
+
+    #[test]
+    fn main_files_are_mutually_exclusive_and_attachments_remain_independent() {
+        let mut left = create_literature("left", "Title", LiteratureType::Article);
+        let mut right = create_literature("right", "Title", LiteratureType::Article);
+        for (lit, id) in [(&mut left, "left-main"), (&mut right, "right-main")] {
+            let mut attachment = create_attachment(
+                id.into(),
+                lit.id.clone(),
+                String::new(),
+                "main.pdf".into(),
+                0,
+            );
+            attachment.is_main = true;
+            lit.attachments.push(attachment);
+        }
+        left.attachments.push(create_attachment(
+            "extra".into(),
+            left.id.clone(),
+            String::new(),
+            "extra.pdf".into(),
+            0,
+        ));
+        let mut pair = Pair::new(left, right, Language::En);
+        assert!(pair.keep.contains("left-main"));
+        assert!(!pair.keep.contains("right-main"));
+        assert!(pair.keep.contains("extra"));
+        pair.select_attachment("right-main", true, true);
+        assert!(!pair.keep.contains("left-main"));
+        assert!(pair.keep.contains("right-main"));
+        pair.select_attachment("right-main", true, false);
+        assert!(!pair.keep.contains("right-main"));
+        pair.select_attachment("extra", false, false);
+        assert!(!pair.keep.contains("extra"));
+    }
 
     #[test]
     fn primary_identity_and_field_sources_are_independent_and_all_attachments_start_retained() {

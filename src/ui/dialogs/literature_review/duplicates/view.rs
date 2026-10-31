@@ -104,6 +104,7 @@ impl DuplicateReview {
                         .child(
                             Button::new("duplicate-back")
                                 .ghost()
+                                .icon(components::IconName::ChevronLeft)
                                 .label(t(I18nKey::ReviewBack, lang))
                                 .on_click(cx.listener(|view, _, _, cx| {
                                     view.selected = None;
@@ -175,9 +176,9 @@ impl DuplicateReview {
             .gap_4()
             .child(
                 h_flex().w_full().gap_3().items_start().children(
-                    [(false, &pair.left), (true, &pair.right)]
+                    [false, true]
                         .into_iter()
-                        .map(|(right, lit)| {
+                        .map(|right| {
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
@@ -190,12 +191,6 @@ impl DuplicateReview {
                                     },
                                     lang,
                                 )))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(lit.id.clone()),
-                                )
                                 .child(
                                     Button::new(SharedString::from(format!(
                                         "duplicate-primary-{right}"
@@ -325,11 +320,7 @@ impl DuplicateReview {
                                                                 let _ = weak.update(cx, |view, cx| {
                                                                     view.edit_pair(
                                                                         |pair| {
-                                                                            if *checked {
-                                                                                pair.keep.insert(id.clone());
-                                                                            } else {
-                                                                                pair.keep.remove(&id);
-                                                                            }
+                                                                            pair.select_attachment(&id, is_main, *checked);
                                                                         },
                                                                         cx,
                                                                     )
@@ -407,6 +398,6 @@ impl Render for DuplicateReview {
             }
             None => (self.render_list(lang, cx), None),
         };
-        review_frame(content, action, lang, window)
+        review_frame(content, action, window)
     }
 }
