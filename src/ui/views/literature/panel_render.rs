@@ -17,6 +17,7 @@ use gpui_component::{
     ActiveTheme, Icon, Sizable, Theme,
     button::{Button, ButtonVariants},
     h_flex,
+    input::Input,
 };
 use i18n::{I18nKey, t};
 use log::{debug, error, info, warn};
@@ -309,11 +310,14 @@ impl Render for LiteraturePanel {
                                                 let rid = rid.clone();
                                                 let input_state = input_state.clone();
                                                 div()
+                                                    .flex()
+                                                    .items_center()
                                                     .px_3()
                                                     .pl(rems(
-                                                        1.0 * entry.depth as f32 + 1.25,
+                                                        1.0 * entry.depth as f32 + 0.25,
                                                     ))
                                                     .py_0p5()
+                                                    .mx_2()
                                                     .on_key_down(cx.listener(
                                                         move |this,
                                                               event: &KeyDownEvent,
@@ -350,7 +354,48 @@ impl Render for LiteraturePanel {
                                                             }
                                                         },
                                                     ))
-                                                    .child(muted_input(&input_state, &theme))
+                                                    .child(
+                                                        h_flex()
+                                                            .gap_1()
+                                                            .items_center()
+                                                            .w_full()
+                                                            .child(
+                                                                div()
+                                                                    .w(rems(0.75))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_center()
+                                                                    .children(entry.has_children.then(|| {
+                                                                        Icon::new(if entry.is_expanded {
+                                                                            IconName::ChevronDown
+                                                                        } else {
+                                                                            IconName::ChevronRight
+                                                                        })
+                                                                        .small()
+                                                                    })),
+                                                            )
+                                                            .child(
+                                                                Icon::new(if entry.is_expanded {
+                                                                    IconName::FolderOpen
+                                                                } else {
+                                                                    IconName::Folder
+                                                                })
+                                                                .small(),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .rounded_sm()
+                                                                    .bg(theme.muted)
+                                                                    .child(
+                                                                        Input::new(&input_state)
+                                                                            .small()
+                                                                            .h(rems(1.25))
+                                                                            .appearance(false),
+                                                                    ),
+                                                            ),
+                                                    )
                                                     .into_any_element()
                                             } else {
                                                 let folder_id = entry.folder.id.clone();

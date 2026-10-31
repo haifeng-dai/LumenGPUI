@@ -100,7 +100,9 @@ impl super::LiteratureDetailView {
                             .when(!buffer.pub_name.is_empty(), |this| {
                                 this.child(
                                     DetailRow::new(
-                                        t(I18nKey::Publication, lang),
+                                        t(i18n::literature_type::publication_name_key(
+                                            i18n::literature_type::publication_display_type(literature).as_ref(),
+                                        ), lang),
                                         buffer.pub_name.clone(),
                                         self.copied_field.as_ref()
                                             == Some(&"publication".to_string()),
@@ -147,7 +149,9 @@ impl super::LiteratureDetailView {
                                     && buffer.pub_abbreviation != buffer.pub_name,
                                 |this| {
                                     this.child(self.render_field_row(
-                                        t(I18nKey::PublicationAbbreviation, lang),
+                                        t(i18n::literature_type::publication_abbreviation_key(
+                                            i18n::literature_type::publication_display_type(literature).as_ref(),
+                                        ), lang),
                                         &buffer.pub_abbreviation,
                                         "publication-abbreviation",
                                         theme,

@@ -34,11 +34,16 @@ pub(super) fn fields(
             .map(|data| {
                 (
                     data.entry_type.clone(),
-                    data.legacy_type.clone(),
-                    data.type_certainty.clone(),
+                    data.legacy_type
+                        .as_ref()
+                        .filter(|kind| {
+                            data.entry_type.is_none()
+                                || matches!(kind.as_str(), "preprint" | "webpage")
+                        })
+                        .cloned(),
                 )
             })
-            .unwrap_or((None, Some(lit.literature_type.as_str().into()), None))
+            .unwrap_or((None, Some(lit.literature_type.as_str().into())))
     };
     rows.push(ComparisonField {
         key: "type".into(),
@@ -186,6 +191,39 @@ pub(super) fn fields(
             choice: Some(false),
         });
     }
+    let left_kind = i18n::literature_type::publication_display_type(left);
+    let right_kind = i18n::literature_type::publication_display_type(right);
+    if let Some(row) = rows.iter_mut().find(|row| row.key == "publication") {
+        let common_kind = if left_kind == right_kind {
+            left_kind.as_ref()
+        } else {
+            None
+        };
+        row.label = t(
+            i18n::literature_type::publication_name_key(common_kind),
+            lang,
+        )
+        .to_owned();
+        let abbreviation = |lit: &Literature| {
+            lit.publication
+                .as_ref()
+                .and_then(|p| normalize_optional_text(p.abbreviation.clone()))
+        };
+        let (a, b) = (abbreviation(left), abbreviation(right));
+        row.different |= a != b;
+        if a.is_some() || b.is_some() {
+            let label = t(
+                i18n::literature_type::publication_abbreviation_key(common_kind),
+                lang,
+            );
+            if let Some(a) = a {
+                row.left = format!("{}\n{label}: {a}", row.left);
+            }
+            if let Some(b) = b {
+                row.right = format!("{}\n{label}: {b}", row.right);
+            }
+        }
+    }
     if left
         .publication
         .as_ref()
@@ -198,10 +236,28 @@ pub(super) fn fields(
     {
         row.different = true;
         if let Some(publication) = left.publication.as_ref() {
-            row.left = format!("{} ({})", row.left, publication.publication_type);
+            row.left = format!(
+                "{} ({})",
+                row.left,
+                t(
+                    i18n::literature_type::publication_name_key(Some(
+                        &publication.publication_type
+                    )),
+                    lang
+                )
+            );
         }
         if let Some(publication) = right.publication.as_ref() {
-            row.right = format!("{} ({})", row.right, publication.publication_type);
+            row.right = format!(
+                "{} ({})",
+                row.right,
+                t(
+                    i18n::literature_type::publication_name_key(Some(
+                        &publication.publication_type
+                    )),
+                    lang
+                )
+            );
         }
     }
     append_bibtex_fields(&mut rows, left, right, lang);
@@ -613,6 +669,24 @@ fn apply_bibtex_field(result: &mut Literature, source: &Literature, key: &str) {
 mod tests {
     use super::*;
     use models::{LiteratureType, constructors::create_literature};
+
+    #[test]
+    fn publication_abbreviation_is_visible_and_compared_with_its_shared_publication() {
+        let mut left = create_literature("left", "Paper", LiteratureType::Conference);
+        let mut venue = models::constructors::create_publication(
+            "Test Conference",
+            models::PublicationType::Conference,
+        );
+        venue.abbreviation = Some("TC".into());
+        left.publication = Some(venue);
+        let mut right = left.clone();
+        right.publication.as_mut().unwrap().abbreviation = Some("TEST".into());
+        let rows = fields(&left, &right, Language::ZhCn);
+        let row = rows.iter().find(|row| row.key == "publication").unwrap();
+        assert!(row.different);
+        assert!(row.left.contains("TC"));
+        assert!(row.right.contains("TEST"));
+    }
 
     #[test]
     fn empty_values_and_shorter_abstracts_are_differences_but_never_implicitly_applied() {

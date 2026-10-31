@@ -170,6 +170,7 @@ impl MetadataReview {
                     .child(
                         Button::new("review-back")
                             .ghost()
+                            .icon(components::IconName::ChevronLeft)
                             .label(t(I18nKey::ReviewBack, lang))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.selected = None;
@@ -350,6 +351,6 @@ impl Render for MetadataReview {
             Some(item) => self.render_detail(item, lang, cx),
             None => self.render_list(lang, cx),
         };
-        review_frame(content, None, lang, window)
+        review_frame(content, None, window)
     }
 }

@@ -36,6 +36,7 @@ impl super::super::MainWindow {
         let selector = TagSelector::build(
             app,
             current_tags,
+            position.y,
             window,
             cx,
             on_select,

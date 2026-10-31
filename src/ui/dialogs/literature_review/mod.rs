@@ -10,11 +10,7 @@ pub(crate) use metadata_view::open_metadata_review;
 pub(crate) use sync_review::open_sync_review;
 
 use gpui::{App, Div, Entity, FontWeight, Render, Window, div, prelude::*, px};
-use gpui_component::{
-    Theme, WindowExt,
-    button::{Button, ButtonVariants},
-    h_flex, v_flex,
-};
+use gpui_component::{Theme, WindowExt, h_flex, v_flex};
 use i18n::{I18nKey, Language, t};
 
 fn attachment_badge(label: String, theme: &Theme) -> Div {
@@ -61,22 +57,15 @@ fn open_review_dialog<V: Render + 'static>(
 fn review_frame(
     content: gpui::AnyElement,
     action: Option<gpui::AnyElement>,
-    lang: Language,
     window: &Window,
 ) -> impl IntoElement {
     let height = px(620.).min((window.viewport_size().height - px(160.)).max(px(0.)));
-    v_flex().w_full().h(height).gap_3().child(content).child(
-        h_flex()
-            .justify_end()
-            .gap_2()
-            .child(
-                Button::new("review-close")
-                    .ghost()
-                    .label(t(I18nKey::Close, lang))
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(gpui_component::dialog::Cancel), cx)
-                    }),
-            )
-            .when_some(action, |row, action| row.child(action)),
-    )
+    v_flex()
+        .w_full()
+        .h(height)
+        .gap_3()
+        .child(content)
+        .when_some(action, |view, action| {
+            view.child(h_flex().justify_end().child(action))
+        })
 }

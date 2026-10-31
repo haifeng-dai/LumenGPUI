@@ -3,9 +3,9 @@ use crate::ui::dialogs::{FetchDialog, FetchMode};
 use crate::ui::notification::show_notification;
 use components::IconName;
 use gpui::prelude::*;
-use gpui::{AppContext, AsyncApp, Window, px, size};
+use gpui::{AppContext, AsyncApp, Window, div, px, rems, size};
 use gpui_component::{
-    Sizable, WindowExt,
+    Icon, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     dialog::DialogButtonProps,
     h_flex,
@@ -54,14 +54,13 @@ impl super::super::MainWindow {
 
         // 2. 订阅 Enter 键触发抓取
         entity.update(cx, |fc, cx| {
-            if let Some(input) = fc.single_line_input_entity().cloned() {
-                cx.subscribe(&input, move |fc, _, event, cx| {
-                    if let gpui_component::input::InputEvent::PressEnter { .. } = event {
-                        fc.handle_fetch(cx);
-                    }
-                })
-                .detach();
-            }
+            let input = fc.input_entity().clone();
+            cx.subscribe(&input, move |fc, _, event, cx| {
+                if let gpui_component::input::InputEvent::PressEnter { shift: false, .. } = event {
+                    fc.handle_fetch(cx);
+                }
+            })
+            .detach();
         });
 
         // 3. 抓取完成回调：关闭 Dialog + 处理结果
@@ -119,49 +118,54 @@ impl super::super::MainWindow {
                         .items_center()
                         .justify_between()
                         .child(title.clone())
-                        .when(mode == FetchMode::BibTeX, |header| {
+                        .child({
                             let confirm_weak = this_weak.clone();
                             let close_weak = this_weak.clone();
-                            header.child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("confirm-fetch-bibtex")
-                                            .ghost()
-                                            .small()
-                                            .icon(IconName::Check)
-                                            .on_click(move |_, _, cx| {
-                                                if let Some(this) = confirm_weak.upgrade() {
-                                                    this.update(cx, |this, cx| {
-                                                        if let Some(entity) = &this.fetch_dialog {
-                                                            entity.update(cx, |fc, cx| {
-                                                                fc.handle_fetch(cx)
-                                                            });
-                                                        }
-                                                    });
-                                                }
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("close-fetch-bibtex")
-                                            .ghost()
-                                            .small()
-                                            .icon(IconName::Close)
-                                            .on_click(move |_, window, cx| {
-                                                if let Some(this) = close_weak.upgrade() {
-                                                    this.update(cx, |this, cx| {
-                                                        this.fetch_dialog = None;
-                                                        cx.notify();
-                                                    });
-                                                }
-                                                window.close_dialog(cx);
-                                            }),
-                                    ),
-                            )
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Button::new("confirm-fetch")
+                                        .primary()
+                                        .small()
+                                        .h(px(26.))
+                                        .w(px(26.))
+                                        .px(px(6.))
+                                        .child(Icon::new(IconName::Check).size(rems(0.875)))
+                                        .on_click(move |_, _, cx| {
+                                            if let Some(this) = confirm_weak.upgrade() {
+                                                this.update(cx, |this, cx| {
+                                                    if let Some(entity) = &this.fetch_dialog {
+                                                        entity.update(cx, |fc, cx| {
+                                                            fc.handle_fetch(cx)
+                                                        });
+                                                    }
+                                                });
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new("close-fetch")
+                                        .ghost()
+                                        .small()
+                                        .h(px(26.))
+                                        .w(px(26.))
+                                        .px(px(6.))
+                                        .child(Icon::new(IconName::Close).size(rems(0.875)))
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(this) = close_weak.upgrade() {
+                                                this.update(cx, |this, cx| {
+                                                    this.fetch_dialog = None;
+                                                    cx.notify();
+                                                });
+                                            }
+                                            window.close_dialog(cx);
+                                        }),
+                                )
                         }),
                 )
-                .close_button(mode != FetchMode::BibTeX)
+                .close_button(false)
+                .footer(div().hidden())
                 .content({
                     let this_weak = this_weak.clone();
                     move |content, _, cx| {
@@ -179,26 +183,13 @@ impl super::super::MainWindow {
                     DialogButtonProps::default()
                         .show_cancel(true)
                         .ok_text(t(I18nKey::ConfirmFetch, app.current_language()))
-                        .on_ok({
-                            let this_weak = this_weak.clone();
-                            move |_, _, cx| {
-                                if let Some(this) = this_weak.upgrade() {
-                                    this.update(cx, |this, cx| {
-                                        if let Some(entity) = &this.fetch_dialog {
-                                            entity.update(cx, |fc, cx| fc.handle_fetch(cx));
-                                        }
-                                    });
-                                }
-                                false
-                            }
-                        })
+                        .on_ok(|_, _, _| false)
                         .on_cancel({
                             let this_weak = this_weak.clone();
                             move |_, _, cx| {
                                 if let Some(this) = this_weak.upgrade() {
                                     this.update(cx, |this, cx| {
                                         this.fetch_dialog = None;
-                                        cx.notify();
                                         cx.notify();
                                     });
                                 }
