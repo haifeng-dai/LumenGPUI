@@ -172,7 +172,11 @@ pub(super) fn kind(entity: &str) -> I18nKey {
     }
 }
 
-fn field_label(field: &str, lang: Language) -> String {
+fn field_label(
+    field: &str,
+    lang: Language,
+    publication_type: Option<&models::PublicationType>,
+) -> String {
     if let Some(name) = field.strip_prefix("bibtex.") {
         return format!("BibTeX: {name}");
     }
@@ -194,7 +198,7 @@ fn field_label(field: &str, lang: Language) -> String {
         "volume" => I18nKey::Volume,
         "issue" => I18nKey::Issue,
         "pages" => I18nKey::Pages,
-        "abbreviation" => I18nKey::PublicationAbbreviation,
+        "abbreviation" => i18n::literature_type::publication_abbreviation_key(publication_type),
         "ccf_rank" => I18nKey::ReviewCCFRank,
         "jcr_rank" => I18nKey::ReviewJCRRank,
         "cas_rank" => I18nKey::ReviewCASRank,
@@ -317,6 +321,18 @@ pub(super) fn build(entry: Entry, references: &SyncConflictReferences, lang: Lan
             }
             let local = display_fields(local, entity);
             let remote = display_fields(remote, entity);
+            let publication_type = if entity == "publications" {
+                let parse = |fields: &Map<String, Value>| {
+                    fields
+                        .get("publication_type")
+                        .and_then(Value::as_str)
+                        .and_then(|value| value.parse::<models::PublicationType>().ok())
+                };
+                let (a, b) = (parse(&local), parse(&remote));
+                if a == b { a } else { None }
+            } else {
+                None
+            };
             let keys: BTreeSet<_> = local.keys().chain(remote.keys()).cloned().collect();
             item.fields = keys
                 .into_iter()
@@ -333,7 +349,17 @@ pub(super) fn build(entry: Entry, references: &SyncConflictReferences, lang: Lan
                         }
                     };
                     ComparisonField {
-                        label: field_label(&key, lang),
+                        label: if entity == "publications" && key == "name" {
+                            t(
+                                i18n::literature_type::publication_name_key(
+                                    publication_type.as_ref(),
+                                ),
+                                lang,
+                            )
+                            .to_owned()
+                        } else {
+                            field_label(&key, lang, publication_type.as_ref())
+                        },
                         left: display(a),
                         right: display(b),
                         different: a != b,

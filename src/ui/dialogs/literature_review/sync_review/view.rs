@@ -77,6 +77,7 @@ impl SyncReview {
                     .child(
                         Button::new("sync-review-back")
                             .ghost()
+                            .icon(components::IconName::ChevronLeft)
                             .label(t(I18nKey::ReviewBack, lang))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.selected_group = None;
@@ -469,6 +470,6 @@ impl Render for SyncReview {
                     .child(notice.clone()),
             );
         }
-        review_frame(frame.child(content).into_any_element(), None, lang, window)
+        review_frame(frame.child(content).into_any_element(), None, window)
     }
 }
