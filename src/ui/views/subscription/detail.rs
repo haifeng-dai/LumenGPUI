@@ -260,7 +260,7 @@ impl Render for SubscriptionDetailView {
                         } else {
                             this.child(
                                 DetailRow::new(
-                                    t(I18nKey::JournalPlaceholder, lang),
+                                    t(I18nKey::PublicationGenericName, lang),
                                     journal.clone(),
                                     self.copied_field.as_ref() == Some(&"journal".to_string()),
                                     cx.listener({

@@ -2,7 +2,7 @@ use crate::app_state::theme::surface;
 use crate::ui::components::muted_input;
 use components::IconName;
 use gpui::prelude::*;
-use gpui::{AppContext, Entity, FocusHandle, MouseButton, Window, actions, div, rems};
+use gpui::{AppContext, Entity, FocusHandle, MouseButton, Pixels, Window, actions, div, rems};
 use gpui_component::input::InputEvent;
 use gpui_component::{
     ActiveTheme, Icon, h_flex, input::InputState, scroll::ScrollableElement, v_flex,
@@ -30,12 +30,14 @@ pub struct TagSelector {
     selected_index: usize,
     query: String,
     focus_handle: FocusHandle,
+    position_y: Pixels,
 }
 
 impl TagSelector {
     pub fn build<V: 'static>(
         app: Arc<MainApp>,
         current_tags: Vec<String>,
+        position_y: Pixels,
         window: &mut Window,
         cx: &mut Context<V>,
         on_select: impl Fn(String, &mut Window, &mut Context<Self>) + Send + Sync + 'static,
@@ -45,7 +47,11 @@ impl TagSelector {
         let mut all_tags = app
             .db
             .get_all_tags_with_counts()
-            .map(|tags| tags.into_iter().map(|(t, _)| t).collect::<Vec<_>>())
+            .map(|tags| {
+                tags.into_iter()
+                    .filter_map(|(tag, count)| (count > 0).then_some(tag))
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
         all_tags.sort_by_key(|a| a.name.to_lowercase());
 
@@ -69,6 +75,7 @@ impl TagSelector {
                 selected_index: 0,
                 query: String::new(),
                 focus_handle: cx.focus_handle(),
+                position_y,
             };
 
             this.filter_tags("", cx);
@@ -141,7 +148,7 @@ impl TagSelector {
 }
 
 impl Render for TagSelector {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let surface = surface(cx);
         let theme = cx.theme().clone();
         let lang = self.app.current_language();
@@ -183,6 +190,10 @@ impl Render for TagSelector {
                 v_flex()
                     .p_2()
                     .gap_2()
+                    .when(
+                        self.position_y <= window.bounds().size.height / 2.0,
+                        |view| view.child(muted_input(&self.search_input, &theme)),
+                    )
                     .child(
                         v_flex()
                             .max_h(rems(12.5))
@@ -280,7 +291,10 @@ impl Render for TagSelector {
                                 h_flex().into_any_element()
                             }),
                     )
-                    .child(muted_input(&self.search_input, &theme)),
+                    .when(
+                        self.position_y > window.bounds().size.height / 2.0,
+                        |view| view.child(muted_input(&self.search_input, &theme)),
+                    ),
             )
     }
 }

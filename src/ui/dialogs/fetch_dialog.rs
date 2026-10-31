@@ -1,15 +1,16 @@
 use crate::RUNTIME;
-use crate::ui::components::{muted_input, muted_textarea};
+use crate::ui::components::muted_textarea;
 use components::IconName;
 use gpui::prelude::*;
 use gpui::{
-    AnyWindowHandle, App, AppContext, AsyncApp, Entity, FontWeight, SharedString, Window, div, rems,
+    AnyWindowHandle, App, AppContext, AsyncApp, Entity, FontWeight, SharedString, Window, div, px,
+    rems,
 };
 use gpui_component::{
-    ActiveTheme, Icon,
+    ActiveTheme, Icon, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
-    input::{InputState, TextareaState},
+    input::TextareaState,
     v_flex,
 };
 use i18n::{I18nKey, Language, t};
@@ -34,18 +35,13 @@ enum FetchState {
     Error(SharedString),
 }
 
-enum FetchInput {
-    SingleLine(Entity<InputState>),
-    MultiLine(Entity<TextareaState>),
-}
-
 type OnComplete = Box<dyn FnOnce(Vec<Literature>, &mut Window, &mut App) + 'static>;
 
 pub struct FetchDialog {
     app: Arc<MainApp>,
     mode: FetchMode,
     state: FetchState,
-    input: FetchInput,
+    input: Entity<TextareaState>,
     on_complete: Option<OnComplete>,
     main_window_handle: AnyWindowHandle,
 }
@@ -67,22 +63,15 @@ impl FetchDialog {
             FetchMode::OpenAlex => t(I18nKey::FetchPlaceholderOpenAlex, lang),
         };
 
-        let input = match mode {
-            FetchMode::BibTeX => FetchInput::MultiLine(cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .auto_grow(4, 12)
-                    .placeholder(placeholder)
-            })),
-            _ => FetchInput::SingleLine(
-                cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)),
-            ),
-        };
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(4, 12)
+                .submit_on_enter(true)
+                .placeholder(placeholder)
+        });
 
         // 自动聚焦输入框
-        match &input {
-            FetchInput::SingleLine(input) => input.update(cx, |state, cx| state.focus(window, cx)),
-            FetchInput::MultiLine(input) => input.update(cx, |state, cx| state.focus(window, cx)),
-        }
+        input.update(cx, |state, cx| state.focus(window, cx));
 
         Self {
             app,
@@ -98,18 +87,12 @@ impl FetchDialog {
         self.on_complete = Some(cb);
     }
 
-    pub fn single_line_input_entity(&self) -> Option<&Entity<InputState>> {
-        match &self.input {
-            FetchInput::SingleLine(input) => Some(input),
-            FetchInput::MultiLine(_) => None,
-        }
+    pub fn input_entity(&self) -> &Entity<TextareaState> {
+        &self.input
     }
 
     pub fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
-        match &self.input {
-            FetchInput::SingleLine(input) => input.update(cx, |state, cx| state.focus(window, cx)),
-            FetchInput::MultiLine(input) => input.update(cx, |state, cx| state.focus(window, cx)),
-        }
+        self.input.update(cx, |state, cx| state.focus(window, cx));
     }
 
     pub fn mode(&self) -> FetchMode {
@@ -118,10 +101,7 @@ impl FetchDialog {
 
     pub fn handle_fetch(&mut self, cx: &mut Context<Self>) {
         let lang = self.app.current_language();
-        let id = match &self.input {
-            FetchInput::SingleLine(input) => input.read(cx).text().to_string(),
-            FetchInput::MultiLine(input) => input.read(cx).text().to_string(),
-        };
+        let id = self.input.read(cx).text().to_string();
         if id.trim().is_empty() {
             return;
         }
@@ -214,16 +194,11 @@ impl FetchDialog {
 
     fn render_input(&self, _lang: Language, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let is_multiline = matches!(&self.input, FetchInput::MultiLine(_));
         v_flex()
             .gap_3()
             .pt_1()
-            .when(is_multiline, |this| this.w_full())
-            .when(!is_multiline, |this| this.size_full())
-            .child(match &self.input {
-                FetchInput::SingleLine(input) => muted_input(input, &theme),
-                FetchInput::MultiLine(input) => muted_textarea(input, &theme).w_full(),
-            })
+            .w_full()
+            .child(muted_textarea(&self.input, &theme).w_full())
     }
 
     fn render_fetching(
@@ -275,8 +250,12 @@ impl FetchDialog {
                     .gap_3()
                     .child(
                         Button::new("cancel-error")
-                            .child(Icon::new(IconName::Close).size(rems(0.75)))
+                            .child(Icon::new(IconName::Close).size(rems(0.875)))
                             .ghost()
+                            .small()
+                            .h(px(26.))
+                            .w(px(26.))
+                            .px(px(6.))
                             .on_click(move |_, window, cx| {
                                 use gpui_component::WindowExt;
                                 window.close_dialog(cx);
@@ -284,8 +263,12 @@ impl FetchDialog {
                     )
                     .child(
                         Button::new("retry-btn")
-                            .child(Icon::new(IconName::Check).size(rems(0.75)))
+                            .child(Icon::new(IconName::Check).size(rems(0.875)))
                             .primary()
+                            .small()
+                            .h(px(26.))
+                            .w(px(26.))
+                            .px(px(6.))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state = FetchState::Input;
                                 cx.notify();

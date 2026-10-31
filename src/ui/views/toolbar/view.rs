@@ -184,7 +184,7 @@ impl ToolbarView {
                     }),
             );
             menu = menu.item(
-                PopupMenuItem::new(t(I18nKey::SortByJournal, lang))
+                PopupMenuItem::new(t(I18nKey::Publication, lang))
                     .checked(current_field == SortField::Journal)
                     .on_click({
                         let view_weak = view_weak.clone();
