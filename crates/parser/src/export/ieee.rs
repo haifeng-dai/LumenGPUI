@@ -57,7 +57,7 @@ impl IeeeExporter {
         // Venue (使用 publication 字段)
         let venue = lit.publication.as_ref().map_or_else(String::new, |p| {
             let name = publication_display_name(p, abbreviate_journal);
-            if lit.literature_type == models::LiteratureType::Conference {
+            if p.publication_type == models::PublicationType::Conference {
                 conference_display_name(&name)
             } else {
                 name

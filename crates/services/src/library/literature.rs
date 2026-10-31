@@ -323,15 +323,38 @@ impl Default for LiteratureService {
     }
 }
 
-/// 若期刊的 abbreviation 缺失或为空，自动用词表计算并填充。
+/// 为没有手动缩写的期刊和会议生成引用格式缩写。
 fn fill_publication_abbreviation(pub_info: &mut Publication) {
-    if pub_info.publication_type == PublicationType::Journal
-        && pub_info
-            .abbreviation
-            .as_deref()
-            .is_none_or(|a| a.trim().is_empty())
+    if matches!(
+        pub_info.publication_type,
+        PublicationType::Journal | PublicationType::Conference
+    ) && pub_info
+        .abbreviation
+        .as_deref()
+        .is_none_or(|a| a.trim().is_empty())
     {
         pub_info.abbreviation = Some(parser::abbreviate_journal_name(&pub_info.name));
+    }
+}
+
+#[cfg(test)]
+mod publication_abbreviation_tests {
+    use super::fill_publication_abbreviation;
+    use models::{PublicationType, constructors::create_publication};
+
+    #[test]
+    fn fills_journal_and_conference_but_keeps_manual_value() {
+        for kind in [PublicationType::Journal, PublicationType::Conference] {
+            let mut publication = create_publication("International Conference on Testing", kind);
+            fill_publication_abbreviation(&mut publication);
+            assert_eq!(
+                publication.abbreviation.as_deref(),
+                Some("Int. Conf. Testing")
+            );
+            publication.abbreviation = Some("Custom".into());
+            fill_publication_abbreviation(&mut publication);
+            assert_eq!(publication.abbreviation.as_deref(), Some("Custom"));
+        }
     }
 }
 

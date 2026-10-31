@@ -42,7 +42,7 @@ impl ElsevierExporter {
         // Journal and Date info: Journal Name Vol (Issue) (Year) Pages
         let venue = lit.publication.as_ref().map_or_else(String::new, |p| {
             let name = publication_display_name(p, abbreviate_journal);
-            if lit.literature_type == models::LiteratureType::Conference {
+            if p.publication_type == models::PublicationType::Conference {
                 conference_display_name(&name)
             } else {
                 name

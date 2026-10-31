@@ -639,6 +639,34 @@ impl Database {
         let now = Local::now().timestamp();
         let pub_type_str = pub_data.publication_type.to_string();
 
+        // Editing the type of an already linked publication updates that shared
+        // record, rather than attaching this work to a new publication.
+        let stored: Option<(String, String, i32)> = conn
+            .query_row(
+                "SELECT name, publication_type, version FROM publications WHERE id = ?1 AND is_deleted = 0",
+                [&pub_data.id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        if let Some((name, kind, version)) = stored
+            && name == pub_data.name
+            && !kind.eq_ignore_ascii_case(&pub_type_str)
+        {
+            if version != pub_data.version {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "publication changed since it was loaded",
+                    ),
+                )));
+            }
+            conn.execute(
+                "UPDATE publications SET publication_type = ?1, abbreviation = ?2, is_dirty = 1, version = version + 1, updated_at = ?3 WHERE id = ?4 AND version = ?5",
+                params![pub_type_str, pub_data.abbreviation, now, pub_data.id, version],
+            )?;
+            return Ok(Some(pub_data.id.clone()));
+        }
+
         // 同名但不同类型的出版源不能视为同一条记录。
         let existing_id: Option<String> = conn
             .query_row(
@@ -1391,6 +1419,37 @@ mod generation_tests {
                 assert_eq!(data.type_certainty.as_deref(), Some("inferred"));
             }
         }
+    }
+
+    #[test]
+    fn changing_publication_type_updates_all_linked_literature() {
+        let db = Database::new(":memory:").unwrap();
+        let mut first = create_literature("one", "One", LiteratureType::Article);
+        first.publication = Some(create_publication("Shared venue", PublicationType::Journal));
+        db.insert_literature(&first).unwrap();
+        let mut first = db.get_literature("one").unwrap().unwrap();
+        let mut second = create_literature("two", "Two", LiteratureType::Article);
+        second.publication = first.publication.clone();
+        db.insert_literature(&second).unwrap();
+        first.publication.as_mut().unwrap().publication_type = PublicationType::Conference;
+        first.publication.as_mut().unwrap().abbreviation = Some("Manual abbreviation".into());
+        db.insert_literature(&first).unwrap();
+        let a = db
+            .get_literature("one")
+            .unwrap()
+            .unwrap()
+            .publication
+            .unwrap();
+        let b = db
+            .get_literature("two")
+            .unwrap()
+            .unwrap()
+            .publication
+            .unwrap();
+        assert_eq!(a.id, b.id);
+        assert_eq!(b.publication_type, PublicationType::Conference);
+        assert_eq!(b.abbreviation.as_deref(), Some("Manual abbreviation"));
+        assert!(b.is_dirty);
     }
 
     #[test]

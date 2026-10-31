@@ -109,6 +109,20 @@ pub trait Translatable {
 
 #[derive(Debug, Clone, Copy)]
 pub enum I18nKey {
+    TypeBooklet,
+    TypeInBook,
+    TypeInCollection,
+    TypeManual,
+    TypeMastersThesis,
+    TypePhdThesis,
+    TypeProceedings,
+    TypeUnpublished,
+    PublicationJournalName,
+    PublicationConferenceName,
+    PublicationBookName,
+    PublicationGenericName,
+    PublicationConferenceAbbreviation,
+    PublicationGenericAbbreviation,
     ReviewConference,
     ReviewCustomFolder,
     ReviewCCFRank,

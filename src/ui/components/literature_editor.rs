@@ -1,11 +1,11 @@
 use components::IconName;
-use components::{add_drag_behavior, labeled_input, muted_textarea_raw, selector};
+use components::{add_drag_behavior, labeled_input, muted_textarea_raw, selector_fill};
 use gpui::prelude::*;
-use gpui::{AppContext, Entity, FontWeight, SharedString, Window, div, rems};
+use gpui::{AppContext, Entity, FontWeight, SharedString, Window, div, px, rems};
 #[cfg(not(windows))]
 use gpui_component::InteractiveElementExt;
 use gpui_component::{
-    ActiveTheme, Icon,
+    ActiveTheme, Icon, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
     input::{InputEvent, InputState, Textarea, TextareaState},
@@ -26,6 +26,14 @@ pub type LiteratureEditorCallback =
     Box<dyn Fn(Option<Literature>, &mut Window, &mut Context<LiteratureEditor>) + Send + Sync>;
 
 fn entry_type_token(literature: &Literature) -> String {
+    if let Some(publication) = literature.publication.as_ref() {
+        return match publication.publication_type {
+            PublicationType::Journal => "article",
+            PublicationType::Conference => "inproceedings",
+            PublicationType::Book => "incollection",
+        }
+        .into();
+    }
     if let Some(data) = literature.bibtex_data.as_ref() {
         if data.entry_type.as_deref() == Some("misc")
             && let Some(kind @ ("preprint" | "webpage")) = data.legacy_type.as_deref()
@@ -181,7 +189,7 @@ impl LiteratureEditor {
                 .as_ref()
                 .and_then(|p| p.abbreviation.as_deref())
                 .unwrap_or_default(),
-            t(I18nKey::PublicationAbbreviation, lang),
+            t(I18nKey::PublicationGenericAbbreviation, lang),
             window,
             cx,
         );
@@ -377,40 +385,43 @@ impl LiteratureEditor {
                 lit.publication = None;
             }
         } else {
-            // 保留现有类型，如果没有则默认为 Journal
             let existing_type = lit.publication.as_ref().map(|p| p.publication_type.clone());
             let pub_type = if entry_type_token(&self.literature) == self.selected_entry_type
                 && existing_type.is_some()
             {
-                existing_type.unwrap_or(PublicationType::Journal)
+                existing_type
             } else {
-                match self.selected_entry_type.as_str() {
-                    "article" | "legacy:article" => PublicationType::Journal,
-                    "inproceedings" | "legacy:conference" => PublicationType::Conference,
-                    "incollection" | "legacy:book" => PublicationType::Book,
-                    _ => existing_type.unwrap_or(PublicationType::Journal),
-                }
+                i18n::literature_type::publication_type_for_entry(&self.selected_entry_type)
+                    .or(existing_type)
             };
-            let old_abbreviation = lit
-                .publication
-                .as_ref()
-                .and_then(|p| p.abbreviation.clone())
-                .filter(|a| !a.trim().is_empty());
-            let mut new_pub = lit
-                .publication
-                .as_ref()
-                .filter(|publication| {
-                    publication.name == journal_text && publication.publication_type == pub_type
-                })
-                .cloned()
-                .unwrap_or_else(|| create_publication(journal_text, pub_type));
-            // 用户手动填写的缩写优先；留空则保留原有值；均无则由保存时的自动填充兜底
-            if !abbreviation_text.trim().is_empty() {
-                new_pub.abbreviation = Some(abbreviation_text);
-            } else {
-                new_pub.abbreviation = old_abbreviation;
+            if let Some(pub_type) = pub_type {
+                let old_abbreviation = lit
+                    .publication
+                    .as_ref()
+                    .and_then(|p| p.abbreviation.clone())
+                    .filter(|a| !a.trim().is_empty());
+                let mut new_pub = lit
+                    .publication
+                    .as_ref()
+                    .filter(|publication| publication.name == journal_text)
+                    .cloned()
+                    .unwrap_or_else(|| create_publication(journal_text, pub_type.clone()));
+                new_pub.publication_type = pub_type;
+                // 用户手动填写的缩写优先；留空则保留原有值；均无则由保存时的自动填充兜底
+                let same_publication = lit
+                    .publication
+                    .as_ref()
+                    .is_some_and(|publication| publication.id == new_pub.id);
+                if !abbreviation_text.trim().is_empty()
+                    && (same_publication
+                        || old_abbreviation.as_deref() != Some(abbreviation_text.as_str()))
+                {
+                    new_pub.abbreviation = Some(abbreviation_text);
+                } else if same_publication {
+                    new_pub.abbreviation = old_abbreviation;
+                }
+                lit.publication = Some(new_pub);
             }
-            lit.publication = Some(new_pub);
         }
         let optional_text = |value: String| (!value.trim().is_empty()).then_some(value);
         lit.volume = optional_text(self.volume_input.read(cx).text().to_string());
@@ -668,8 +679,12 @@ impl Render for LiteratureEditor {
                             .gap_2()
                             .child(
                                 Button::new("cancel-edit")
-                                    .child(Icon::new(IconName::Close).size(rems(0.75)))
+                                    .child(Icon::new(IconName::Close).size(rems(0.875)))
                                     .ghost()
+                                    .small()
+                                    .h(px(26.))
+                                    .w(px(26.))
+                                    .px(px(6.))
                                     .occlude()
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.handle_cancel(window, cx);
@@ -677,8 +692,12 @@ impl Render for LiteratureEditor {
                             )
                             .child(
                                 Button::new("save-edit")
-                                    .child(Icon::new(IconName::Check).size(rems(0.75)))
+                                    .child(Icon::new(IconName::Check).size(rems(0.875)))
                                     .primary()
+                                    .small()
+                                    .h(px(26.))
+                                    .w(px(26.))
+                                    .px(px(6.))
                                     .occlude()
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.handle_save(window, cx);
@@ -699,6 +718,7 @@ impl Render for LiteratureEditor {
                             .gap_4()
                             .child(
                                 v_flex()
+                                    .w_full()
                                     .gap_1()
                                     .child(
                                         div()
@@ -740,14 +760,7 @@ impl Render for LiteratureEditor {
                                             LiteratureType::Webpage,
                                             LiteratureType::Other,
                                         ] {
-                                            let label = if matches!(
-                                                kind,
-                                                LiteratureType::Preprint | LiteratureType::Webpage
-                                            ) {
-                                                format!("{} · @misc", t(kind.i18n_key(), lang))
-                                            } else {
-                                                t(kind.i18n_key(), lang).to_owned()
-                                            };
+                                            let label = t(kind.i18n_key(), lang).to_owned();
                                             type_options.push((
                                                 format!("legacy:{}", kind.as_str()).into(),
                                                 label.into(),
@@ -776,7 +789,7 @@ impl Render for LiteratureEditor {
                                         let current: SharedString =
                                             self.selected_entry_type.clone().into();
                                         let weak = cx.entity().downgrade();
-                                        selector(
+                                        h_flex().w_full().child(selector_fill(
                                             "literature-type-selector",
                                             type_options,
                                             current,
@@ -789,7 +802,7 @@ impl Render for LiteratureEditor {
                                                     });
                                                 }
                                             },
-                                        )
+                                        ))
                                     }),
                             )
                             .when(!missing.is_empty(), |view| {
@@ -814,16 +827,30 @@ impl Render for LiteratureEditor {
                                 &self.authors_input,
                                 cx,
                             ))
-                            .child(labeled_input(
-                                t(I18nKey::Journal, lang),
-                                &self.journal_input,
-                                cx,
-                            ))
-                            .child(labeled_input(
-                                t(I18nKey::PublicationAbbreviation, lang),
-                                &self.abbreviation_input,
-                                cx,
-                            ))
+                            .when(
+                                i18n::literature_type::publication_type_for_entry(&self.selected_entry_type).is_some()
+                                    || self.literature.publication.is_some(),
+                                |view| {
+                                    let kind = i18n::literature_type::publication_type_for_entry(&self.selected_entry_type);
+                                    let kind = kind.as_ref().filter(|kind| {
+                                        self.literature.publication.as_ref().is_none_or(|p| &p.publication_type == *kind)
+                                            || entry_type_token(&self.literature) != self.selected_entry_type
+                                    });
+                                    view.child(labeled_input(
+                                        t(i18n::literature_type::publication_name_key(kind), lang),
+                                        &self.journal_input,
+                                        cx,
+                                    )).when(
+                                        kind != Some(&PublicationType::Book)
+                                            || self.literature.publication.as_ref().and_then(|p| p.abbreviation.as_ref()).is_some_and(|s| !s.trim().is_empty()),
+                                        |view| view.child(labeled_input(
+                                            t(i18n::literature_type::publication_abbreviation_key(kind), lang),
+                                            &self.abbreviation_input,
+                                            cx,
+                                        )),
+                                    )
+                                },
+                            )
                             .child(
                                 v_flex()
                                     .gap_3()

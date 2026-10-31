@@ -2,6 +2,20 @@ use crate::I18nKey;
 
 pub fn translate(key: I18nKey) -> &'static str {
     match key {
+        I18nKey::TypeBooklet => "Brochure",
+        I18nKey::TypeInBook => "Partie de livre",
+        I18nKey::TypeInCollection => "Chapitre de livre",
+        I18nKey::TypeManual => "Manuel",
+        I18nKey::TypeMastersThesis => "Mémoire de master",
+        I18nKey::TypePhdThesis => "Thèse de doctorat",
+        I18nKey::TypeProceedings => "Actes de conférence",
+        I18nKey::TypeUnpublished => "Œuvre non publiée",
+        I18nKey::PublicationJournalName => "Nom de la revue",
+        I18nKey::PublicationConferenceName => "Nom de la conférence",
+        I18nKey::PublicationBookName => "Titre du livre",
+        I18nKey::PublicationGenericName => "Nom de la publication",
+        I18nKey::PublicationConferenceAbbreviation => "Abréviation de la conférence",
+        I18nKey::PublicationGenericAbbreviation => "Abréviation de la publication",
         I18nKey::ReviewConference => "Conférence",
         I18nKey::ReviewCustomFolder => "Dossier personnalisé",
         I18nKey::ReviewCCFRank => "Classement CCF",

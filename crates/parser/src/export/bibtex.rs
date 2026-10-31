@@ -269,18 +269,35 @@ impl Exporter for BibTeXExporter {
 }
 
 fn entry_type(lit: &Literature, data: Option<&BibtexData>) -> Result<String> {
-    let entry_type =
-        data.and_then(|data| data.entry_type.as_deref())
-            .unwrap_or(match &lit.literature_type {
-                LiteratureType::Article => "article",
-                LiteratureType::Book => "book",
-                LiteratureType::Conference => "inproceedings",
-                LiteratureType::TechnicalReport => "techreport",
-                LiteratureType::Preprint | LiteratureType::Webpage | LiteratureType::Other => {
-                    "misc"
-                }
-                LiteratureType::Thesis => "misc",
-            });
+    // A linked publication determines the business category. Preserve a more
+    // specific source entry only when it describes the same category.
+    let source_type = data.and_then(|data| data.entry_type.as_deref());
+    let publication_type = lit.publication.as_ref().map(|publication| {
+        let source = source_type.unwrap_or_default().to_ascii_lowercase();
+        match publication.publication_type {
+            PublicationType::Journal => "article",
+            PublicationType::Conference => match source.as_str() {
+                "proceedings" => "proceedings",
+                _ => "inproceedings",
+            },
+            PublicationType::Book => match source.as_str() {
+                "inbook" => "inbook",
+                "incollection" => "incollection",
+                "booklet" => "booklet",
+                _ => "book",
+            },
+        }
+    });
+    let entry_type = publication_type
+        .or(source_type)
+        .unwrap_or(match &lit.literature_type {
+            LiteratureType::Article => "article",
+            LiteratureType::Book => "book",
+            LiteratureType::Conference => "inproceedings",
+            LiteratureType::TechnicalReport => "techreport",
+            LiteratureType::Preprint | LiteratureType::Webpage | LiteratureType::Other => "misc",
+            LiteratureType::Thesis => "misc",
+        });
     let entry_type = if entry_type.eq_ignore_ascii_case("conference") {
         "inproceedings".to_owned()
     } else {
@@ -927,6 +944,30 @@ mod tests {
 
     fn export(items: &[Literature]) -> String {
         BibTeXExporter.export_to_string(items, false).unwrap()
+    }
+
+    #[test]
+    fn linked_publication_determines_export_category() {
+        let mut item = literature("paper", "A Paper", "article");
+        item.publication = Some(models::constructors::create_publication(
+            "Conference on Testing",
+            PublicationType::Conference,
+        ));
+        let output = export(&[item.clone()]);
+        assert!(output.starts_with("@inproceedings{"), "{output}");
+        assert!(
+            output.contains("booktitle = {Proceedings of the Conference on Testing}"),
+            "{output}"
+        );
+
+        item.publication.as_mut().unwrap().publication_type = PublicationType::Journal;
+        item.bibtex_data.as_mut().unwrap().entry_type = Some("inproceedings".into());
+        let output = export(&[item]);
+        assert!(output.starts_with("@article{"), "{output}");
+        assert!(
+            output.contains("journal = {Conference on Testing}"),
+            "{output}"
+        );
     }
 
     #[test]
