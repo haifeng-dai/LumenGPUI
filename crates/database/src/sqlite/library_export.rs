@@ -21,10 +21,6 @@ fn parse_bool(v: i64) -> bool {
     v != 0
 }
 
-fn parse_literature_type(s: &str) -> LiteratureType {
-    LiteratureType::from_str(s).unwrap_or(LiteratureType::Other)
-}
-
 fn parse_reading_status(s: &str) -> ReadingStatus {
     match s {
         "ToRead" => ReadingStatus::ToRead,
@@ -107,7 +103,7 @@ impl Database {
 
 fn read_literatures(conn: &Connection) -> Result<Vec<LiteratureExportRow>> {
     let mut stmt = conn.prepare(
-        "SELECT id, title, year, month, day, type, publication_id, volume, issue, pages,
+        "SELECT id, title, year, month, day, publication_id, volume, issue, pages,
                 abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, version,
                 created_at, updated_at, bibtex_data
          FROM literatures WHERE is_deleted = 0",
@@ -119,21 +115,20 @@ fn read_literatures(conn: &Connection) -> Result<Vec<LiteratureExportRow>> {
             year: row.get(2)?,
             month: row.get(3)?,
             day: row.get(4)?,
-            literature_type: parse_literature_type(&row.get::<_, String>(5)?),
             bibtex_data: row
-                .get::<_, Option<String>>(20)?
+                .get::<_, Option<String>>(19)?
                 .map(|json| {
                     let data: models::BibtexData =
                         serde_json::from_str(&json).map_err(|error| {
                             rusqlite::Error::FromSqlConversionFailure(
-                                20,
+                                19,
                                 rusqlite::types::Type::Text,
                                 Box::new(error),
                             )
                         })?;
                     data.validate().map_err(|message| {
                         rusqlite::Error::FromSqlConversionFailure(
-                            20,
+                            19,
                             rusqlite::types::Type::Text,
                             Box::new(std::io::Error::new(
                                 std::io::ErrorKind::InvalidData,
@@ -144,20 +139,20 @@ fn read_literatures(conn: &Connection) -> Result<Vec<LiteratureExportRow>> {
                     Ok::<_, rusqlite::Error>(data)
                 })
                 .transpose()?,
-            publication_id: row.get(6)?,
-            volume: row.get(7)?,
-            issue: row.get(8)?,
-            pages: row.get(9)?,
-            abstract_text: row.get(10)?,
-            doi: row.get(11)?,
-            arxiv_id: row.get(12)?,
-            url: row.get(13)?,
-            rating: row.get(14)?,
-            reading_status: parse_reading_status(&row.get::<_, String>(15)?),
-            is_dirty: parse_bool(row.get(16)?),
-            version: row.get(17)?,
-            created_at: row.get(18)?,
-            updated_at: row.get(19)?,
+            publication_id: row.get(5)?,
+            volume: row.get(6)?,
+            issue: row.get(7)?,
+            pages: row.get(8)?,
+            abstract_text: row.get(9)?,
+            doi: row.get(10)?,
+            arxiv_id: row.get(11)?,
+            url: row.get(12)?,
+            rating: row.get(13)?,
+            reading_status: parse_reading_status(&row.get::<_, String>(14)?),
+            is_dirty: parse_bool(row.get(15)?),
+            version: row.get(16)?,
+            created_at: row.get(17)?,
+            updated_at: row.get(18)?,
         })
     })?;
     rows.collect()
@@ -480,14 +475,14 @@ fn read_feed_items(conn: &Connection) -> Result<Vec<FeedItemExportRow>> {
 mod tests {
     use super::Database;
     use models::constructors::create_literature;
-    use models::{Annotation, AnnotationColor, AnnotationKind, LiteratureType};
+    use models::{Annotation, AnnotationColor, AnnotationKind};
 
     #[test]
     fn export_snapshot_excludes_soft_deleted() {
         let db = Database::new(":memory:").unwrap();
-        let live = create_literature("lit-live", "Live", LiteratureType::Article);
+        let live = create_literature("lit-live", "Live");
         db.insert_literature(&live).unwrap();
-        let dead = create_literature("lit-dead", "Dead", LiteratureType::Book);
+        let dead = create_literature("lit-dead", "Dead");
         db.insert_literature(&dead).unwrap();
         db.delete_literature("lit-dead").unwrap();
 
@@ -500,7 +495,7 @@ mod tests {
     #[test]
     fn export_snapshot_includes_active_attachments_raw() {
         let db = Database::new(":memory:").unwrap();
-        let lit = create_literature("lit-1", "T", LiteratureType::Article);
+        let lit = create_literature("lit-1", "T");
         db.insert_literature(&lit).unwrap();
         let mut att = models::constructors::create_attachment(
             "att-1".to_string(),

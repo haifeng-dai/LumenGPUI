@@ -13,11 +13,10 @@ use gpui_component::{
     scroll::ScrollableElement,
     v_flex,
 };
-use i18n::LiteratureTypeExt;
 use i18n::{I18nKey, t};
 use log::{debug, info};
 use models::constructors::*;
-use models::{Literature, LiteratureType, PublicationType};
+use models::{Literature, PublicationType};
 use parser::normalize::*;
 use services::app::MainApp;
 use std::sync::Arc;
@@ -25,29 +24,12 @@ use std::sync::Arc;
 pub type LiteratureEditorCallback =
     Box<dyn Fn(Option<Literature>, &mut Window, &mut Context<LiteratureEditor>) + Send + Sync>;
 
-fn entry_type_token(literature: &Literature) -> String {
-    if let Some(publication) = literature.publication.as_ref() {
-        return match publication.publication_type {
-            PublicationType::Journal => "article",
-            PublicationType::Conference => "inproceedings",
-            PublicationType::Book => "incollection",
-        }
-        .into();
-    }
-    if let Some(data) = literature.bibtex_data.as_ref() {
-        if data.entry_type.as_deref() == Some("misc")
-            && let Some(kind @ ("preprint" | "webpage")) = data.legacy_type.as_deref()
-        {
-            return format!("legacy:{kind}");
-        }
-        if let Some(kind) = data.entry_type.as_ref() {
-            return kind.clone();
-        }
-        if let Some(kind) = data.legacy_type.as_ref() {
-            return format!("legacy:{kind}");
-        }
-    }
-    format!("legacy:{}", literature.literature_type.as_str())
+fn publication_type_token(literature: &Literature) -> String {
+    literature
+        .publication
+        .as_ref()
+        .map(|publication| publication.publication_type.to_string())
+        .unwrap_or_else(|| "unspecified".into())
 }
 
 fn bibtex_field<'a>(literature: &'a Literature, name: &str) -> &'a str {
@@ -90,31 +72,11 @@ fn update_bibtex_field(data: &mut models::BibtexData, name: &str, value: &str) {
     }
 }
 
-fn update_entry_type(literature: &mut Literature, selected: &str) {
-    if entry_type_token(literature) == selected {
-        return;
-    }
-    let data = literature.bibtex_data.get_or_insert_with(|| {
-        models::BibtexData::from_legacy_type(literature.literature_type.as_str())
-    });
-    if let Some(kind) = selected.strip_prefix("legacy:") {
-        let replacement = models::BibtexData::from_legacy_type(kind);
-        data.entry_type = replacement.entry_type;
-        data.legacy_type = replacement.legacy_type;
-        data.type_certainty = replacement.type_certainty;
-    } else {
-        data.entry_type = Some(selected.to_owned());
-        data.legacy_type = None;
-        data.type_certainty = Some("user".into());
-    }
-    literature.literature_type = data.legacy_projection();
-}
-
 /// 文献编辑器组件 (用于手动添加、编辑及导入核对)
 pub struct LiteratureEditor {
     app: Arc<MainApp>,
     literature: Literature,
-    selected_entry_type: String,
+    selected_publication_type: String,
     title_input: Entity<InputState>,
     authors_input: Entity<InputState>,
     journal_input: Entity<InputState>,
@@ -307,7 +269,7 @@ impl LiteratureEditor {
         Self {
             app,
             literature: literature.clone(),
-            selected_entry_type: entry_type_token(&literature),
+            selected_publication_type: publication_type_token(&literature),
             title_input,
             authors_input,
             journal_input,
@@ -369,29 +331,22 @@ impl LiteratureEditor {
         info!("编辑器: 用户点击保存，正在提取表单数据...");
         let mut lit = self.literature.clone();
 
-        // 更新文献类型
-        update_entry_type(&mut lit, &self.selected_entry_type);
-
         lit.title = self.title_input.read(cx).text().to_string();
         // 更新 publication 字段
         let journal_text = self.journal_input.read(cx).text().to_string();
+        let journal_text = journal_text.trim().to_owned();
         let abbreviation_text = self.abbreviation_input.read(cx).text().to_string();
-        if journal_text.is_empty() {
-            if lit
-                .publication
-                .as_ref()
-                .is_some_and(|publication| !publication.name.is_empty())
-            {
-                lit.publication = None;
-            }
-        } else {
-            let existing_type = lit.publication.as_ref().map(|p| p.publication_type.clone());
-            let pub_type = if entry_type_token(&self.literature) == self.selected_entry_type
+        if self.selected_publication_type != "unspecified" {
+            let existing_type = lit.publication.as_ref().map(|p| p.publication_type);
+            let pub_type = if publication_type_token(&self.literature)
+                == self.selected_publication_type
                 && existing_type.is_some()
             {
                 existing_type
             } else {
-                i18n::literature_type::publication_type_for_entry(&self.selected_entry_type)
+                self.selected_publication_type
+                    .parse::<PublicationType>()
+                    .ok()
                     .or(existing_type)
             };
             if let Some(pub_type) = pub_type {
@@ -405,7 +360,7 @@ impl LiteratureEditor {
                     .as_ref()
                     .filter(|publication| publication.name == journal_text)
                     .cloned()
-                    .unwrap_or_else(|| create_publication(journal_text, pub_type.clone()));
+                    .unwrap_or_else(|| create_publication(journal_text, pub_type));
                 new_pub.publication_type = pub_type;
                 // 用户手动填写的缩写优先；留空则保留原有值；均无则由保存时的自动填充兜底
                 let same_publication = lit
@@ -416,12 +371,16 @@ impl LiteratureEditor {
                     && (same_publication
                         || old_abbreviation.as_deref() != Some(abbreviation_text.as_str()))
                 {
+                    new_pub.abbreviation_override =
+                        old_abbreviation.as_deref() != Some(abbreviation_text.as_str());
                     new_pub.abbreviation = Some(abbreviation_text);
                 } else if same_publication {
                     new_pub.abbreviation = old_abbreviation;
                 }
                 lit.publication = Some(new_pub);
             }
+        } else if publication_type_token(&self.literature) != self.selected_publication_type {
+            lit.publication = None;
         }
         let optional_text = |value: String| (!value.trim().is_empty()).then_some(value);
         lit.volume = optional_text(self.volume_input.read(cx).text().to_string());
@@ -432,10 +391,9 @@ impl LiteratureEditor {
         lit.url = optional_text(self.url_input.read(cx).text().to_string());
 
         let publisher_text = self.publisher_input.read(cx).text().to_string();
-        let legacy_type = lit.literature_type.as_str();
         let data = lit
             .bibtex_data
-            .get_or_insert_with(|| models::BibtexData::from_legacy_type(legacy_type));
+            .get_or_insert_with(models::BibtexData::default);
         update_bibtex_field(data, "publisher", &publisher_text);
         for (name, input) in [
             ("chapter", &self.chapter_input),
@@ -528,10 +486,12 @@ impl LiteratureEditor {
 
     fn missing_required_fields(&self, lang: i18n::Language, cx: &gpui::App) -> Vec<String> {
         let kind = self
-            .selected_entry_type
-            .strip_prefix("legacy:")
-            .and_then(|value| models::BibtexData::from_legacy_type(value).entry_type)
-            .unwrap_or_else(|| self.selected_entry_type.clone());
+            .selected_publication_type
+            .parse::<PublicationType>()
+            .ok()
+            .and_then(|kind| kind.bibtex_entry_type())
+            .unwrap_or("")
+            .to_owned();
         let filled =
             |input: &Entity<InputState>| !input.read(cx).text().to_string().trim().is_empty();
         let has_editors = self
@@ -596,7 +556,7 @@ impl LiteratureEditor {
         ) {
             require(filled(&self.year_input), t(I18nKey::Year, lang));
         }
-        if matches!(kind.as_str(), "book" | "inbook" | "incollection") {
+        if matches!(kind.as_str(), "book" | "book_part" | "book_chapter") {
             require(filled(&self.publisher_input), t(I18nKey::Publisher, lang));
         }
         if kind == "inbook" {
@@ -728,66 +688,13 @@ impl Render for LiteratureEditor {
                                     )
                                     .child({
                                         let lang = self.app.current_language();
-                                        let mut type_options: Vec<(SharedString, SharedString)> = [
-                                            "article",
-                                            "book",
-                                            "booklet",
-                                            "inbook",
-                                            "incollection",
-                                            "inproceedings",
-                                            "manual",
-                                            "mastersthesis",
-                                            "phdthesis",
-                                            "misc",
-                                            "proceedings",
-                                            "techreport",
-                                            "unpublished",
-                                        ]
-                                        .into_iter()
-                                        .map(|kind| {
-                                            (
-                                                kind.into(),
-                                                i18n::literature_type::bibtex_entry_type_label(
-                                                    kind, lang,
-                                                )
-                                                .into(),
-                                            )
-                                        })
-                                        .collect();
-                                        for kind in [
-                                            LiteratureType::Thesis,
-                                            LiteratureType::Preprint,
-                                            LiteratureType::Webpage,
-                                            LiteratureType::Other,
-                                        ] {
-                                            let label = t(kind.i18n_key(), lang).to_owned();
-                                            type_options.push((
-                                                format!("legacy:{}", kind.as_str()).into(),
-                                                label.into(),
-                                            ));
-                                        }
-                                        if !type_options.iter().any(|(value, _)| {
-                                            value.as_ref() == self.selected_entry_type
-                                        }) {
-                                            let label = if let Some(legacy) =
-                                                self.selected_entry_type.strip_prefix("legacy:")
-                                            {
-                                                LiteratureType::from_str(legacy)
-                                                    .map(|kind| t(kind.i18n_key(), lang).to_owned())
-                                                    .unwrap_or_else(|| legacy.to_owned())
-                                            } else {
-                                                i18n::literature_type::bibtex_entry_type_label(
-                                                    &self.selected_entry_type,
-                                                    lang,
-                                                )
-                                            };
-                                            type_options.push((
-                                                self.selected_entry_type.clone().into(),
-                                                label.into(),
-                                            ));
-                                        }
+                                        let mut type_options: Vec<(SharedString, SharedString)> = PublicationType::ALL
+                                            .into_iter()
+                                            .map(|kind| (kind.to_string().into(), i18n::literature_type::publication_type_label(kind, lang).into()))
+                                            .collect();
+                                        type_options.push(("unspecified".into(), t(I18nKey::Uncategorized, lang).into()));
                                         let current: SharedString =
-                                            self.selected_entry_type.clone().into();
+                                            self.selected_publication_type.clone().into();
                                         let weak = cx.entity().downgrade();
                                         h_flex().w_full().child(selector_fill(
                                             "literature-type-selector",
@@ -797,7 +704,7 @@ impl Render for LiteratureEditor {
                                             move |v, _, cx| {
                                                 if let Some(this) = weak.upgrade() {
                                                     this.update(cx, |this, cx| {
-                                                        this.selected_entry_type = v.to_string();
+                                                        this.selected_publication_type = v.to_string();
                                                         cx.notify();
                                                     });
                                                 }
@@ -828,13 +735,13 @@ impl Render for LiteratureEditor {
                                 cx,
                             ))
                             .when(
-                                i18n::literature_type::publication_type_for_entry(&self.selected_entry_type).is_some()
+                                self.selected_publication_type.parse::<PublicationType>().ok().is_some()
                                     || self.literature.publication.is_some(),
                                 |view| {
-                                    let kind = i18n::literature_type::publication_type_for_entry(&self.selected_entry_type);
+                                    let kind = self.selected_publication_type.parse::<PublicationType>().ok();
                                     let kind = kind.as_ref().filter(|kind| {
                                         self.literature.publication.as_ref().is_none_or(|p| &p.publication_type == *kind)
-                                            || entry_type_token(&self.literature) != self.selected_entry_type
+                                            || publication_type_token(&self.literature) != self.selected_publication_type
                                     });
                                     view.child(labeled_input(
                                         t(i18n::literature_type::publication_name_key(kind), lang),
@@ -923,8 +830,8 @@ impl Render for LiteratureEditor {
                             ))
                             .when(
                                 matches!(
-                                    self.selected_entry_type.as_str(),
-                                    "inbook" | "incollection"
+                                    self.selected_publication_type.as_str(),
+                                    "book_part" | "book_chapter"
                                 ),
                                 |view| {
                                     view.child(labeled_input(
@@ -936,8 +843,8 @@ impl Render for LiteratureEditor {
                             )
                             .when(
                                 matches!(
-                                    self.selected_entry_type.as_str(),
-                                    "mastersthesis" | "phdthesis" | "legacy:thesis"
+                                    self.selected_publication_type.as_str(),
+                                    "masters_thesis" | "phd_thesis"
                                 ),
                                 |view| {
                                     view.child(labeled_input(
@@ -949,8 +856,8 @@ impl Render for LiteratureEditor {
                             )
                             .when(
                                 matches!(
-                                    self.selected_entry_type.as_str(),
-                                    "techreport" | "legacy:technical_report"
+                                    self.selected_publication_type.as_str(),
+                                    "technical_report"
                                 ),
                                 |view| {
                                     view.child(labeled_input(
@@ -982,17 +889,17 @@ impl Render for LiteratureEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn type_token_keeps_exact_and_unresolved_types() {
-        let mut literature = create_literature("work", "Title", LiteratureType::Thesis);
-        assert_eq!(entry_type_token(&literature), "legacy:thesis");
+    fn type_token_uses_publication_instead_of_source_type() {
+        let mut literature = create_literature("work", "Title");
+        assert_eq!(publication_type_token(&literature), "unspecified");
         let mut data = models::BibtexData::from_legacy_type("thesis");
         data.entry_type = Some("mastersthesis".into());
         literature.bibtex_data = Some(data);
-        assert_eq!(entry_type_token(&literature), "mastersthesis");
+        assert_eq!(publication_type_token(&literature), "unspecified");
         literature.bibtex_data.as_mut().unwrap().entry_type = Some("customType".into());
-        assert_eq!(entry_type_token(&literature), "customType");
+        literature.publication = Some(create_publication("", PublicationType::PhdThesis));
+        assert_eq!(publication_type_token(&literature), "phd_thesis");
     }
 
     #[test]
@@ -1022,14 +929,17 @@ mod tests {
             .save_literature(db.clone(), std::sync::Arc::new(|| {}), item.clone())
             .unwrap();
         let mut item = db.get_literature(&item.id).unwrap().unwrap();
-        update_entry_type(&mut item, "phdthesis");
+        item.publication.as_mut().unwrap().publication_type = PublicationType::PhdThesis;
         service
             .save_literature(db.clone(), std::sync::Arc::new(|| {}), item.clone())
             .unwrap();
         let saved = db.get_literature(&item.id).unwrap().unwrap();
         let data = saved.bibtex_data.unwrap();
-        assert_eq!(saved.literature_type, LiteratureType::Thesis);
-        assert_eq!(data.entry_type.as_deref(), Some("phdthesis"));
+        assert_eq!(
+            saved.publication.unwrap().publication_type,
+            PublicationType::PhdThesis
+        );
+        assert_eq!(data.entry_type.as_deref(), Some("inproceedings"));
         assert_eq!(data.fields["note"], "Keep");
         assert_eq!(data.unknown_fields["custom"].value, "Extra");
         assert_eq!(data.editors.len(), 1);

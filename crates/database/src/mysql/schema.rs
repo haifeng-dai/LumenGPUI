@@ -13,6 +13,24 @@ pub(super) async fn verify_bibtex_schema(conn: &mut mysql_async::Conn) -> Result
     Ok(())
 }
 
+/// Preserve historical values while allowing new records to omit the old type.
+/// This must run only after the publication-type compatibility guard is active.
+pub(super) async fn allow_legacy_literature_type(conn: &mut mysql_async::Conn) -> Result<()> {
+    let column: Option<(String, String)> = conn.exec_first(
+        "SELECT DATA_TYPE, IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='literatures' AND COLUMN_NAME='type'", (),
+    ).await?;
+    match column {
+        None => Ok(()),
+        Some((kind, nullable)) if kind == "text" && nullable == "YES" => Ok(()),
+        Some((kind, nullable)) if kind == "text" && nullable == "NO" => {
+            conn.query_drop("ALTER TABLE literatures MODIFY COLUMN `type` TEXT NULL")
+                .await?;
+            Ok(())
+        }
+        _ => Err(anyhow!("incompatible historical literatures.type column")),
+    }
+}
+
 pub async fn ensure_remote_tables(conn: &mut mysql_async::Conn) -> Result<()> {
     let lock_name: String = conn
         .query_first("SELECT CONCAT('lumen-schema-', LEFT(SHA2(DATABASE(), 256), 48))")
@@ -37,7 +55,7 @@ pub async fn ensure_remote_tables(conn: &mut mysql_async::Conn) -> Result<()> {
 
 async fn ensure_remote_tables_locked(conn: &mut mysql_async::Conn) -> Result<()> {
     let create_tables = [
-        "CREATE TABLE IF NOT EXISTS literatures (id VARCHAR(64) PRIMARY KEY, title TEXT NOT NULL, year INT, month INT, day INT, type TEXT NOT NULL, publication_id VARCHAR(64), volume TEXT, issue TEXT, pages TEXT, abstract_text MEDIUMTEXT, doi TEXT, arxiv_id TEXT, url TEXT, rating INT DEFAULT 0, reading_status TEXT, is_deleted BOOLEAN DEFAULT 0, version INT DEFAULT 1, created_at BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL DEFAULT 0, bibtex_data MEDIUMTEXT CHARACTER SET utf8mb4 NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
+        "CREATE TABLE IF NOT EXISTS literatures (id VARCHAR(64) PRIMARY KEY, title TEXT NOT NULL, year INT, month INT, day INT, publication_id VARCHAR(64), volume TEXT, issue TEXT, pages TEXT, abstract_text MEDIUMTEXT, doi TEXT, arxiv_id TEXT, url TEXT, rating INT DEFAULT 0, reading_status TEXT, is_deleted BOOLEAN DEFAULT 0, version INT DEFAULT 1, created_at BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL DEFAULT 0, bibtex_data MEDIUMTEXT CHARACTER SET utf8mb4 NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
         "CREATE TABLE IF NOT EXISTS publications (id VARCHAR(64) PRIMARY KEY, name TEXT NOT NULL, publication_type TEXT NOT NULL, abbreviation TEXT, publisher TEXT, ccf_rank TEXT, jcr_rank TEXT, cas_rank TEXT, is_deleted BOOLEAN DEFAULT 0, version INT DEFAULT 1, created_at BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL DEFAULT 0) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
         "CREATE TABLE IF NOT EXISTS authors (id VARCHAR(64) PRIMARY KEY, first_name TEXT NOT NULL, last_name TEXT NOT NULL, middle_name TEXT, is_deleted BOOLEAN DEFAULT 0, version INT DEFAULT 1, created_at BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL DEFAULT 0) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",
         "CREATE TABLE IF NOT EXISTS literature_authors (literature_id VARCHAR(64) NOT NULL, author_id VARCHAR(64) NOT NULL, sort_order INT DEFAULT 0, is_deleted BOOLEAN DEFAULT 0, version INT DEFAULT 1, updated_at BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (literature_id, author_id)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;",

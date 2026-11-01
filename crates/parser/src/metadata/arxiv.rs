@@ -2,7 +2,7 @@ use crate::{MetadataParser, normalize, text};
 use anyhow::{Result, anyhow};
 use log::{debug, error, info};
 use models::constructors::*;
-use models::{Literature, LiteratureType, PublicationType};
+use models::{Literature, PublicationType};
 use quick_xml::de::from_str;
 use reqwest::Client;
 use serde::Deserialize;
@@ -104,8 +104,7 @@ impl ArxivParser {
 
         info!("解析器: [arXiv] 成功获取标题: '{title}'");
 
-        let mut lit =
-            create_literature(Uuid::new_v4().to_string(), title, LiteratureType::Preprint);
+        let mut lit = create_literature(Uuid::new_v4().to_string(), title);
         lit.arxiv_id = Some(cleaned_arxiv_id);
         lit.doi = doi;
         lit.url = Some(format!("https://arxiv.org/abs/{id}"));
@@ -147,6 +146,9 @@ impl ArxivParser {
                     PublicationType::Journal,
                 ));
             }
+        }
+        if lit.publication.is_none() {
+            lit.publication = Some(create_publication("", PublicationType::Preprint));
         }
 
         let mut author_count = 0;

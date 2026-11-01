@@ -2,7 +2,7 @@ use crate::{MetadataParser, USER_AGENT, normalize, text};
 use anyhow::{Result, anyhow};
 use log::{debug, error, info};
 use models::constructors::*;
-use models::{Literature, LiteratureType, PublicationType};
+use models::{Literature, PublicationType};
 use regex::Regex;
 use reqwest::Client;
 use serde_json::Value;
@@ -62,14 +62,19 @@ impl DoiParser {
         let title = text::clean_title(work["title"][0].as_str().unwrap_or("Untitled"));
         info!("解析器: [Crossref] 解析成功，标题: '{title}'");
 
-        let lit_type = match work["type"].as_str().unwrap_or("") {
-            "journal-article" => LiteratureType::Article,
-            "book" => LiteratureType::Book,
-            "proceedings-article" => LiteratureType::Conference,
-            _ => LiteratureType::Article,
+        let mut publication_type = match work["type"].as_str().unwrap_or("") {
+            "journal-article" => PublicationType::Journal,
+            "book" => PublicationType::Book,
+            "book-chapter" => PublicationType::BookChapter,
+            "proceedings-article" => PublicationType::Conference,
+            "proceedings" => PublicationType::Proceedings,
+            "posted-content" => PublicationType::Preprint,
+            "report" => PublicationType::TechnicalReport,
+            "dissertation" => PublicationType::Unknown,
+            _ => PublicationType::Unknown,
         };
 
-        let mut lit = create_literature(Uuid::new_v4().to_string(), title, lit_type);
+        let mut lit = create_literature(Uuid::new_v4().to_string(), title);
         lit.doi = Some(doi.to_string());
         normalize::sanitize_arxiv_identifiers(&mut lit);
 
@@ -121,17 +126,12 @@ impl DoiParser {
             let name = text::clean_publication_name(raw_name);
             if !name.is_empty() {
                 // Crossref 常将会议论文标记为 journal-article，通过刊名补充判断
-                if lit.literature_type == LiteratureType::Article
+                if publication_type == PublicationType::Journal
                     && (is_conference_venue(raw_name) || is_conference_venue(&name))
                 {
-                    lit.literature_type = LiteratureType::Conference;
+                    publication_type = PublicationType::Conference;
                 }
-                let pub_type = if lit.literature_type == LiteratureType::Conference {
-                    PublicationType::Conference
-                } else {
-                    PublicationType::Journal
-                };
-                lit.publication = Some(create_publication(name, pub_type));
+                lit.publication = Some(create_publication(name, publication_type));
             }
         }
 
@@ -141,15 +141,13 @@ impl DoiParser {
                 pub_obj.publisher = Some(publisher_str);
             } else {
                 // Create a new Publication if none exists
-                let pub_type = if lit.literature_type == LiteratureType::Conference {
-                    PublicationType::Conference
-                } else {
-                    PublicationType::Journal
-                };
-                let mut new_pub = create_publication(String::new(), pub_type);
+                let mut new_pub = create_publication(String::new(), publication_type);
                 new_pub.publisher = Some(publisher_str);
                 lit.publication = Some(new_pub);
             }
+        }
+        if lit.publication.is_none() {
+            lit.publication = Some(create_publication("", publication_type));
         }
         lit.volume = text::clean_optional_text(work["volume"].as_str());
         lit.issue = text::clean_optional_text(work["issue"].as_str());

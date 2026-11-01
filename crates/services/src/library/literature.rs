@@ -405,17 +405,8 @@ impl LiteratureService {
         if lit.bibtex_data.is_none() {
             if let Some(old) = previous.as_ref() {
                 lit.bibtex_data = old.bibtex_data.clone();
-                if old.literature_type != lit.literature_type
-                    && let Some(data) = lit.bibtex_data.as_mut()
-                {
-                    let replacement =
-                        models::BibtexData::from_legacy_type(lit.literature_type.as_str());
-                    data.entry_type = replacement.entry_type;
-                    data.legacy_type = replacement.legacy_type;
-                    data.type_certainty = replacement.type_certainty;
-                }
             } else {
-                let mut data = models::BibtexData::from_legacy_type(lit.literature_type.as_str());
+                let mut data = models::BibtexData::default();
                 if let Some(publisher) = lit
                     .publication
                     .as_ref()
@@ -768,10 +759,7 @@ impl LiteratureService {
 #[cfg(test)]
 mod attachment_rename_path_tests {
     use super::LiteratureService;
-    use models::{
-        LiteratureType,
-        constructors::{create_attachment, create_literature},
-    };
+    use models::constructors::{create_attachment, create_literature};
     use std::{fs, path::Path, sync::Arc};
 
     #[test]
@@ -784,7 +772,7 @@ mod attachment_rename_path_tests {
         fs::write(&original, b"pdf contents").unwrap();
         let db_path = root.join("library.sqlite");
         let db = Arc::new(database::Database::new(&db_path).unwrap());
-        let mut item = create_literature("work", "Old", LiteratureType::Article);
+        let mut item = create_literature("work", "Old");
         let mut attachment = create_attachment(
             "att".into(),
             "work".into(),
@@ -847,7 +835,7 @@ mod attachment_rename_path_tests {
     fn saves_preserve_bibtex_data_and_invalidate_only_changed_expression() {
         let db = Arc::new(database::Database::new(":memory:").unwrap());
         let service = LiteratureService::new();
-        let mut item = create_literature("work", "Original", LiteratureType::Article);
+        let mut item = create_literature("work", "Original");
         let mut data = models::BibtexData::from_legacy_type("article");
         data.editors.push(models::BibtexEditor::Organization {
             name: "Institute".into(),
@@ -899,7 +887,7 @@ mod attachment_rename_path_tests {
     #[test]
     fn save_keeps_bibtex_doi_and_arxiv_url_as_separate_fields() {
         let db = Arc::new(database::Database::new(":memory:").unwrap());
-        let mut item = create_literature("work", "A preprint", LiteratureType::Preprint);
+        let mut item = create_literature("work", "A preprint");
         item.doi = Some("10.48550/arXiv.2401.01234".into());
         item.url = Some("https://arxiv.org/abs/2401.01234".into());
         item.arxiv_id = Some("2401.01234".into());
@@ -924,7 +912,7 @@ mod attachment_rename_path_tests {
     fn bibtex_institutional_author_is_not_reused_as_a_person_with_same_display_name() {
         use parser::export::{BibTeXExporter, Exporter};
         let db = Arc::new(database::Database::new(":memory:").unwrap());
-        let mut person = create_literature("person", "Existing", LiteratureType::Article);
+        let mut person = create_literature("person", "Existing");
         person
             .authors
             .push(models::create_author("Society", "Test Research"));
@@ -964,8 +952,7 @@ mod attachment_rename_path_tests {
         fs::write(&nested_file, b"nested attachment").unwrap();
         fs::write(&occupied_target, b"preserve existing file").unwrap();
 
-        let mut literature =
-            create_literature(literature_id.clone(), "A Paper", LiteratureType::Article);
+        let mut literature = create_literature(literature_id.clone(), "A Paper");
         let mut root_attachment = create_attachment(
             "root-attachment".into(),
             literature_id.clone(),

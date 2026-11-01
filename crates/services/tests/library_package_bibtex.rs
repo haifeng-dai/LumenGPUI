@@ -44,8 +44,7 @@ fn v3_package_round_trips_bibtex_and_v2_remains_readable() {
     fs::create_dir_all(&root).unwrap();
     let (package, original) = fixture(&root);
     let dest = Database::new(":memory:").unwrap();
-    let mut person =
-        models::create_literature("existing", "Existing", models::LiteratureType::Article);
+    let mut person = models::create_literature("existing", "Existing");
     person
         .authors
         .push(models::create_author("Society", "Test Research"));
@@ -81,7 +80,12 @@ fn v3_package_round_trips_bibtex_and_v2_remains_readable() {
         .into_iter()
         .find(|item| item.title == "Standalone")
         .unwrap();
-    assert!(standalone.publication.is_none());
+    let publication = standalone.publication.as_ref().unwrap();
+    assert!(publication.name.is_empty());
+    assert_eq!(
+        publication.publication_type,
+        models::PublicationType::Journal
+    );
     assert_eq!(
         standalone.bibtex_data.unwrap().fields["note"],
         "Independent"

@@ -8,7 +8,7 @@ use log::{debug, error, info, warn};
 use models::constructors::*;
 use models::{
     BibtexData, BibtexEditor, BibtexExpression, BibtexSource, BibtexUnknownField, Literature,
-    LiteratureType, PublicationType,
+    PublicationType,
 };
 use regex::Regex;
 use std::collections::BTreeMap;
@@ -83,25 +83,21 @@ impl BibTeXParser {
             .flatten()
             .as_deref()
             .and_then(|booktitle| text::clean_optional_text(Some(booktitle)));
-        let mut data = BibtexData::from_legacy_type("other");
-        data.entry_type = Some(entry_type.clone());
-        data.legacy_type = None;
-        data.type_certainty = Some("source".into());
-        data.source = Some(BibtexSource {
-            citation_key: Some(entry.key.clone()),
-            original_booktitle,
-            expressions: BTreeMap::new(),
-            macros: source.macros.clone(),
-            references: source.references.clone(),
-            retained_fields: BTreeMap::new(),
-            author_identity: None,
-        });
+        let mut data = BibtexData {
+            entry_type: Some(entry_type.clone()),
+            source: Some(BibtexSource {
+                citation_key: Some(entry.key.clone()),
+                original_booktitle,
+                expressions: BTreeMap::new(),
+                macros: source.macros.clone(),
+                references: source.references.clone(),
+                retained_fields: BTreeMap::new(),
+                author_identity: None,
+            }),
+            ..BibtexData::default()
+        };
 
-        let mut lit = create_literature(
-            Uuid::new_v4().to_string(),
-            title,
-            legacy_type_for_entry(&entry.entry_type),
-        );
+        let mut lit = create_literature(Uuid::new_v4().to_string(), title);
 
         if entry.get("author").is_some() {
             let authors = entry
@@ -169,7 +165,7 @@ impl BibTeXParser {
                 .map(|value| (value, PublicationType::Conference)),
             Some("booktitle") => raw_booktitle
                 .as_ref()
-                .map(|value| (value, PublicationType::Book)),
+                .map(|value| (value, PublicationType::BookChapter)),
             _ => None,
         };
         if raw_journal.is_some() && raw_booktitle.is_some() {
@@ -204,6 +200,12 @@ impl BibTeXParser {
             if let Some(name) = text::clean_optional_text(Some(&name)) {
                 lit.publication = Some(create_publication(name, kind));
             }
+        }
+        if lit.publication.is_none() {
+            lit.publication = Some(create_publication(
+                "",
+                PublicationType::from_bibtex_entry_type(&entry_type),
+            ));
         }
         if let Some(source_data) = data.source.as_mut() {
             for (field, value) in [
@@ -321,14 +323,6 @@ impl BibTeXParser {
                 .find(url)
                 .and_then(|matched| clean_arxiv_id(matched.as_str()))
         });
-        if lit.arxiv_id.is_some() && entry.entry_type == EntryType::Misc {
-            data.legacy_type = Some("preprint".into());
-        }
-        if entry.entry_type == EntryType::Online {
-            data.legacy_type = Some("webpage".into());
-        }
-        lit.literature_type = data.legacy_projection();
-
         let mut expressions = BTreeMap::new();
         for (name, raw) in &source.expressions {
             let value_fingerprint = match name.as_str() {
@@ -370,22 +364,6 @@ impl BibTeXParser {
         report_missing_required_fields(&entry.entry_type, &lit, &data);
         lit.bibtex_data = Some(data);
         Ok(lit)
-    }
-}
-
-fn legacy_type_for_entry(entry_type: &EntryType) -> LiteratureType {
-    match entry_type {
-        EntryType::Article => LiteratureType::Article,
-        EntryType::Book | EntryType::Booklet | EntryType::InBook | EntryType::InCollection => {
-            LiteratureType::Book
-        }
-        EntryType::InProceedings | EntryType::Proceedings => LiteratureType::Conference,
-        EntryType::MastersThesis | EntryType::PhdThesis | EntryType::Thesis => {
-            LiteratureType::Thesis
-        }
-        EntryType::TechReport => LiteratureType::TechnicalReport,
-        EntryType::Online => LiteratureType::Webpage,
-        _ => LiteratureType::Other,
     }
 }
 
@@ -782,7 +760,10 @@ mod tests {
         let item = parse_one(
             r#"@conference{paper, title={Paper}, author={Doe, Jane}, booktitle={Proceedings of the Test Conference}, year={2025}}"#,
         );
-        assert_eq!(item.literature_type, LiteratureType::Conference);
+        assert_eq!(
+            item.publication.as_ref().unwrap().publication_type,
+            PublicationType::Conference
+        );
         let output = BibTeXExporter.export_to_string(&[item], false).unwrap();
         assert!(output.contains("@inproceedings{"), "{output}");
         let roundtrip = parse_one(&output);
@@ -883,10 +864,26 @@ mod tests {
             by_key["incollection"]
                 .publication
                 .as_ref()
-                .is_some_and(|publication| publication.publication_type == PublicationType::Book)
+                .is_some_and(
+                    |publication| publication.publication_type == PublicationType::BookChapter
+                )
         );
-        assert!(by_key["inbook"].publication.is_none());
-        assert!(by_key["proceedings"].publication.is_none());
+        assert_eq!(
+            by_key["inbook"]
+                .publication
+                .as_ref()
+                .unwrap()
+                .publication_type,
+            PublicationType::BookPart
+        );
+        assert_eq!(
+            by_key["proceedings"]
+                .publication
+                .as_ref()
+                .unwrap()
+                .publication_type,
+            PublicationType::Proceedings
+        );
     }
 
     #[test]
@@ -894,8 +891,10 @@ mod tests {
         let item = parse_one(
             r#"@myCustomType{key, title={A Title}, journal={Journal Source}, booktitle={Book Source}, x-Note={Keep Me}}"#,
         );
-        assert_eq!(item.literature_type, LiteratureType::Other);
-        assert!(item.publication.is_none());
+        assert_eq!(
+            item.publication.as_ref().unwrap().publication_type,
+            PublicationType::Unknown
+        );
         let data = item.bibtex_data.as_ref().unwrap();
         assert_eq!(data.entry_type.as_deref(), Some("myCustomType"));
         assert_eq!(
@@ -908,13 +907,7 @@ mod tests {
         );
         assert_eq!(data.unknown_fields["x-Note"].value, "Keep Me");
 
-        let exported = BibTeXExporter
-            .export_to_string(&[item], false)
-            .expect("unknown type should export");
-        assert!(exported.starts_with("@myCustomType{"));
-        assert!(exported.contains("journal = {Journal Source}"));
-        assert!(exported.contains("booktitle = {Book Source}"));
-        assert!(exported.contains("x-Note = {Keep Me}"));
+        assert!(BibTeXExporter.export_to_string(&[item], false).is_err());
     }
 
     #[test]

@@ -112,10 +112,10 @@ impl Exporter for IeeeExporter {
 #[cfg(test)]
 mod tests {
     use super::IeeeExporter;
-    use models::{LiteratureType, create_author, create_literature};
+    use models::{create_author, create_literature};
 
     fn literature_with_authors(count: usize) -> models::Literature {
-        let mut literature = create_literature("test", "Example", LiteratureType::Article);
+        let mut literature = create_literature("test", "Example");
         literature.authors = (1..=count)
             .map(|index| create_author(format!("Author{index}"), "Given"))
             .collect();

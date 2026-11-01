@@ -344,15 +344,12 @@ fn failure_text(error: LiteratureMergeFailure, lang: Language) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use models::{
-        LiteratureType,
-        constructors::{create_attachment, create_literature},
-    };
+    use models::constructors::{create_attachment, create_literature};
 
     #[test]
     fn main_files_are_mutually_exclusive_and_attachments_remain_independent() {
-        let mut left = create_literature("left", "Title", LiteratureType::Article);
-        let mut right = create_literature("right", "Title", LiteratureType::Article);
+        let mut left = create_literature("left", "Title");
+        let mut right = create_literature("right", "Title");
         for (lit, id) in [(&mut left, "left-main"), (&mut right, "right-main")] {
             let mut attachment = create_attachment(
                 id.into(),
@@ -386,16 +383,8 @@ mod tests {
 
     #[test]
     fn primary_identity_and_field_sources_are_independent_and_all_attachments_start_retained() {
-        let mut a = create_literature(
-            uuid::Uuid::new_v4().to_string(),
-            "A",
-            LiteratureType::Article,
-        );
-        let mut b = create_literature(
-            uuid::Uuid::new_v4().to_string(),
-            "B",
-            LiteratureType::Article,
-        );
+        let mut a = create_literature(uuid::Uuid::new_v4().to_string(), "A");
+        let mut b = create_literature(uuid::Uuid::new_v4().to_string(), "B");
         for lit in [&mut a, &mut b] {
             lit.attachments.push(create_attachment(
                 uuid::Uuid::new_v4().to_string(),
@@ -419,8 +408,8 @@ mod tests {
 
     #[test]
     fn duplicate_merge_defaults_to_the_present_value_for_either_primary() {
-        let mut left = create_literature("left", "Title", LiteratureType::Article);
-        let mut right = create_literature("right", "Title", LiteratureType::Article);
+        let mut left = create_literature("left", "Title");
+        let mut right = create_literature("right", "Title");
         left.url = Some("https://example.com".into());
         right.doi = Some("10.1000/example".into());
         let mut pair = Pair::new(left, right, Language::En);
@@ -435,21 +424,9 @@ mod tests {
 
     #[test]
     fn three_member_group_keeps_stable_list_identity_and_uses_the_reloaded_primary() {
-        let a = create_literature(
-            uuid::Uuid::new_v4().to_string(),
-            "A",
-            LiteratureType::Article,
-        );
-        let b = create_literature(
-            uuid::Uuid::new_v4().to_string(),
-            "B",
-            LiteratureType::Article,
-        );
-        let c = create_literature(
-            uuid::Uuid::new_v4().to_string(),
-            "C",
-            LiteratureType::Article,
-        );
+        let a = create_literature(uuid::Uuid::new_v4().to_string(), "A");
+        let b = create_literature(uuid::Uuid::new_v4().to_string(), "B");
+        let c = create_literature(uuid::Uuid::new_v4().to_string(), "C");
         let mut group = Group {
             id: a.id.clone(),
             title: a.title.clone(),

@@ -130,9 +130,24 @@ fn bibtex_round_trip_through_reopened_database() {
     );
 
     saved.sort_by(|a, b| a.id.cmp(&b.id));
+    let unknown = saved.iter().find(|item| item.title == "Custom").unwrap();
+    assert!(
+        BibTeXExporter
+            .export_to_string(std::slice::from_ref(unknown), false)
+            .is_err()
+    );
+    assert_eq!(
+        unknown.bibtex_data.as_ref().unwrap().unknown_fields["customField"].value,
+        "Other value"
+    );
+    saved.retain(|item| {
+        item.publication.as_ref().is_some_and(|publication| {
+            publication.publication_type != models::PublicationType::Unknown
+        })
+    });
     let output = BibTeXExporter.export_to_string(&saved, false).unwrap();
     let reparsed = BibTeXParser::parse(&output).unwrap();
-    assert_eq!(reparsed.len(), 14);
+    assert_eq!(reparsed.len(), 13);
     let mut types = reparsed
         .iter()
         .map(|item| {
@@ -222,7 +237,6 @@ fn bibtex_round_trip_through_reopened_database() {
     assert!(output.contains("booktitle = {Proceedings of the Test Conference}"));
     assert!(output.contains("arXiv: 2012.08565"));
     assert!(output.contains("X-Custom = {A value}"));
-    assert!(output.contains("customField = {Other value}"));
 
     if std::env::var_os("LUMEN_BIBTEX_CHECK").is_some() {
         let classic = saved

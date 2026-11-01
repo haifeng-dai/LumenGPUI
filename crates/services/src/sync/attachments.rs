@@ -3499,7 +3499,6 @@ mod tests {
             year: None,
             month: None,
             day: None,
-            literature_type: models::LiteratureType::Article,
             bibtex_data: None,
             publication: None,
             volume: None,
@@ -3642,7 +3641,6 @@ mod tests {
             year: None,
             month: None,
             day: None,
-            literature_type: models::LiteratureType::Article,
             bibtex_data: None,
             publication: None,
             volume: None,
@@ -4882,11 +4880,7 @@ mod tests {
 
         service
             .db
-            .insert_literature(&models::create_literature(
-                "lit-2",
-                "Second paper",
-                models::LiteratureType::Article,
-            ))
+            .insert_literature(&models::create_literature("lit-2", "Second paper"))
             .unwrap();
         // att2: 本地缺失、远端缺失 -> UnrecoverableMissing
         let mut att2 = sample_attachment(

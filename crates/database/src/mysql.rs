@@ -198,6 +198,7 @@ impl MySqlManager {
         if self.isolated_admin {
             let config = self.get_config();
             if config.host == "127.0.0.1" && config.database.starts_with("lumen_stage5_") {
+                schema::allow_legacy_literature_type(conn).await?;
                 return Ok(());
             }
         }
@@ -205,6 +206,7 @@ impl MySqlManager {
             protection::install(conn).await?;
             protection::verify(conn).await?;
         }
+        schema::allow_legacy_literature_type(conn).await?;
         Ok(())
     }
 
@@ -268,6 +270,10 @@ mod tests {
         let mut connection = pool.get_conn().await.unwrap();
         schema::ensure_remote_tables(&mut connection).await.unwrap();
         connection
+            .query_drop("ALTER TABLE literatures ADD COLUMN type TEXT NOT NULL")
+            .await
+            .unwrap();
+        connection
             .query_drop("ALTER TABLE literatures DROP COLUMN bibtex_data")
             .await
             .unwrap();
@@ -280,14 +286,107 @@ mod tests {
         second.unwrap();
         manager.read_sync_index(None).await.unwrap();
         let mut connection = pool.get_conn().await.unwrap();
-        let legacy: Option<(String, Option<String>)> = connection
-            .query_first("SELECT title,bibtex_data FROM literatures WHERE id='legacy'")
+        let legacy: Option<(String, Option<String>, String)> = connection
+            .query_first("SELECT title,bibtex_data,type FROM literatures WHERE id='legacy'")
             .await
             .unwrap();
-        assert_eq!(legacy, Some(("legacy title".into(), None)));
+        assert_eq!(
+            legacy,
+            Some(("legacy title".into(), None, "article".into()))
+        );
         assert!(protection::verify(&mut connection).await.is_ok());
+        connection
+            .query_drop("INSERT INTO literatures (id,title) VALUES ('new','new title')")
+            .await
+            .unwrap();
+        let mut old_client = pool.get_conn().await.unwrap();
+        old_client
+            .query_drop("SET @lumen_bibtex_sync = 1")
+            .await
+            .unwrap();
+        assert!(
+            old_client
+                .query_drop(
+                    "INSERT INTO literatures (id,title,type) VALUES ('old','old client','article')"
+                )
+                .await
+                .is_err()
+        );
+        drop(old_client);
         drop(connection);
         pool.disconnect().await.unwrap();
+        let server = manager.server_pool();
+        let mut connection = server.get_conn().await.unwrap();
+        connection
+            .query_drop(format!("DROP DATABASE `{}`", manager.get_config().database))
+            .await
+            .unwrap();
+        drop(connection);
+        server.disconnect().await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the isolated stage 5 MySQL instance"]
+    async fn isolated_mysql_publication_types_round_trip() {
+        let mut cfg = config("127.0.0.1");
+        cfg.port = 33387;
+        cfg.username = "root".into();
+        cfg.password.clear();
+        cfg.database = format!("lumen_stage5_{}", uuid::Uuid::new_v4().simple());
+        let mut manager = MySqlManager::new(cfg);
+        manager.isolated_admin = true;
+        let server = manager.server_pool();
+        let mut connection = server.get_conn().await.unwrap();
+        let datadir: String = connection
+            .query_first("SELECT @@datadir")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            datadir.trim_end_matches('/'),
+            "/private/tmp/lumen-mysql-stage5/data"
+        );
+        drop(connection);
+        server.disconnect().await.unwrap();
+        manager.ensure_database().await.unwrap();
+        manager.ensure_remote_tables().await.unwrap();
+
+        let source = crate::Database::new(":memory:").unwrap();
+        let target = crate::Database::new(":memory:").unwrap();
+        for (title, name, kind) in [
+            (
+                "Conference paper",
+                "Test Conference",
+                models::PublicationType::Conference,
+            ),
+            ("Dissertation", "", models::PublicationType::PhdThesis),
+        ] {
+            let mut item = models::create_literature(uuid::Uuid::new_v4().to_string(), title);
+            item.publication = Some(models::create_publication(name, kind));
+            source.insert_literature(&item).unwrap();
+        }
+        let snapshot = source.read_sync_snapshot().unwrap();
+        assert!(
+            snapshot
+                .iter()
+                .filter(|row| row.entity_type == SyncEntityType::Literature)
+                .all(|row| row.payload.get("type").is_none())
+        );
+        manager.replace_sync_snapshot(&snapshot).await.unwrap();
+        let remote = manager.read_sync_snapshot(None).await.unwrap();
+        let revision = target.begin_database_setup().unwrap();
+        target
+            .replace_from_remote(&remote, "isolated-test", revision)
+            .unwrap();
+        for item in source.get_all_literatures().unwrap() {
+            let restored = target.get_literature(&item.id).unwrap().unwrap();
+            let expected = item.publication.unwrap();
+            let actual = restored.publication.unwrap();
+            assert_eq!(actual.id, expected.id);
+            assert_eq!(actual.name, expected.name);
+            assert_eq!(actual.publication_type, expected.publication_type);
+        }
+
         let server = manager.server_pool();
         let mut connection = server.get_conn().await.unwrap();
         connection
@@ -325,6 +424,9 @@ mod tests {
         manager.ensure_remote_tables().await.unwrap();
         let pool = manager.get_pool().await.unwrap();
         let mut conn = pool.get_conn().await.unwrap();
+        conn.query_drop("ALTER TABLE literatures ADD COLUMN type TEXT NOT NULL")
+            .await
+            .unwrap();
         conn.query_drop(
             "INSERT INTO literatures (id,title,type) VALUES ('legacy','legacy title','article')",
         )
@@ -430,11 +532,8 @@ mod tests {
         drop(conn);
         manager.ensure_remote_tables().await.unwrap();
 
-        let mut literature = models::create_literature(
-            "91370046-7b9c-4663-ab5a-c3d9e361316a",
-            "Example",
-            models::LiteratureType::Conference,
-        );
+        let mut literature =
+            models::create_literature("91370046-7b9c-4663-ab5a-c3d9e361316a", "Example");
         let mut bibtex = models::BibtexData::from_legacy_type("conference");
         bibtex.editors.push(models::BibtexEditor::Organization {
             name: "Editors".into(),
@@ -864,7 +963,7 @@ mod tests {
         assert_eq!(invisible, Some(0));
         let inventory: Vec<mysql_async::Row> =
             old.query("CALL lumen_guard_inventory()").await.unwrap();
-        assert_eq!(inventory.len(), SyncEntityType::ALL.len() * 3);
+        assert_eq!(inventory.len(), SyncEntityType::ALL.len() * 6);
         assert!(
             old.query_drop("UPDATE literatures SET title='old write'")
                 .await

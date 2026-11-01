@@ -182,16 +182,35 @@ fn resolve_publication_id(
     if let Some(id) = pub_map.get(&p.id) {
         return id.clone();
     }
-    let taken = values_set(&maps.publications_by_name);
-    let id = if let Some(local) = maps.publications_by_name.get(&p.name) {
-        counts.publications_reused += 1;
-        local.clone()
+    let key = (p.name.trim().to_lowercase(), p.publication_type);
+    let existing = if p.name.trim().is_empty() {
+        None
     } else {
+        maps.publications_by_name.get(&key).cloned().or_else(|| {
+            plan.publications
+                .iter()
+                .find(|candidate| {
+                    candidate.name.trim().to_lowercase() == key.0
+                        && candidate.publication_type == key.1
+                })
+                .map(|candidate| candidate.id.clone())
+        })
+    };
+    let id = if let Some(local) = existing {
+        counts.publications_reused += 1;
+        local
+    } else {
+        let mut taken = maps.existing_publication_ids.clone();
+        taken.extend(
+            plan.publications
+                .iter()
+                .map(|publication| publication.id.clone()),
+        );
         let nid = import_id(&p.id, &taken);
         plan.publications.push(PublicationExportRow {
             id: nid.clone(),
             name: p.name.clone(),
-            publication_type: p.publication_type.clone(),
+            publication_type: p.publication_type,
             abbreviation: p.abbreviation.clone(),
             publisher: p.publisher.clone(),
             ccf_rank: p.ccf_rank.clone(),
@@ -442,7 +461,6 @@ pub fn plan_import(
             year: lit.year,
             month: lit.month,
             day: lit.day,
-            literature_type: lit.literature_type.clone(),
             bibtex_data: lit.bibtex_data.clone(),
             publication_id,
             volume: lit.volume.clone(),
@@ -817,8 +835,77 @@ fn cleanup_imported_files(plan: &PreparedLibraryImport) {
 mod tests {
     use super::*;
     use crate::library::export_library;
-    use models::LiteratureType;
     use models::constructors::{create_attachment, create_literature};
+
+    #[test]
+    fn publication_import_reuses_only_matching_named_type() {
+        let db = Database::new(":memory:").unwrap();
+        let mut original = create_literature("existing", "Existing");
+        original.publication = Some(models::create_publication(
+            "Shared Venue",
+            models::PublicationType::Journal,
+        ));
+        db.insert_literature(&original).unwrap();
+        let maps = db.import_lookup_maps().unwrap();
+        let mut plan = PreparedLibraryImport::default();
+        let mut counts = ImportCounts::default();
+        let mut mapping = HashMap::new();
+        let row = |id: &str, name: &str, publication_type| PublicationExportRow {
+            id: id.into(),
+            name: name.into(),
+            publication_type,
+            abbreviation: None,
+            publisher: None,
+            ccf_rank: None,
+            jcr_rank: None,
+            cas_rank: None,
+            is_dirty: true,
+            version: 1,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let existing_id = db
+            .get_literature("existing")
+            .unwrap()
+            .unwrap()
+            .publication
+            .unwrap()
+            .id;
+        let journal = resolve_publication_id(
+            &row("a", " shared venue ", models::PublicationType::Journal),
+            &maps,
+            &mut mapping,
+            &mut plan,
+            &mut counts,
+        );
+        let conference = resolve_publication_id(
+            &row("b", "Shared Venue", models::PublicationType::Conference),
+            &maps,
+            &mut mapping,
+            &mut plan,
+            &mut counts,
+        );
+        let anonymous1 = resolve_publication_id(
+            &row("c", "", models::PublicationType::Journal),
+            &maps,
+            &mut mapping,
+            &mut plan,
+            &mut counts,
+        );
+        let anonymous2 = resolve_publication_id(
+            &row("d", "", models::PublicationType::Journal),
+            &maps,
+            &mut mapping,
+            &mut plan,
+            &mut counts,
+        );
+        assert_eq!(journal, existing_id);
+        assert_ne!(journal, conference);
+        assert_ne!(anonymous1, anonymous2);
+        assert_ne!(anonymous1, journal);
+        assert_eq!(counts.publications_reused, 1);
+        assert_eq!(counts.publications_inserted, 3);
+    }
 
     #[test]
     fn resolve_package_root_from_parent_and_self() {
@@ -827,7 +914,7 @@ mod tests {
         let parent = dir.join("backups");
         fs::create_dir_all(&atts).unwrap();
         let db = Database::new(":memory:").unwrap();
-        db.insert_literature(&create_literature("lit-r", "R", LiteratureType::Article))
+        db.insert_literature(&create_literature("lit-r", "R"))
             .unwrap();
         let report = export_library(&db, &atts, &parent).unwrap();
         let pkg = PathBuf::from(&report.dest_dir);
@@ -872,7 +959,7 @@ mod tests {
         fs::write(&pdf, b"%PDF-1.4 x").unwrap();
 
         let src = Database::new(":memory:").unwrap();
-        let mut lit = create_literature("lit-conflict", "Paper", LiteratureType::Article);
+        let mut lit = create_literature("lit-conflict", "Paper");
         lit.doi = Some("10.1/x".into());
         lit.authors = vec![models::Author {
             id: "auth-pkg".into(),
@@ -898,14 +985,10 @@ mod tests {
         export_library(&src, &src_atts, &parent).unwrap();
 
         let dest = Database::new(":memory:").unwrap();
-        dest.insert_literature(&create_literature(
-            "lit-conflict",
-            "LocalTitle",
-            LiteratureType::Book,
-        ))
-        .unwrap();
+        dest.insert_literature(&create_literature("lit-conflict", "LocalTitle"))
+            .unwrap();
         dest.insert_literature(&{
-            let mut other = create_literature("lit-holder", "Holder", LiteratureType::Article);
+            let mut other = create_literature("lit-holder", "Holder");
             other.authors = vec![models::Author {
                 id: "auth-local".into(),
                 first_name: "Ada".into(),
@@ -992,7 +1075,7 @@ mod tests {
         src.insert_folder(&child_folder).unwrap();
         src.create_tag("orphan-tag", Some("#123456".into()))
             .unwrap();
-        src.insert_literature(&create_literature("lit-v", "V", LiteratureType::Article))
+        src.insert_literature(&create_literature("lit-v", "V"))
             .unwrap();
         export_library(&src, &src_atts, &parent).unwrap();
 
@@ -1053,7 +1136,7 @@ mod tests {
         fs::write(&pdf, b"%PDF").unwrap();
 
         let src = Database::new(":memory:").unwrap();
-        let lit = create_literature("lit-a", "A", LiteratureType::Article);
+        let lit = create_literature("lit-a", "A");
         src.insert_literature(&lit).unwrap();
         let mut att = create_attachment(
             "att-a".into(),
@@ -1139,7 +1222,7 @@ mod tests {
         fs::create_dir_all(&src_atts).unwrap();
 
         let src = Database::new(":memory:").unwrap();
-        let mut lit = create_literature("lit-tag", "T", LiteratureType::Article);
+        let mut lit = create_literature("lit-tag", "T");
         lit.tags = vec!["ml".into()];
         src.create_tag("ml", Some("#ff0000".into())).unwrap();
         src.insert_literature(&lit).unwrap();

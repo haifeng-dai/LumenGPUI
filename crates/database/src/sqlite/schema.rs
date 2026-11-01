@@ -15,7 +15,6 @@ impl Database {
                     year INTEGER,
                     month INTEGER,
                     day INTEGER,
-                    type TEXT NOT NULL,
                     publication_id TEXT,
                     volume TEXT,
                     issue TEXT,
@@ -504,12 +503,8 @@ mod tests {
     #[test]
     fn disk_full_during_bibtex_migration_rolls_back_new_column() {
         let db = Database::new(":memory:").unwrap();
-        db.insert_literature(&models::create_literature(
-            "legacy",
-            "Original",
-            models::LiteratureType::Thesis,
-        ))
-        .unwrap();
+        db.insert_literature(&models::create_literature("legacy", "Original"))
+            .unwrap();
         db.with_conn(|conn| {
             conn.execute("ALTER TABLE literatures DROP COLUMN bibtex_data", [])?;
             conn.execute("DELETE FROM sync_meta WHERE key='bibtex_storage_schema'", [])?;
@@ -551,12 +546,8 @@ mod tests {
         ));
         {
             let db = Database::new(&path).unwrap();
-            db.insert_literature(&models::create_literature(
-                "legacy",
-                "Original",
-                models::LiteratureType::Article,
-            ))
-            .unwrap();
+            db.insert_literature(&models::create_literature("legacy", "Original"))
+                .unwrap();
         }
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--exact")
@@ -588,12 +579,8 @@ mod tests {
         ));
         {
             let db = Database::new(&path).unwrap();
-            db.insert_literature(&models::create_literature(
-                "legacy",
-                "Original",
-                models::LiteratureType::Thesis,
-            ))
-            .unwrap();
+            db.insert_literature(&models::create_literature("legacy", "Original"))
+                .unwrap();
             db.with_conn(|conn| {
                 conn.execute("ALTER TABLE literatures DROP COLUMN bibtex_data", [])?;
                 conn.execute(
@@ -620,7 +607,7 @@ mod tests {
             let db = Database::new(&path).unwrap();
             let item = db.get_literature("legacy").unwrap().unwrap();
             assert_eq!(item.title, "Original");
-            assert_eq!(item.literature_type, models::LiteratureType::Thesis);
+            assert_eq!(item.bibtex_data.as_ref().unwrap().legacy_type, None);
             assert_eq!(item.bibtex_data.unwrap().entry_type, None);
         }
         std::fs::remove_file(path).unwrap();
@@ -635,8 +622,7 @@ mod tests {
         let backup_path = path.with_extension("backup.sqlite");
         {
             let db = Database::new(&path).unwrap();
-            let mut legacy =
-                models::create_literature("legacy", "Old title", models::LiteratureType::Thesis);
+            let mut legacy = models::create_literature("legacy", "Old title");
             legacy.authors.push(models::create_author("Smith", "Jane"));
             legacy.folder_ids.push(models::ids::FOLDER_ALL.into());
             legacy.attachments.push(models::create_attachment(
@@ -667,7 +653,7 @@ mod tests {
             let db = Database::new(&path).unwrap();
             let item = db.get_literature("legacy").unwrap().unwrap();
             assert_eq!(item.title, "Old title");
-            assert_eq!(item.literature_type, models::LiteratureType::Thesis);
+            assert_eq!(item.bibtex_data.as_ref().unwrap().legacy_type, None);
             assert_eq!(item.authors.len(), 1);
             assert_eq!(item.authors[0].last_name, "Smith");
             assert!(
@@ -680,7 +666,7 @@ mod tests {
             assert_eq!(item.attachments[0].file_size, 42);
             let data = item.bibtex_data.unwrap();
             assert_eq!(data.entry_type, None);
-            assert_eq!(data.legacy_type.as_deref(), Some("thesis"));
+            assert_eq!(data.legacy_type, None);
             assert_eq!(item.version, 1);
         }
         let backup = rusqlite::Connection::open(&backup_path).unwrap();

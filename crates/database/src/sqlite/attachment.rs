@@ -385,22 +385,11 @@ mod tests {
 #[cfg(test)]
 mod merge_tests {
     use super::*;
-    use models::{
-        LiteratureType,
-        constructors::{create_attachment, create_literature},
-    };
+    use models::constructors::{create_attachment, create_literature};
 
     fn pair(db: &Database) -> (models::Literature, models::Literature) {
-        let mut a = create_literature(
-            uuid::Uuid::new_v4().to_string(),
-            "A",
-            LiteratureType::Article,
-        );
-        let mut b = create_literature(
-            uuid::Uuid::new_v4().to_string(),
-            "B",
-            LiteratureType::Article,
-        );
+        let mut a = create_literature(uuid::Uuid::new_v4().to_string(), "A");
+        let mut b = create_literature(uuid::Uuid::new_v4().to_string(), "B");
         for lit in [&mut a, &mut b] {
             let id = uuid::Uuid::new_v4().to_string();
             let mut att = create_attachment(

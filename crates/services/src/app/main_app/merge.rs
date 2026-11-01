@@ -130,10 +130,6 @@ fn validate_pair(
     if let Some(data) = merged.bibtex_data.as_ref() {
         data.validate()
             .map_err(|message| anyhow::anyhow!("Invalid merged BibTeX data: {message}"))?;
-        ensure!(
-            data.legacy_projection() == merged.literature_type,
-            "Merged literature type disagrees with its BibTeX type"
-        );
     }
     ensure!(
         review_record(db, &master.id)? == *master && review_record(db, &source.id)? == *source,
@@ -184,21 +180,13 @@ fn validate_pair(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use models::{LiteratureType, constructors::create_literature};
+    use models::constructors::create_literature;
 
     #[test]
     fn changed_or_trashed_pair_and_unknown_selections_are_rejected_without_writes() {
         let db = database::Database::new(":memory:").unwrap();
-        let a = create_literature(
-            uuid::Uuid::new_v4().to_string(),
-            "A",
-            LiteratureType::Article,
-        );
-        let b = create_literature(
-            uuid::Uuid::new_v4().to_string(),
-            "B",
-            LiteratureType::Article,
-        );
+        let a = create_literature(uuid::Uuid::new_v4().to_string(), "A");
+        let b = create_literature(uuid::Uuid::new_v4().to_string(), "B");
         db.insert_literature(&a).unwrap();
         db.insert_literature(&b).unwrap();
         let a = review_record(&db, &a.id).unwrap();
@@ -236,16 +224,8 @@ mod tests {
         let bytes = uuid::Uuid::new_v4().as_bytes().to_vec();
         std::fs::write(&path, &bytes).unwrap();
         let db = database::Database::new(":memory:").unwrap();
-        let mut a = create_literature(
-            uuid::Uuid::new_v4().to_string(),
-            "A",
-            LiteratureType::Article,
-        );
-        let mut b = create_literature(
-            uuid::Uuid::new_v4().to_string(),
-            "B",
-            LiteratureType::Article,
-        );
+        let mut a = create_literature(uuid::Uuid::new_v4().to_string(), "A");
+        let mut b = create_literature(uuid::Uuid::new_v4().to_string(), "B");
         for lit in [&mut a, &mut b] {
             lit.attachments.push(models::create_attachment(
                 uuid::Uuid::new_v4().to_string(),

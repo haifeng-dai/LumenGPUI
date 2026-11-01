@@ -2,7 +2,7 @@ use crate::{MetadataParser, USER_AGENT, normalize, text};
 use anyhow::{Result, anyhow};
 use log::{debug, error, info};
 use models::constructors::*;
-use models::{Literature, LiteratureType, PublicationType};
+use models::{Literature, PublicationType};
 use reqwest::Client;
 use serde_json::Value;
 use urlencoding::encode;
@@ -73,14 +73,13 @@ impl DblpParser {
                     let doi = text::clean_optional_text(info["doi"].as_str());
                     let url = text::clean_optional_text(info["ee"].as_str());
 
-                    let lit_type = match info["type"].as_str().unwrap_or("") {
-                        "Conference and Workshop Papers" => LiteratureType::Conference,
-                        "Journal Articles" => LiteratureType::Article,
-                        "Books and Theses" => LiteratureType::Book,
-                        _ => LiteratureType::Article,
+                    let pub_type = match info["type"].as_str().unwrap_or("") {
+                        "Conference and Workshop Papers" => PublicationType::Conference,
+                        "Journal Articles" => PublicationType::Journal,
+                        "Books and Theses" => PublicationType::Unknown,
+                        _ => PublicationType::Unknown,
                     };
-
-                    let mut lit = create_literature(Uuid::new_v4().to_string(), title, lit_type);
+                    let mut lit = create_literature(Uuid::new_v4().to_string(), title);
                     lit.year = year;
                     lit.doi = doi;
                     lit.url = url;
@@ -98,14 +97,7 @@ impl DblpParser {
                     }
 
                     // 设置出版源
-                    if !venue.is_empty() {
-                        let pub_type = if lit.literature_type == LiteratureType::Conference {
-                            PublicationType::Conference
-                        } else {
-                            PublicationType::Journal
-                        };
-                        lit.publication = Some(create_publication(venue, pub_type));
-                    }
+                    lit.publication = Some(create_publication(venue, pub_type));
 
                     // Authors
                     let mut author_count = 0;

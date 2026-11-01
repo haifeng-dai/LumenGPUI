@@ -28,31 +28,6 @@ pub(super) fn fields(
             });
         }};
     }
-    let type_identity = |lit: &Literature| {
-        lit.bibtex_data
-            .as_ref()
-            .map(|data| {
-                (
-                    data.entry_type.clone(),
-                    data.legacy_type
-                        .as_ref()
-                        .filter(|kind| {
-                            data.entry_type.is_none()
-                                || matches!(kind.as_str(), "preprint" | "webpage")
-                        })
-                        .cloned(),
-                )
-            })
-            .unwrap_or((None, Some(lit.literature_type.as_str().into())))
-    };
-    rows.push(ComparisonField {
-        key: "type".into(),
-        label: t(I18nKey::Type, lang).into(),
-        left: i18n::literature_type::literature_type_label(left, lang),
-        right: i18n::literature_type::literature_type_label(right, lang),
-        different: type_identity(left) != type_identity(right),
-        choice: Some(false),
-    });
     row!("title", Title, &left.title, &right.title, |v: &String| v
         .clone());
     let left_author_keys = left
@@ -485,36 +460,6 @@ pub(super) fn apply_to(
             left
         };
         match field.key.as_str() {
-            "type" => {
-                result.literature_type = source.literature_type.clone();
-                if let Some(source_data) = source.bibtex_data.as_ref() {
-                    if let Some(data) = result.bibtex_data.as_mut() {
-                        data.entry_type = source_data.entry_type.clone();
-                        data.legacy_type = source_data.legacy_type.clone();
-                        data.type_certainty = source_data.type_certainty.clone();
-                    } else {
-                        let mut data =
-                            models::BibtexData::from_legacy_type(result.literature_type.as_str());
-                        data.entry_type = source_data.entry_type.clone();
-                        data.legacy_type = source_data.legacy_type.clone();
-                        data.type_certainty = source_data.type_certainty.clone();
-                        if let Some(publisher) = result
-                            .publication
-                            .as_ref()
-                            .and_then(|p| p.publisher.as_ref())
-                        {
-                            data.fields.insert("publisher".into(), publisher.clone());
-                        }
-                        result.bibtex_data = Some(data);
-                    }
-                } else if let Some(data) = result.bibtex_data.as_mut() {
-                    let replacement =
-                        models::BibtexData::from_legacy_type(source.literature_type.as_str());
-                    data.entry_type = replacement.entry_type;
-                    data.legacy_type = replacement.legacy_type;
-                    data.type_certainty = replacement.type_certainty;
-                }
-            }
             "title" => result.title = source.title.clone(),
             "authors" => result.authors = source.authors.clone(),
             "year" => result.year = source.year,
@@ -532,10 +477,9 @@ pub(super) fn apply_to(
             "pages" => result.pages = normalize_optional_text(source.pages.clone()),
             "publisher" => {
                 let value = normalize_optional_text(source.publisher().cloned());
-                let kind = result.literature_type.as_str();
                 let data = result
                     .bibtex_data
-                    .get_or_insert_with(|| models::BibtexData::from_legacy_type(kind));
+                    .get_or_insert_with(models::BibtexData::default);
                 data.set_publisher(value);
             }
             "abstract" => {
@@ -583,10 +527,9 @@ pub(super) fn apply_to(
 
 fn apply_bibtex_field(result: &mut Literature, source: &Literature, key: &str) {
     let selected = source.bibtex_data.as_ref();
-    let legacy = result.literature_type.as_str();
     let target = result
         .bibtex_data
-        .get_or_insert_with(|| models::BibtexData::from_legacy_type(legacy));
+        .get_or_insert_with(models::BibtexData::default);
     if key == "bibtex:provenance" {
         let previous = target.source.take().unwrap_or_default();
         let mut chosen = selected
@@ -668,11 +611,11 @@ fn apply_bibtex_field(result: &mut Literature, source: &Literature, key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use models::{LiteratureType, constructors::create_literature};
+    use models::constructors::create_literature;
 
     #[test]
     fn publication_abbreviation_is_visible_and_compared_with_its_shared_publication() {
-        let mut left = create_literature("left", "Paper", LiteratureType::Conference);
+        let mut left = create_literature("left", "Paper");
         let mut venue = models::constructors::create_publication(
             "Test Conference",
             models::PublicationType::Conference,
@@ -690,10 +633,10 @@ mod tests {
 
     #[test]
     fn empty_values_and_shorter_abstracts_are_differences_but_never_implicitly_applied() {
-        let mut left = create_literature("local", "Local title", LiteratureType::Article);
+        let mut left = create_literature("local", "Local title");
         left.abstract_text = Some("Long local abstract".into());
         left.doi = Some("local-doi".into());
-        let mut right = create_literature("fetched", "Fetched title", LiteratureType::Article);
+        let mut right = create_literature("fetched", "Fetched title");
         right.abstract_text = Some("Short".into());
         let mut rows = fields(&left, &right, Language::En);
         assert!(rows.iter().any(|r| r.key == "doi" && r.different));
@@ -709,7 +652,7 @@ mod tests {
 
     #[test]
     fn choosing_a_publication_does_not_choose_its_publisher() {
-        let mut left = create_literature("local", "Title", LiteratureType::Article);
+        let mut left = create_literature("local", "Title");
         let mut local = models::constructors::create_publication(
             "Local journal",
             models::PublicationType::Journal,
@@ -745,7 +688,7 @@ mod tests {
 
     #[test]
     fn author_identity_is_not_a_display_difference_but_order_is() {
-        let mut left = create_literature("local", "Title", LiteratureType::Article);
+        let mut left = create_literature("local", "Title");
         left.authors
             .push(models::constructors::create_author("Last", "First"));
         let mut right = left.clone();
@@ -772,12 +715,16 @@ mod tests {
 
     #[test]
     fn comparison_preserves_single_sided_bibtex_fields_and_allows_conflict_selection() {
-        let mut left = create_literature("left", "Title", LiteratureType::Thesis);
+        let mut left = create_literature("left", "Title");
         let mut left_data = models::BibtexData::from_legacy_type("thesis");
         left_data.entry_type = Some("mastersthesis".into());
         left_data.fields.insert("note".into(), "Local".into());
         left.bibtex_data = Some(left_data);
-        let mut right = create_literature("right", "Title", LiteratureType::Thesis);
+        left.publication = Some(models::constructors::create_publication(
+            "",
+            models::PublicationType::MastersThesis,
+        ));
+        let mut right = create_literature("right", "Title");
         let mut right_data = models::BibtexData::from_legacy_type("thesis");
         right_data.entry_type = Some("phdthesis".into());
         right_data.fields.insert("note".into(), "Remote".into());
@@ -797,9 +744,18 @@ mod tests {
             ..Default::default()
         });
         right.bibtex_data = Some(right_data);
+        right.publication = Some(models::constructors::create_publication(
+            "",
+            models::PublicationType::PhdThesis,
+        ));
 
         let mut rows = fields(&left, &right, Language::En);
-        assert!(rows.iter().find(|row| row.key == "type").unwrap().different);
+        assert!(
+            rows.iter()
+                .find(|row| row.key == "publication")
+                .unwrap()
+                .different
+        );
         let merged = apply_to(&left, &left, &right, &rows);
         let data = merged.bibtex_data.as_ref().unwrap();
         assert_eq!(data.entry_type.as_deref(), Some("mastersthesis"));
@@ -815,7 +771,7 @@ mod tests {
             Some("source-key")
         );
         rows.iter_mut()
-            .find(|row| row.key == "type")
+            .find(|row| row.key == "publication")
             .unwrap()
             .choice = Some(true);
         rows.iter_mut()
@@ -824,9 +780,12 @@ mod tests {
             .choice = Some(true);
         let selected = apply_to(&left, &left, &right, &rows);
         let data = selected.bibtex_data.unwrap();
-        assert_eq!(data.entry_type.as_deref(), Some("phdthesis"));
+        assert_eq!(data.entry_type.as_deref(), Some("mastersthesis"));
         assert_eq!(data.fields["note"], "Remote");
-        assert_eq!(selected.literature_type, LiteratureType::Thesis);
+        assert_eq!(
+            selected.publication.unwrap().publication_type,
+            models::PublicationType::PhdThesis
+        );
     }
 
     #[test]
@@ -881,7 +840,7 @@ mod tests {
 
     #[test]
     fn comparison_resolves_standard_and_unknown_field_name_collisions() {
-        let mut left = create_literature("left", "Title", LiteratureType::Book);
+        let mut left = create_literature("left", "Title");
         let mut left_data = models::BibtexData::from_legacy_type("book");
         left_data.fields.insert("isbn".into(), "first".into());
         left.bibtex_data = Some(left_data);

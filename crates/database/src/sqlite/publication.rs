@@ -19,6 +19,7 @@ impl Database {
                     name: row.get(1)?,
                     publication_type: pt,
                     abbreviation: row.get(3)?,
+                    abbreviation_override: false,
                     publisher: row.get(4)?,
                     ccf_rank: row.get(5)?,
                     jcr_rank: row.get(6)?,

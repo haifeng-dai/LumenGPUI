@@ -1,17 +1,17 @@
-use models::{LiteratureType, constructors::create_literature};
+use models::constructors::create_literature;
 use services::query::SearchEngine;
 use services::query::data::get_feed_items;
 use std::sync::Arc;
 
 #[test]
 fn searches_identifiers_and_tag_names() {
-    let mut doi = create_literature("doi", "First", LiteratureType::Article);
+    let mut doi = create_literature("doi", "First");
     doi.doi = Some("10.1234/Example".into());
-    let mut arxiv = create_literature("arxiv", "Second", LiteratureType::Article);
+    let mut arxiv = create_literature("arxiv", "Second");
     arxiv.arxiv_id = Some("2310.12345".into());
-    let mut url = create_literature("url", "Third", LiteratureType::Article);
+    let mut url = create_literature("url", "Third");
     url.url = Some("https://Example.org/Research".into());
-    let mut tag = create_literature("tag", "Fourth", LiteratureType::Article);
+    let mut tag = create_literature("tag", "Fourth");
     tag.tags = vec!["Machine Learning".into()];
     let items: Vec<_> = [doi, arxiv, url, tag].into_iter().map(Arc::new).collect();
 

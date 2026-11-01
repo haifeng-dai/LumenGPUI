@@ -315,10 +315,10 @@ pub(crate) fn existing_random_tail(old_name: &str) -> Option<String> {
 #[cfg(test)]
 mod batch_filename_tests {
     use super::{batch_attachment_prefix, generate_batch_attachment_filename_from_prefix};
-    use models::{LiteratureType, constructors::create_literature};
+    use models::constructors::create_literature;
 
     fn literature() -> models::Literature {
-        let mut lit = create_literature("lit", "A Title", LiteratureType::Article);
+        let mut lit = create_literature("lit", "A Title");
         lit.year = Some(2024);
         lit
     }

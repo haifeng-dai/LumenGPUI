@@ -1,7 +1,7 @@
 use super::{Exporter, conference_display_name, publication_display_name};
 use crate::bibtex::{authors_fingerprint, editors_fingerprint, month_name, preserved_expression};
 use anyhow::{Result, anyhow, bail};
-use models::{BibtexData, BibtexEditor, Literature, LiteratureType, PublicationType};
+use models::{BibtexData, BibtexEditor, Literature, PublicationType};
 use regex::Regex;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
@@ -18,7 +18,7 @@ impl BibTeXExporter {
             data.validate()
                 .map_err(|error| anyhow!("Invalid BibTeX data for '{}': {error}", lit.title))?;
         }
-        let entry_type = entry_type(lit, data)?;
+        let entry_type = entry_type(lit)?;
         let allowed = allowed_fields(&entry_type.to_ascii_lowercase());
         let mut output = format!("@{entry_type}{{{key},\n");
         for field in missing_required_fields(lit, data, &entry_type) {
@@ -114,7 +114,7 @@ impl BibTeXExporter {
             )?;
         } else if entry_type == "incollection"
             && let Some(publication) = lit.publication.as_ref()
-            && publication.publication_type == PublicationType::Book
+            && publication.publication_type == PublicationType::BookChapter
         {
             let name = publication_display_name(publication, false);
             write_field_with_source_value(
@@ -268,50 +268,12 @@ impl Exporter for BibTeXExporter {
     }
 }
 
-fn entry_type(lit: &Literature, data: Option<&BibtexData>) -> Result<String> {
-    // A linked publication determines the business category. Preserve a more
-    // specific source entry only when it describes the same category.
-    let source_type = data.and_then(|data| data.entry_type.as_deref());
-    let publication_type = lit.publication.as_ref().map(|publication| {
-        let source = source_type.unwrap_or_default().to_ascii_lowercase();
-        match publication.publication_type {
-            PublicationType::Journal => "article",
-            PublicationType::Conference => match source.as_str() {
-                "proceedings" => "proceedings",
-                _ => "inproceedings",
-            },
-            PublicationType::Book => match source.as_str() {
-                "inbook" => "inbook",
-                "incollection" => "incollection",
-                "booklet" => "booklet",
-                _ => "book",
-            },
-        }
-    });
-    let entry_type = publication_type
-        .or(source_type)
-        .unwrap_or(match &lit.literature_type {
-            LiteratureType::Article => "article",
-            LiteratureType::Book => "book",
-            LiteratureType::Conference => "inproceedings",
-            LiteratureType::TechnicalReport => "techreport",
-            LiteratureType::Preprint | LiteratureType::Webpage | LiteratureType::Other => "misc",
-            LiteratureType::Thesis => "misc",
-        });
-    let entry_type = if entry_type.eq_ignore_ascii_case("conference") {
-        "inproceedings".to_owned()
-    } else {
-        entry_type.to_owned()
-    };
-    if !valid_identifier(&entry_type) {
-        bail!("Invalid BibTeX entry type: {entry_type:?}");
-    }
-    let lower = entry_type.to_ascii_lowercase();
-    Ok(if is_classic_type(&entry_type) {
-        lower
-    } else {
-        entry_type
-    })
+fn entry_type(lit: &Literature) -> Result<String> {
+    lit.publication
+        .as_ref()
+        .and_then(|publication| publication.publication_type.bibtex_entry_type())
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("Publication type is unspecified for '{}'", lit.title))
 }
 
 fn is_classic_type(entry_type: &str) -> bool {
@@ -786,6 +748,7 @@ fn missing_required_fields(
             require(
                 lit.publication.as_ref().is_some_and(|publication| {
                     publication.publication_type == PublicationType::Journal
+                        && !publication.name.trim().is_empty()
                 }),
                 "journal",
             );
@@ -816,7 +779,8 @@ fn missing_required_fields(
             require(!lit.title.trim().is_empty(), "title");
             require(
                 lit.publication.as_ref().is_some_and(|publication| {
-                    publication.publication_type == PublicationType::Book
+                    publication.publication_type == PublicationType::BookChapter
+                        && !publication.name.trim().is_empty()
                 }),
                 "booktitle",
             );
@@ -829,6 +793,7 @@ fn missing_required_fields(
             require(
                 lit.publication.as_ref().is_some_and(|publication| {
                     publication.publication_type == PublicationType::Conference
+                        && !publication.name.trim().is_empty()
                 }),
                 "booktitle",
             );
@@ -933,12 +898,16 @@ mod tests {
     use models::{Author, BibtexSource};
 
     fn literature(id: &str, title: &str, entry_type: &str) -> Literature {
-        let mut item = models::constructors::create_literature(id, title, LiteratureType::Other);
+        let mut item = models::constructors::create_literature(id, title);
         let mut data = BibtexData::from_legacy_type("other");
         data.entry_type = Some(entry_type.into());
         data.legacy_type = None;
         data.type_certainty = Some("source".into());
         item.bibtex_data = Some(data);
+        item.publication = Some(models::constructors::create_publication(
+            "",
+            PublicationType::from_bibtex_entry_type(entry_type),
+        ));
         item
     }
 

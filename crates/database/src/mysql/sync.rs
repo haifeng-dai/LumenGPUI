@@ -232,7 +232,6 @@ pub(super) fn entity_spec(
                 "year",
                 "month",
                 "day",
-                "type",
                 "publication_id",
                 "volume",
                 "issue",
@@ -890,24 +889,14 @@ fn normalized_payload(payload: &SyncEntityPayload) -> JsonValue {
 
 fn normalized_fields(entity: SyncEntityType, mut value: JsonValue) -> JsonValue {
     if let JsonValue::Object(ref mut fields) = value {
-        let rename = match entity {
-            SyncEntityType::Literature | SyncEntityType::FeedItem => Some("literature_type"),
-            _ => None,
-        };
-        let target = if matches!(
-            entity,
-            SyncEntityType::Literature | SyncEntityType::FeedItem
-        ) {
-            "type"
-        } else {
-            ""
-        };
-        if let Some(source) = rename
-            && let Some(item) = fields.remove(source)
+        if entity == SyncEntityType::FeedItem
+            && let Some(item) = fields.remove("literature_type")
         {
-            fields.insert(target.to_string(), item);
+            fields.insert("type".into(), item);
         }
         if matches!(entity, SyncEntityType::Literature) {
+            fields.remove("literature_type");
+            fields.remove("type");
             let publication_id = fields
                 .remove("publication")
                 .and_then(|publication| publication.get("id").cloned())
@@ -1110,10 +1099,7 @@ mod tests {
             for column in columns {
                 object.insert((*column).to_string(), JsonValue::Null);
             }
-            if matches!(
-                entity,
-                SyncEntityType::Literature | SyncEntityType::FeedItem
-            ) {
+            if entity == SyncEntityType::FeedItem {
                 object.remove("type");
                 object.insert(
                     "literature_type".into(),
@@ -1150,7 +1136,8 @@ mod tests {
             .insert("version".into(), 1.into());
         let normalized = normalized_fields(SyncEntityType::Literature, with_publication);
         assert_eq!(normalized["publication_id"], "pub-1");
-        assert_eq!(normalized["type"], "article");
+        assert!(normalized.get("type").is_none());
+        assert!(normalized.get("literature_type").is_none());
         let without_publication = normalized_fields(
             SyncEntityType::Literature,
             serde_json::json!({"literature_type":"article", "publication":null}),

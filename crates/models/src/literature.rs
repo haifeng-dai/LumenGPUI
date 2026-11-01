@@ -18,6 +18,21 @@ pub struct BibtexData {
     pub source: Option<BibtexSource>,
 }
 
+impl Default for BibtexData {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            entry_type: None,
+            legacy_type: None,
+            type_certainty: None,
+            editors: Vec::new(),
+            fields: Default::default(),
+            unknown_fields: Default::default(),
+            source: None,
+        }
+    }
+}
+
 /// A field outside the known BibTeX and application fields.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -242,31 +257,6 @@ impl BibtexData {
         Ok(())
     }
 
-    /// Legacy type projection for existing consumers; the BibTeX entry type remains authoritative.
-    pub fn legacy_projection(&self) -> LiteratureType {
-        if self.entry_type.as_deref() == Some("misc") {
-            match self.legacy_type.as_deref() {
-                Some("preprint") => return LiteratureType::Preprint,
-                Some("webpage") => return LiteratureType::Webpage,
-                _ => return LiteratureType::Other,
-            }
-        }
-        match self.entry_type.as_deref() {
-            Some("article") => LiteratureType::Article,
-            Some("book" | "booklet" | "inbook" | "incollection") => LiteratureType::Book,
-            Some("inproceedings" | "conference" | "proceedings") => LiteratureType::Conference,
-            Some("mastersthesis" | "phdthesis" | "thesis") => LiteratureType::Thesis,
-            Some("techreport") => LiteratureType::TechnicalReport,
-            Some("online" | "electronic" | "www") => LiteratureType::Webpage,
-            Some(_) => LiteratureType::Other,
-            None => self
-                .legacy_type
-                .as_deref()
-                .and_then(LiteratureType::from_str)
-                .unwrap_or(LiteratureType::Other),
-        }
-    }
-
     /// Construct an explicit compatibility representation for an existing category.
     pub fn from_legacy_type(kind: &str) -> Self {
         let (entry_type, certainty) = match kind {
@@ -343,7 +333,6 @@ pub struct Literature {
     pub year: Option<i32>,
     pub month: Option<i32>,
     pub day: Option<i32>,
-    pub literature_type: LiteratureType,
     #[serde(default)]
     pub bibtex_data: Option<BibtexData>,
     pub publication: Option<crate::Publication>,

@@ -51,16 +51,12 @@ fn read_references(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use models::{LiteratureType, create_attachment, create_literature};
+    use models::{create_attachment, create_literature};
 
     #[test]
     fn references_are_read_only_local_facts_and_missing_metadata_is_not_fabricated() {
         let db = database::Database::new(":memory:").unwrap();
-        let mut literature = create_literature(
-            uuid::Uuid::new_v4().to_string(),
-            "Local title",
-            LiteratureType::Article,
-        );
+        let mut literature = create_literature(uuid::Uuid::new_v4().to_string(), "Local title");
         let id = uuid::Uuid::new_v4().to_string();
         literature.attachments.push(create_attachment(
             id.clone(),

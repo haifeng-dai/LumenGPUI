@@ -68,13 +68,15 @@ impl Database {
                 maps.authors.push(row?);
             }
 
-            let mut stmt =
-                conn.prepare("SELECT id, name FROM publications WHERE is_deleted = 0")?;
-            let rows =
-                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            let mut stmt = conn.prepare("SELECT id, name, publication_type, is_deleted FROM publications")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?)))?;
             for row in rows {
-                let (id, name) = row?;
-                maps.publications_by_name.insert(name, id);
+                let (id, name, kind, deleted) = row?;
+                maps.existing_publication_ids.insert(id.clone());
+                if !deleted && !name.trim().is_empty() {
+                    let kind = kind.parse::<models::PublicationType>().map_err(|()| rusqlite::Error::InvalidQuery)?;
+                    maps.publications_by_name.insert((name.trim().to_lowercase(), kind), id);
+                }
             }
 
             let mut stmt = conn.prepare("SELECT id, name FROM folders WHERE is_deleted = 0")?;
@@ -267,21 +269,28 @@ impl Database {
                 counts.feed_items_inserted += 1;
             }
 
+            let legacy_type: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('literatures') WHERE name='type')", [], |row| row.get(0),
+            )?;
             for lit in &plan.literatures {
                 let bibtex_data = lit.bibtex_data.as_ref().map(|data| {
                     data.validate().map_err(|message| rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, message))))?;
                     serde_json::to_string(data).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
                 }).transpose()?;
+                let sql = format!(
+                    "INSERT INTO literatures (id, title, year, month, day, {} publication_id, volume, issue, pages, abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, is_deleted, version, created_at, updated_at, synced_version, bibtex_data)
+                     VALUES (?1,?2,?3,?4,?5,{} ?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,1,0,?17,?18,?19,0,?20)",
+                    if legacy_type { "type," } else { "" }, if legacy_type { "?6," } else { "" },
+                );
                 tx.execute(
-                    "INSERT INTO literatures (id, title, year, month, day, type, publication_id, volume, issue, pages, abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, is_deleted, version, created_at, updated_at, synced_version, bibtex_data)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,1,0,?17,?18,?19,0,?20)",
+                    &sql,
                     params![
                         lit.id,
                         lit.title,
                         lit.year,
                         lit.month,
                         lit.day,
-                        lit.bibtex_data.as_ref().map(|data| data.legacy_projection()).unwrap_or_else(|| lit.literature_type.clone()).as_str(),
+                        "other",
                         lit.publication_id,
                         lit.volume,
                         lit.issue,
@@ -431,7 +440,7 @@ impl Database {
         }
         if !matches!(
             manifest.format_version,
-            2 | models::LIBRARY_EXPORT_FORMAT_VERSION
+            2 | 3 | models::LIBRARY_EXPORT_FORMAT_VERSION
         ) {
             return Err(format!(
                 "format_version {} is incompatible with supported {}",
@@ -452,13 +461,13 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use models::ReadingStatus;
     use models::constructors::create_literature;
-    use models::{LiteratureType, ReadingStatus};
 
     #[test]
     fn import_lookup_maps_loads_authors_and_ids() {
         let db = Database::new(":memory:").unwrap();
-        let lit = create_literature("lit-x", "T", LiteratureType::Article);
+        let lit = create_literature("lit-x", "T");
         db.insert_literature(&lit).unwrap();
         let maps = db.import_lookup_maps().unwrap();
         assert!(maps.existing_literature_ids.contains("lit-x"));
@@ -479,7 +488,6 @@ mod tests {
                 year: Some(2024),
                 month: None,
                 day: None,
-                literature_type: LiteratureType::Article,
                 bibtex_data: None,
                 publication_id: None,
                 volume: None,

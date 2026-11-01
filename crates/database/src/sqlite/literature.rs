@@ -4,8 +4,8 @@ use chrono::Local;
 use log::{debug, info, warn};
 use models::constructors::*;
 use models::{
-    Attachment, Author, DEFAULT_TAG_COLOR, DuplicateCandidate, Literature, LiteratureType,
-    Publication, PublicationType,
+    Attachment, Author, DEFAULT_TAG_COLOR, DuplicateCandidate, Literature, Publication,
+    PublicationType,
 };
 use rusqlite::{Connection, OptionalExtension, Result, Row, params};
 use uuid::Uuid;
@@ -50,18 +50,21 @@ impl Database {
         );
         debug!(
             "数据库: 写入文献详情: year={:?}, type={:?}, doi={:?}",
-            lit.year, lit.literature_type, lit.doi
+            lit.year,
+            lit.publication.as_ref().map(|p| &p.publication_type),
+            lit.doi
         );
         self.with_transaction(|tx| {
-            let stored: Option<(i32, Option<String>)> = tx.query_row(
-                "SELECT version, bibtex_data FROM literatures WHERE id = ?1", [&lit.id], |row| Ok((row.get(0)?, row.get(1)?)),
+            let stored: Option<(i32, Option<String>, Option<String>)> = tx.query_row(
+                "SELECT version, bibtex_data, publication_id FROM literatures WHERE id = ?1", [&lit.id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             ).optional()?;
-            if let Some((version, _)) = &stored && *version != lit.version {
+            if let Some((version, _, _)) = &stored && *version != lit.version {
                 return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
                     std::io::ErrorKind::InvalidData, "literature changed since it was loaded",
                 ))));
             }
-            if let Some((_, Some(json))) = stored {
+            let previous_publication_id = stored.as_ref().and_then(|(_, _, id)| id.clone());
+            if let Some((_, Some(json), _)) = stored {
                 let previous: models::BibtexData = serde_json::from_str(&json).map_err(|e| {
                     rusqlite::Error::ToSqlConversionFailure(Box::new(e))
                 })?;
@@ -84,16 +87,23 @@ impl Database {
             let bibtex_data = lit.bibtex_data.as_ref().map(serde_json::to_string)
                 .transpose().map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
 
-            let written = tx.execute(
+            let legacy_type: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('literatures') WHERE name='type')", [], |row| row.get(0),
+            )?;
+            let sql = format!(
                 "INSERT INTO literatures (
-                    id, title, year, month, day, type, publication_id, volume, issue, pages,
+                    id, title, year, month, day, {} publication_id, volume, issue, pages,
                     abstract_text, doi, arxiv_id, url,
                     rating, reading_status, is_dirty, is_deleted, version,
                     created_at, updated_at, bibtex_data
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22) ON CONFLICT(id) DO UPDATE SET title=excluded.title,year=excluded.year,month=excluded.month,day=excluded.day,type=excluded.type,publication_id=excluded.publication_id,volume=excluded.volume,issue=excluded.issue,pages=excluded.pages,abstract_text=excluded.abstract_text,doi=excluded.doi,arxiv_id=excluded.arxiv_id,url=excluded.url,rating=excluded.rating,reading_status=excluded.reading_status,is_dirty=1,is_deleted=excluded.is_deleted,version=literatures.version+1,updated_at=excluded.updated_at,bibtex_data=excluded.bibtex_data WHERE literatures.version = excluded.version",
+                ) VALUES (?1, ?2, ?3, ?4, ?5, {} ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22) ON CONFLICT(id) DO UPDATE SET title=excluded.title,year=excluded.year,month=excluded.month,day=excluded.day,publication_id=excluded.publication_id,volume=excluded.volume,issue=excluded.issue,pages=excluded.pages,abstract_text=excluded.abstract_text,doi=excluded.doi,arxiv_id=excluded.arxiv_id,url=excluded.url,rating=excluded.rating,reading_status=excluded.reading_status,is_dirty=1,is_deleted=excluded.is_deleted,version=literatures.version+1,updated_at=excluded.updated_at,bibtex_data=excluded.bibtex_data WHERE literatures.version = excluded.version",
+                if legacy_type { "type," } else { "" }, if legacy_type { "?6," } else { "" },
+            );
+            let written = tx.execute(
+                &sql,
                 params![
                     lit.id, lit.title, lit.year, lit.month, lit.day,
-                    lit.bibtex_data.as_ref().map(|data| data.legacy_projection()).unwrap_or_else(|| lit.literature_type.clone()).as_str(),
+                    "other",
                     publication_id, lit.volume, lit.issue, lit.pages,
                     lit.abstract_text, lit.doi, lit.arxiv_id, lit.url,
                     lit.rating, lit.reading_status.to_string(), lit.is_dirty, lit.is_deleted, lit.version, lit.created_at, lit.updated_at, bibtex_data,
@@ -103,6 +113,15 @@ impl Database {
                 return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
                     std::io::ErrorKind::InvalidData, "literature changed during save",
                 ))));
+            }
+
+            if let Some(previous_id) = previous_publication_id
+                && publication_id.as_deref() != Some(previous_id.as_str())
+            {
+                tx.execute(
+                    "UPDATE publications SET is_deleted=1, is_dirty=1, version=version+1, updated_at=?1 WHERE id=?2 AND is_deleted=0 AND NOT EXISTS (SELECT 1 FROM literatures WHERE publication_id=?2)",
+                    params![Local::now().timestamp(), previous_id],
+                )?;
             }
 
             debug!("数据库: 开始更新文献关联关系 (ID: {})", lit.id);
@@ -329,7 +348,7 @@ impl Database {
     pub fn get_literature(&self, id: &str) -> Result<Option<Literature>> {
         debug!("数据库: 正在获取文献详情 (ID: {id})");
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare("SELECT id, title, year, month, day, type, volume, issue, pages, abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, is_deleted, version, created_at, updated_at, publication_id, bibtex_data FROM literatures WHERE id = ?1")?;
+            let mut stmt = conn.prepare("SELECT id, title, year, month, day, volume, issue, pages, abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, is_deleted, version, created_at, updated_at, publication_id, bibtex_data FROM literatures WHERE id = ?1")?;
             let mut rows = stmt.query([id])?;
             if let Some(row) = rows.next()? {
                 let lit = Self::map_literature_row(conn, row)?;
@@ -345,7 +364,7 @@ impl Database {
     pub fn get_all_literatures(&self) -> Result<Vec<Literature>> {
         debug!("数据库: 正在获取所有未删除的文献");
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare("SELECT id, title, year, month, day, type, volume, issue, pages, abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, is_deleted, version, created_at, updated_at, publication_id, bibtex_data FROM literatures WHERE is_deleted = 0 ORDER BY created_at DESC")?;
+            let mut stmt = conn.prepare("SELECT id, title, year, month, day, volume, issue, pages, abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, is_deleted, version, created_at, updated_at, publication_id, bibtex_data FROM literatures WHERE is_deleted = 0 ORDER BY created_at DESC")?;
             let lit_iter = stmt.query_map([], |row| Self::map_literature_row(conn, row))?;
             let mut literatures = Vec::new();
             for lit in lit_iter { literatures.push(lit?); }
@@ -357,7 +376,7 @@ impl Database {
     pub fn get_literatures_by_folder(&self, folder_id: &str) -> Result<Vec<Literature>> {
         debug!("数据库: 正在获取文件夹中的文献 (FolderID: {folder_id})");
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare("SELECT l.id, l.title, l.year, l.month, l.day, l.type, l.volume, l.issue, l.pages, l.abstract_text, l.doi, l.arxiv_id, l.url, l.rating, l.reading_status, l.is_dirty, l.is_deleted, l.version, l.created_at, l.updated_at, l.publication_id, l.bibtex_data FROM literatures l JOIN literature_folders lf ON l.id = lf.literature_id WHERE lf.folder_id = ?1 AND l.is_deleted = 0 AND lf.is_deleted = 0 ORDER BY l.created_at DESC")?;
+            let mut stmt = conn.prepare("SELECT l.id, l.title, l.year, l.month, l.day, l.volume, l.issue, l.pages, l.abstract_text, l.doi, l.arxiv_id, l.url, l.rating, l.reading_status, l.is_dirty, l.is_deleted, l.version, l.created_at, l.updated_at, l.publication_id, l.bibtex_data FROM literatures l JOIN literature_folders lf ON l.id = lf.literature_id WHERE lf.folder_id = ?1 AND l.is_deleted = 0 AND lf.is_deleted = 0 ORDER BY l.created_at DESC")?;
             let lit_iter = stmt.query_map([folder_id], |row| Self::map_literature_row(conn, row))?;
             let mut literatures = Vec::new();
             for lit in lit_iter { literatures.push(lit?); }
@@ -445,10 +464,10 @@ impl Database {
                 }
             }
 
-            // 孤立出版源检查：不再被任何未删除文献引用
+            // 已删除文献仍保留出版物关联供恢复和同步使用。
             if let Some(ref pid) = pub_id {
                 let remaining: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM literatures WHERE publication_id = ?1 AND is_deleted = 0",
+                    "SELECT COUNT(*) FROM literatures WHERE publication_id = ?1",
                     params![pid],
                     |row| row.get(0),
                 )?;
@@ -468,7 +487,7 @@ impl Database {
     pub fn get_dirty_literatures(&self) -> Result<Vec<Literature>> {
         debug!("数据库: 正在获取所有标记为脏数据的文献");
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare("SELECT id, title, year, month, day, type, volume, issue, pages, abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, is_deleted, version, created_at, updated_at, publication_id, bibtex_data FROM literatures WHERE is_dirty = 1")?;
+            let mut stmt = conn.prepare("SELECT id, title, year, month, day, volume, issue, pages, abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, is_deleted, version, created_at, updated_at, publication_id, bibtex_data FROM literatures WHERE is_dirty = 1")?;
             let lit_iter = stmt.query_map([], |row| Self::map_literature_row(conn, row))?;
             let mut literatures = Vec::new();
             for lit in lit_iter { literatures.push(lit?); }
@@ -481,22 +500,20 @@ impl Database {
         let id: String = row.get(0)?;
         let title: String = row.get(1)?;
         debug!("数据库: 正在从数据行映射文献对象 (ID: {id}, Title: {title})");
-        let lit_type_str: String = row.get(5)?;
-        let lit_type = LiteratureType::from_str(&lit_type_str).unwrap_or(LiteratureType::Other);
-        let mut lit = create_literature(id.clone(), title, lit_type);
+        let mut lit = create_literature(id.clone(), title);
         lit.year = row.get(2)?;
         lit.month = row.get(3)?;
         lit.day = row.get(4)?;
 
-        lit.volume = row.get(6)?;
-        lit.issue = row.get(7)?;
-        lit.pages = row.get(8)?;
-        lit.abstract_text = row.get(9)?;
-        lit.doi = row.get(10)?;
-        lit.arxiv_id = row.get(11)?;
-        lit.url = row.get(12)?;
-        lit.rating = row.get(13)?;
-        lit.reading_status = match row.get::<_, String>(14) {
+        lit.volume = row.get(5)?;
+        lit.issue = row.get(6)?;
+        lit.pages = row.get(7)?;
+        lit.abstract_text = row.get(8)?;
+        lit.doi = row.get(9)?;
+        lit.arxiv_id = row.get(10)?;
+        lit.url = row.get(11)?;
+        lit.rating = row.get(12)?;
+        lit.reading_status = match row.get::<_, String>(13) {
             Ok(s) => match s.as_str() {
                 "ToRead" => models::ReadingStatus::ToRead,
                 "Reading" => models::ReadingStatus::Reading,
@@ -505,23 +522,23 @@ impl Database {
             },
             Err(_) => models::ReadingStatus::Unread,
         };
-        lit.is_dirty = row.get(15)?;
-        lit.is_deleted = row.get(16)?;
-        lit.version = row.get(17)?;
-        lit.created_at = row.get(18)?;
-        lit.updated_at = row.get(19)?;
-        let stored_bibtex = row.get::<_, Option<String>>(21)?;
+        lit.is_dirty = row.get(14)?;
+        lit.is_deleted = row.get(15)?;
+        lit.version = row.get(16)?;
+        lit.created_at = row.get(17)?;
+        lit.updated_at = row.get(18)?;
+        let stored_bibtex = row.get::<_, Option<String>>(20)?;
         if let Some(json) = stored_bibtex.as_ref() {
             let data: models::BibtexData = serde_json::from_str(json).map_err(|error| {
                 rusqlite::Error::FromSqlConversionFailure(
-                    21,
+                    20,
                     rusqlite::types::Type::Text,
                     Box::new(error),
                 )
             })?;
             data.validate().map_err(|message| {
                 rusqlite::Error::FromSqlConversionFailure(
-                    21,
+                    20,
                     rusqlite::types::Type::Text,
                     Box::new(std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
@@ -529,14 +546,13 @@ impl Database {
                     )),
                 )
             })?;
-            lit.literature_type = data.legacy_projection();
             lit.bibtex_data = Some(data);
         } else {
-            lit.bibtex_data = Some(models::BibtexData::from_legacy_type(&lit_type_str));
+            lit.bibtex_data = Some(models::BibtexData::default());
         }
 
         // 加载出版源信息 (在 SELECT 列表 the last)
-        let publication_id: Option<String> = row.get(20)?;
+        let publication_id: Option<String> = row.get(19)?;
         if let Some(ref pub_id) = publication_id {
             lit.publication = Self::get_publication(conn, pub_id)?;
         }
@@ -625,53 +641,49 @@ impl Database {
             return Ok(None);
         };
         if pub_data.name.trim().is_empty() {
-            // Preserve an existing legacy association, but do not create or
-            // deduplicate anonymous publication records for new values.
-            return conn
+            // Anonymous type carriers are unique to each work; never deduplicate them.
+            let existing: Option<(String, i32)> = conn
                 .query_row(
-                    "SELECT id FROM publications WHERE id = ?1 AND is_deleted = 0",
+                    "SELECT publication_type, version FROM publications WHERE id = ?1 AND is_deleted = 0 AND name = ''",
                     [&pub_data.id],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
-                .optional();
+                .optional()?;
+            if let Some((kind, version)) = existing {
+                let target = pub_data.publication_type.to_string();
+                if !kind.eq_ignore_ascii_case(&target) {
+                    if version != pub_data.version {
+                        return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "publication changed since it was loaded",
+                            ),
+                        )));
+                    }
+                    conn.execute(
+                        "UPDATE publications SET publication_type = ?1, is_dirty = 1, version = version + 1, updated_at = ?2 WHERE id = ?3 AND version = ?4",
+                        params![target, Local::now().timestamp(), pub_data.id, version],
+                    )?;
+                }
+                return Ok(Some(pub_data.id.clone()));
+            }
+            let id = Uuid::new_v4().to_string();
+            let now = Local::now().timestamp();
+            conn.execute(
+                "INSERT INTO publications (id, name, publication_type, abbreviation, publisher, ccf_rank, jcr_rank, cas_rank, is_dirty, is_deleted, version, created_at, updated_at) VALUES (?1, '', ?2, ?3, ?4, ?5, ?6, ?7, 1, 0, 1, ?8, ?8)",
+                params![id, pub_data.publication_type.to_string(), pub_data.abbreviation, pub_data.publisher, pub_data.ccf_rank, pub_data.jcr_rank, pub_data.cas_rank, now],
+            )?;
+            return Ok(Some(id));
         }
 
         let now = Local::now().timestamp();
         let pub_type_str = pub_data.publication_type.to_string();
 
-        // Editing the type of an already linked publication updates that shared
-        // record, rather than attaching this work to a new publication.
-        let stored: Option<(String, String, i32)> = conn
-            .query_row(
-                "SELECT name, publication_type, version FROM publications WHERE id = ?1 AND is_deleted = 0",
-                [&pub_data.id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        if let Some((name, kind, version)) = stored
-            && name == pub_data.name
-            && !kind.eq_ignore_ascii_case(&pub_type_str)
-        {
-            if version != pub_data.version {
-                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "publication changed since it was loaded",
-                    ),
-                )));
-            }
-            conn.execute(
-                "UPDATE publications SET publication_type = ?1, abbreviation = ?2, is_dirty = 1, version = version + 1, updated_at = ?3 WHERE id = ?4 AND version = ?5",
-                params![pub_type_str, pub_data.abbreviation, now, pub_data.id, version],
-            )?;
-            return Ok(Some(pub_data.id.clone()));
-        }
-
         // 同名但不同类型的出版源不能视为同一条记录。
         let existing_id: Option<String> = conn
             .query_row(
                 "SELECT id FROM publications
-                 WHERE is_deleted = 0 AND LOWER(name) = LOWER(?1) AND LOWER(publication_type) = LOWER(?2)
+                 WHERE is_deleted = 0 AND LOWER(TRIM(name)) = LOWER(TRIM(?1)) AND LOWER(publication_type) = LOWER(?2)
                  ORDER BY (id = ?3) DESC, version DESC
                  LIMIT 1",
                 params![pub_data.name, pub_type_str, pub_data.id],
@@ -686,35 +698,104 @@ impl Database {
                 pub_data.name, existing_id
             );
 
-            // 仅更新非空元数据字段
-            if pub_data.ccf_rank.is_some()
-                || pub_data.jcr_rank.is_some()
-                || pub_data.cas_rank.is_some()
-                || pub_data.abbreviation.is_some()
-            {
+            let (ccf, jcr, cas, abbreviation, version): (Option<String>, Option<String>, Option<String>, Option<String>, i32) = conn.query_row(
+                "SELECT ccf_rank,jcr_rank,cas_rank,abbreviation,version FROM publications WHERE id=?1 AND is_deleted=0",
+                [&existing_id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
+            )?;
+            let same_publication = existing_id == pub_data.id;
+            let merge = |existing: &Option<String>, incoming: &Option<String>| {
+                if same_publication {
+                    incoming.clone().or_else(|| existing.clone())
+                } else {
+                    existing
+                        .as_ref()
+                        .filter(|value| !value.trim().is_empty())
+                        .cloned()
+                        .or_else(|| incoming.clone())
+                }
+            };
+            let new_ccf = merge(&ccf, &pub_data.ccf_rank);
+            let new_jcr = merge(&jcr, &pub_data.jcr_rank);
+            let new_cas = merge(&cas, &pub_data.cas_rank);
+            let new_abbreviation = if pub_data.abbreviation_override {
+                pub_data
+                    .abbreviation
+                    .clone()
+                    .or_else(|| abbreviation.clone())
+            } else {
+                merge(&abbreviation, &pub_data.abbreviation)
+            };
+            if (
+                new_ccf.as_ref(),
+                new_jcr.as_ref(),
+                new_cas.as_ref(),
+                new_abbreviation.as_ref(),
+            ) != (
+                ccf.as_ref(),
+                jcr.as_ref(),
+                cas.as_ref(),
+                abbreviation.as_ref(),
+            ) {
+                if same_publication && version != pub_data.version {
+                    return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "publication changed since it was loaded",
+                        ),
+                    )));
+                }
                 conn.execute(
                     "UPDATE publications SET
-                        ccf_rank = COALESCE(?1, ccf_rank),
-                        jcr_rank = COALESCE(?2, jcr_rank),
-                        cas_rank = COALESCE(?3, cas_rank),
-                        abbreviation = COALESCE(?4, abbreviation),
+                        ccf_rank = ?1,
+                        jcr_rank = ?2,
+                        cas_rank = ?3,
+                        abbreviation = ?4,
                         updated_at = ?5,
                         is_dirty = 1,
                         version = version + 1
-                    WHERE id = ?6",
+                    WHERE id = ?6 AND version = ?7",
                     params![
-                        pub_data.ccf_rank,
-                        pub_data.jcr_rank,
-                        pub_data.cas_rank,
-                        pub_data.abbreviation,
+                        new_ccf,
+                        new_jcr,
+                        new_cas,
+                        new_abbreviation,
                         now,
-                        existing_id
+                        existing_id,
+                        version
                     ],
                 )?;
             }
 
             Ok(Some(existing_id))
         } else {
+            // Reuse an existing publication of the requested name and type
+            // before changing the currently shared publication record.
+            let stored: Option<(String, String, i32)> = conn
+                .query_row(
+                    "SELECT name, publication_type, version FROM publications WHERE id = ?1 AND is_deleted = 0",
+                    [&pub_data.id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            if let Some((name, kind, version)) = stored
+                && name.trim().eq_ignore_ascii_case(pub_data.name.trim())
+                && !kind.eq_ignore_ascii_case(&pub_type_str)
+            {
+                if version != pub_data.version {
+                    return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "publication changed since it was loaded",
+                        ),
+                    )));
+                }
+                conn.execute(
+                    "UPDATE publications SET publication_type = ?1, abbreviation = ?2, is_dirty = 1, version = version + 1, updated_at = ?3 WHERE id = ?4 AND version = ?5",
+                    params![pub_type_str, pub_data.abbreviation, now, pub_data.id, version],
+                )?;
+                return Ok(Some(pub_data.id.clone()));
+            }
+
             // 创建新的出版源
             let new_id = Uuid::new_v4().to_string();
             info!(
@@ -755,6 +836,7 @@ impl Database {
                         name: row.get(1)?,
                         publication_type: pub_type,
                         abbreviation: row.get(3)?,
+                        abbreviation_override: false,
                         publisher: row.get(4)?,
                         ccf_rank: row.get(5)?,
                         jcr_rank: row.get(6)?,
@@ -1194,7 +1276,7 @@ mod generation_tests {
     #[test]
     fn author_relation_edit_invalidates_provenance_only_when_changed() {
         let db = Database::new(":memory:").unwrap();
-        let mut item = create_literature("work", "Title", LiteratureType::Article);
+        let mut item = create_literature("work", "Title");
         item.authors = vec![models::create_author("Smith", "Jane")];
         let mut data = models::BibtexData::from_legacy_type("article");
         let mut source = models::BibtexSource::default();
@@ -1223,7 +1305,7 @@ mod generation_tests {
     #[test]
     fn bibtex_data_round_trips_and_stale_writes_are_rejected() {
         let db = Database::new(":memory:").unwrap();
-        let mut item = create_literature("work", "标题", LiteratureType::Conference);
+        let mut item = create_literature("work", "标题");
         let mut data = models::BibtexData::from_legacy_type("conference");
         data.entry_type = Some("inproceedings".into());
         data.editors.push(models::BibtexEditor::Organization {
@@ -1264,7 +1346,7 @@ mod generation_tests {
     #[test]
     fn bibtex_data_is_included_in_all_literature_read_paths() {
         let db = Database::new(":memory:").unwrap();
-        let mut item = create_literature("work", "Title", LiteratureType::Article);
+        let mut item = create_literature("work", "Title");
         item.folder_ids.push(models::ids::FOLDER_ALL.into());
         let mut data = models::BibtexData::from_legacy_type("article");
         data.fields.insert("note".into(), "Retained".into());
@@ -1284,7 +1366,7 @@ mod generation_tests {
     #[test]
     fn relation_failure_rolls_back_literature_and_bibtex_update() {
         let db = Database::new(":memory:").unwrap();
-        let mut original = create_literature("work", "Before", LiteratureType::Article);
+        let mut original = create_literature("work", "Before");
         original.bibtex_data = Some(models::BibtexData::from_legacy_type("article"));
         db.insert_literature(&original).unwrap();
         let mut edited = db.get_literature("work").unwrap().unwrap();
@@ -1311,7 +1393,7 @@ mod generation_tests {
     #[test]
     fn sqlite_full_does_not_partially_write_literature() {
         let db = Database::new(":memory:").unwrap();
-        let mut item = create_literature("work", "Original", LiteratureType::Article);
+        let mut item = create_literature("work", "Original");
         item.bibtex_data = Some(models::BibtexData::from_legacy_type("article"));
         db.insert_literature(&item).unwrap();
         let mut edited = db.get_literature("work").unwrap().unwrap();
@@ -1342,7 +1424,7 @@ mod generation_tests {
     #[test]
     fn malformed_or_newer_bibtex_data_is_never_overwritten() {
         let db = Database::new(":memory:").unwrap();
-        let item = create_literature("work", "Title", LiteratureType::Article);
+        let item = create_literature("work", "Title");
         db.insert_literature(&item).unwrap();
         for invalid in ["{broken", r#"{"schema_version":99}"#] {
             db.with_conn(|conn| {
@@ -1371,7 +1453,7 @@ mod generation_tests {
     #[test]
     fn conflicting_bibtex_extension_fields_are_rejected_atomically() {
         let db = Database::new(":memory:").unwrap();
-        let mut item = create_literature("work", "Before", LiteratureType::Article);
+        let mut item = create_literature("work", "Before");
         item.bibtex_data = Some(models::BibtexData::from_legacy_type("article"));
         db.insert_literature(&item).unwrap();
         let mut edited = db.get_literature("work").unwrap().unwrap();
@@ -1390,18 +1472,26 @@ mod generation_tests {
     }
 
     #[test]
-    fn legacy_types_keep_their_original_category_and_uncertainty() {
+    fn historical_types_do_not_become_current_bibtex_types() {
         let db = Database::new(":memory:").unwrap();
-        for (id, kind, expected) in [
-            ("article", "article", Some("article")),
-            ("conference", "conference", Some("inproceedings")),
-            ("book", "book", Some("book")),
-            ("thesis", "thesis", None),
-            ("preprint", "preprint", Some("misc")),
-            ("report", "technical_report", Some("techreport")),
-            ("web", "webpage", Some("misc")),
-            ("other", "other", None),
-            ("unknown", "future_type", None),
+        db.with_conn(|conn| {
+            conn.execute(
+                "ALTER TABLE literatures ADD COLUMN type TEXT NOT NULL DEFAULT 'other'",
+                [],
+            )
+            .map(|_| ())
+        })
+        .unwrap();
+        for (id, kind) in [
+            ("article", "article"),
+            ("conference", "conference"),
+            ("book", "book"),
+            ("thesis", "thesis"),
+            ("preprint", "preprint"),
+            ("report", "technical_report"),
+            ("web", "webpage"),
+            ("other", "other"),
+            ("unknown", "future_type"),
         ] {
             db.with_conn(|conn| {
                 conn.execute(
@@ -1413,22 +1503,65 @@ mod generation_tests {
             .unwrap();
             let item = db.get_literature(id).unwrap().unwrap();
             let data = item.bibtex_data.unwrap();
-            assert_eq!(data.entry_type.as_deref(), expected, "{kind}");
-            assert_eq!(data.legacy_type.as_deref(), Some(kind));
-            if kind == "conference" || kind == "book" {
-                assert_eq!(data.type_certainty.as_deref(), Some("inferred"));
-            }
+            assert_eq!(data.entry_type, None, "{kind}");
+            assert_eq!(data.legacy_type, None, "{kind}");
+            let stored: String = db
+                .with_conn(|conn| {
+                    conn.query_row("SELECT type FROM literatures WHERE id=?1", [id], |row| {
+                        row.get(0)
+                    })
+                })
+                .unwrap();
+            assert_eq!(stored, kind);
         }
+    }
+
+    #[test]
+    fn new_schema_omits_type_and_old_schema_preserves_existing_values() {
+        let fresh = Database::new(":memory:").unwrap();
+        let has_type: bool = fresh.with_conn(|conn| conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('literatures') WHERE name='type')", [], |row| row.get(0),
+        )).unwrap();
+        assert!(!has_type);
+        let item = create_literature("new", "New");
+        fresh.insert_literature(&item).unwrap();
+
+        let legacy = Database::new(":memory:").unwrap();
+        legacy
+            .with_conn(|conn| {
+                conn.execute(
+                    "ALTER TABLE literatures ADD COLUMN type TEXT NOT NULL DEFAULT 'other'",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO literatures(id,title,type) VALUES('old','Old','thesis')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let mut old = legacy.get_literature("old").unwrap().unwrap();
+        old.title = "Edited".into();
+        legacy.insert_literature(&old).unwrap();
+        legacy.insert_literature(&item).unwrap();
+        let old_type: String = legacy
+            .with_conn(|conn| {
+                conn.query_row("SELECT type FROM literatures WHERE id='old'", [], |row| {
+                    row.get(0)
+                })
+            })
+            .unwrap();
+        assert_eq!(old_type, "thesis");
     }
 
     #[test]
     fn changing_publication_type_updates_all_linked_literature() {
         let db = Database::new(":memory:").unwrap();
-        let mut first = create_literature("one", "One", LiteratureType::Article);
+        let mut first = create_literature("one", "One");
         first.publication = Some(create_publication("Shared venue", PublicationType::Journal));
         db.insert_literature(&first).unwrap();
         let mut first = db.get_literature("one").unwrap().unwrap();
-        let mut second = create_literature("two", "Two", LiteratureType::Article);
+        let mut second = create_literature("two", "Two");
         second.publication = first.publication.clone();
         db.insert_literature(&second).unwrap();
         first.publication.as_mut().unwrap().publication_type = PublicationType::Conference;
@@ -1453,9 +1586,217 @@ mod generation_tests {
     }
 
     #[test]
+    fn publication_type_change_reuses_matching_cross_type_record_first() {
+        for (source_type, target_type) in [
+            (PublicationType::Journal, PublicationType::Conference),
+            (PublicationType::Conference, PublicationType::Book),
+            (PublicationType::Book, PublicationType::Journal),
+        ] {
+            let db = Database::new(":memory:").unwrap();
+            let mut item = create_literature("one", "One");
+            item.publication = Some(create_publication("Shared venue", source_type));
+            db.insert_literature(&item).unwrap();
+            let mut item = db.get_literature("one").unwrap().unwrap();
+            let source_id = item.publication.as_ref().unwrap().id.clone();
+            let mut matching = create_literature("two", "Two");
+            matching.publication = Some(create_publication("Shared venue", target_type));
+            db.insert_literature(&matching).unwrap();
+            let target_id = db
+                .get_literature("two")
+                .unwrap()
+                .unwrap()
+                .publication
+                .unwrap()
+                .id;
+
+            item.publication.as_mut().unwrap().publication_type = target_type;
+            db.insert_literature(&item).unwrap();
+
+            let updated = db.get_literature("one").unwrap().unwrap();
+            assert_eq!(updated.publication.as_ref().unwrap().id, target_id);
+            assert_eq!(
+                updated.publication.as_ref().unwrap().publication_type,
+                target_type
+            );
+            let original = db
+                .get_literature("two")
+                .unwrap()
+                .unwrap()
+                .publication
+                .unwrap();
+            assert_eq!(original.id, target_id);
+            assert_eq!(original.publication_type, target_type);
+            assert_ne!(source_id, target_id);
+        }
+    }
+
+    #[test]
+    fn publication_reuse_trims_names_and_ignores_ascii_case() {
+        let db = Database::new(":memory:").unwrap();
+        let mut first = create_literature("one", "One");
+        first.publication = Some(create_publication("CVPR", PublicationType::Conference));
+        db.insert_literature(&first).unwrap();
+        let first = db.get_literature("one").unwrap().unwrap();
+        let publication_id = first.publication.as_ref().unwrap().id.clone();
+
+        let mut second = create_literature("two", "Two");
+        second.publication = Some(create_publication("  cvpr  ", PublicationType::Conference));
+        db.insert_literature(&second).unwrap();
+
+        let second = db.get_literature("two").unwrap().unwrap();
+        let publication = second.publication.unwrap();
+        assert_eq!(publication.id, publication_id);
+        assert_eq!(publication.name, "CVPR");
+    }
+
+    #[test]
+    fn switching_publication_soft_deletes_only_after_last_reference() {
+        let db = Database::new(":memory:").unwrap();
+        for id in ["one", "two"] {
+            let mut item = create_literature(id, id);
+            item.publication = Some(create_publication("Original", PublicationType::Journal));
+            db.insert_literature(&item).unwrap();
+        }
+        let mut first = db.get_literature("one").unwrap().unwrap();
+        let original_id = first.publication.as_ref().unwrap().id.clone();
+        first.publication.as_mut().unwrap().name = "Replacement".into();
+        db.insert_literature(&first).unwrap();
+        let active: i64 = db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT is_deleted FROM publications WHERE id=?1",
+                    [&original_id],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(active, 0);
+
+        let mut second = db.get_literature("two").unwrap().unwrap();
+        second.publication.as_mut().unwrap().name = "Replacement".into();
+        db.insert_literature(&second).unwrap();
+        let state: (i64, i64) = db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT is_deleted,is_dirty FROM publications WHERE id=?1",
+                    [&original_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+            })
+            .unwrap();
+        assert_eq!(state, (1, 1));
+    }
+
+    #[test]
+    fn switching_publication_keeps_record_referenced_by_deleted_literature() {
+        let db = Database::new(":memory:").unwrap();
+        for id in ["one", "deleted"] {
+            let mut item = create_literature(id, id);
+            item.publication = Some(create_publication("Original", PublicationType::Journal));
+            db.insert_literature(&item).unwrap();
+        }
+        let mut item = db.get_literature("one").unwrap().unwrap();
+        let original_id = item.publication.as_ref().unwrap().id.clone();
+        db.with_conn(|conn| {
+            conn.execute("UPDATE literatures SET is_deleted=1 WHERE id='deleted'", [])
+                .map(|_| ())
+        })
+        .unwrap();
+        item.publication.as_mut().unwrap().name = "Replacement".into();
+        db.insert_literature(&item).unwrap();
+        let deleted: i64 = db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT is_deleted FROM publications WHERE id=?1",
+                    [&original_id],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(deleted, 0);
+    }
+
+    #[test]
+    fn reusing_publication_preserves_target_metadata_but_same_record_can_be_edited() {
+        let db = Database::new(":memory:").unwrap();
+        let mut target = create_literature("target", "Target");
+        let mut journal = create_publication("Shared", PublicationType::Journal);
+        journal.abbreviation = Some("Correct".into());
+        journal.ccf_rank = Some("A".into());
+        target.publication = Some(journal);
+        db.insert_literature(&target).unwrap();
+        let target = db.get_literature("target").unwrap().unwrap();
+        let target_publication = target.publication.as_ref().unwrap();
+
+        let mut source = create_literature("source", "Source");
+        source.publication = Some(create_publication("Shared", PublicationType::Conference));
+        db.insert_literature(&source).unwrap();
+        let mut source = db.get_literature("source").unwrap().unwrap();
+        let publication = source.publication.as_mut().unwrap();
+        publication.publication_type = PublicationType::Journal;
+        publication.abbreviation = Some("Wrong".into());
+        publication.ccf_rank = Some("B".into());
+        db.insert_literature(&source).unwrap();
+        let mut source = db.get_literature("source").unwrap().unwrap();
+        let publication = source.publication.as_ref().unwrap();
+        assert_eq!(publication.id, target_publication.id);
+        assert_eq!(publication.abbreviation.as_deref(), Some("Correct"));
+        assert_eq!(publication.ccf_rank.as_deref(), Some("A"));
+        assert_eq!(publication.version, target_publication.version);
+
+        source.publication.as_mut().unwrap().abbreviation = Some("Manual".into());
+        db.insert_literature(&source).unwrap();
+        let target = db.get_literature("target").unwrap().unwrap();
+        assert_eq!(
+            target.publication.unwrap().abbreviation.as_deref(),
+            Some("Manual")
+        );
+    }
+
+    #[test]
+    fn explicit_abbreviation_edit_updates_reused_publication() {
+        let db = Database::new(":memory:").unwrap();
+        let mut target = create_literature("target", "Target");
+        let mut journal = create_publication("Shared", PublicationType::Journal);
+        journal.abbreviation = Some("Original".into());
+        target.publication = Some(journal);
+        db.insert_literature(&target).unwrap();
+        let mut source = create_literature("source", "Source");
+        source.publication = Some(create_publication("Shared", PublicationType::Conference));
+        db.insert_literature(&source).unwrap();
+        let mut source = db.get_literature("source").unwrap().unwrap();
+        let publication = source.publication.as_mut().unwrap();
+        publication.publication_type = PublicationType::Journal;
+        publication.abbreviation = Some("Manual".into());
+        publication.abbreviation_override = true;
+        assert!(
+            serde_json::to_value(&*publication)
+                .unwrap()
+                .get("abbreviation_override")
+                .is_none()
+        );
+        db.insert_literature(&source).unwrap();
+        let target = db
+            .get_literature("target")
+            .unwrap()
+            .unwrap()
+            .publication
+            .unwrap();
+        let source = db
+            .get_literature("source")
+            .unwrap()
+            .unwrap()
+            .publication
+            .unwrap();
+        assert_eq!(target.id, source.id);
+        assert_eq!(target.abbreviation.as_deref(), Some("Manual"));
+        assert!(!target.abbreviation_override);
+    }
+
+    #[test]
     fn publication_type_case_and_shared_publisher_are_preserved() {
         let db = Database::new(":memory:").unwrap();
-        let mut first = create_literature("one", "One", LiteratureType::Conference);
+        let mut first = create_literature("one", "One");
         let mut publication = create_publication("Example", PublicationType::Conference);
         publication.publisher = Some("Original publisher".into());
         first.publication = Some(publication);
@@ -1496,7 +1837,7 @@ mod generation_tests {
             Some("Original publisher")
         );
 
-        let mut second = create_literature("two", "Two", LiteratureType::Article);
+        let mut second = create_literature("two", "Two");
         second.publication = Some(create_publication("Example", PublicationType::Journal));
         db.insert_literature(&second).unwrap();
         let journal = db
@@ -1512,7 +1853,7 @@ mod generation_tests {
     #[test]
     fn unknown_publication_type_is_not_silently_rewritten() {
         let db = Database::new(":memory:").unwrap();
-        let mut item = create_literature("one", "One", LiteratureType::Article);
+        let mut item = create_literature("one", "One");
         item.publication = Some(create_publication("Example", PublicationType::Journal));
         db.insert_literature(&item).unwrap();
         let id = db

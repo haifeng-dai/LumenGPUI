@@ -1797,7 +1797,7 @@ mod tests {
     fn persisted_conflicts_exclude_single_and_composite_dirty_records_until_resolved() {
         let db = Database::new(":memory:").unwrap();
         let tag = db.create_tag("local", None).unwrap();
-        let mut lit = models::create_literature("lit", "test", models::LiteratureType::Article);
+        let mut lit = models::create_literature("lit", "test");
         let mut author = models::create_author("B", "A");
         author.id = "auth".into();
         lit.authors.push(author);

@@ -689,9 +689,13 @@ mod tests {
     fn create_test_db() -> Database {
         let db = Database::new(":memory:").unwrap();
         db.with_conn(|conn| {
-            conn.execute("INSERT OR IGNORE INTO literatures(id,title,type) VALUES('lit-1','Paper','article')", [])?;
+            conn.execute(
+                "INSERT OR IGNORE INTO literatures(id,title) VALUES('lit-1','Paper')",
+                [],
+            )?;
             Ok(())
-        }).unwrap();
+        })
+        .unwrap();
         db
     }
 
@@ -1440,7 +1444,7 @@ mod tests {
             let db = Database::new(&path).unwrap();
             db.with_conn(|conn| {
                 conn.execute(
-                    "INSERT INTO literatures(id,title,type) VALUES('lit-1','Paper','article')",
+                    "INSERT INTO literatures(id,title) VALUES('lit-1','Paper')",
                     [],
                 )?;
                 Ok(())

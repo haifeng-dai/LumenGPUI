@@ -13,7 +13,7 @@ use crate::{
 /// 导出包格式标识
 pub const LIBRARY_EXPORT_FORMAT: &str = "lumen-library-export";
 /// 当前导出包 schema 版本
-pub const LIBRARY_EXPORT_FORMAT_VERSION: u32 = 3;
+pub const LIBRARY_EXPORT_FORMAT_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportManifest {
@@ -76,8 +76,6 @@ pub struct LiteratureExportRow {
     pub year: Option<i32>,
     pub month: Option<i32>,
     pub day: Option<i32>,
-    #[serde(rename = "type")]
-    pub literature_type: LiteratureType,
     #[serde(default)]
     pub bibtex_data: Option<BibtexData>,
     pub publication_id: Option<String>,
@@ -410,8 +408,9 @@ pub struct LibraryImportAttachmentPaths {
 pub struct ImportLookupMaps {
     /// Existing authors, resolved by the services layer using normalized names.
     pub authors: Vec<AuthorExportRow>,
-    /// publication name → id
-    pub publications_by_name: std::collections::HashMap<String, String>,
+    /// Active named publications indexed by normalized name and type.
+    pub publications_by_name: std::collections::HashMap<(String, PublicationType), String>,
+    pub existing_publication_ids: std::collections::HashSet<String>,
     /// folder name → id
     pub folders_by_name: std::collections::HashMap<String, String>,
     /// tag name → id

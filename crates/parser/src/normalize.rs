@@ -229,11 +229,11 @@ pub fn parse_author_list(s: &str) -> Vec<Author> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use models::{BibtexData, BibtexSource, LiteratureType, constructors::create_literature};
+    use models::{BibtexData, BibtexSource, constructors::create_literature};
 
     #[test]
     fn arxiv_sanitizing_preserves_bibtex_doi_and_url_fields() {
-        let mut item = create_literature("work", "Title", LiteratureType::Article);
+        let mut item = create_literature("work", "Title");
         item.doi = Some("10.48550/arXiv.2401.01234".into());
         item.url = Some("https://arxiv.org/abs/2401.01234".into());
         item.arxiv_id = Some("2401.01234".into());

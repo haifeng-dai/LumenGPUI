@@ -281,7 +281,6 @@ impl MainApp {
 mod batch_rename_entry_tests {
     use super::MainApp;
     use models::{
-        LiteratureType,
         constructors::{create_attachment, create_literature},
         local_state::AppUiState,
     };
@@ -305,8 +304,7 @@ mod batch_rename_entry_tests {
         let literature_id = uuid::Uuid::new_v4().to_string();
         let file_path = app.file_manager.get_attachments_dir().join("old_ab12.pdf");
         fs::write(&file_path, b"temporary PDF fixture").unwrap();
-        let mut literature =
-            create_literature(literature_id.clone(), "Paper", LiteratureType::Article);
+        let mut literature = create_literature(literature_id.clone(), "Paper");
         let mut attachment = create_attachment(
             uuid::Uuid::new_v4().to_string(),
             literature_id,

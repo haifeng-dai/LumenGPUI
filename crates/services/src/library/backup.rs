@@ -357,7 +357,7 @@ mod tests {
     use super::*;
     use models::constructors::{create_attachment, create_literature};
     use models::library_export::{AnnotationExportRow, AttachmentExportRow};
-    use models::{AnnotationColor, AnnotationKind, LiteratureType};
+    use models::{AnnotationColor, AnnotationKind};
 
     #[test]
     fn normalize_document_id_variants() {
@@ -383,7 +383,7 @@ mod tests {
         fs::create_dir_all(&att_dir).unwrap();
 
         let db = Database::new(":memory:").unwrap();
-        let lit = create_literature("lit-1", "Paper", LiteratureType::Article);
+        let lit = create_literature("lit-1", "Paper");
         db.insert_literature(&lit).unwrap();
 
         let mut missing = create_attachment(
@@ -489,9 +489,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lumen-export-del-{}", uuid::Uuid::new_v4()));
         let out = dir.join("out");
         let db = Database::new(":memory:").unwrap();
-        let live = create_literature("lit-live", "Keep", LiteratureType::Article);
+        let live = create_literature("lit-live", "Keep");
         db.insert_literature(&live).unwrap();
-        let dead = create_literature("lit-dead", "Drop", LiteratureType::Book);
+        let dead = create_literature("lit-dead", "Drop");
         db.insert_literature(&dead).unwrap();
         db.delete_literature("lit-dead").unwrap();
 

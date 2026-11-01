@@ -2,7 +2,7 @@ use crate::{MetadataParser, USER_AGENT, normalize, text};
 use anyhow::{Result, anyhow};
 use log::{debug, error, info};
 use models::constructors::*;
-use models::{Literature, LiteratureType, PublicationType};
+use models::{Literature, PublicationType};
 use reqwest::Client;
 use serde_json::Value;
 use urlencoding::encode;
@@ -145,13 +145,9 @@ impl OpenAlexParser {
             debug!("解析器: [OpenAlex] 跳过缺失类型的条目: '{title}'");
             return None;
         }
-        let lit_type = Self::map_type(type_val?).clone();
+        let pub_type = Self::map_type(type_val?);
 
-        let mut lit = create_literature(
-            uuid::Uuid::new_v4().to_string(),
-            title.clone(),
-            lit_type.clone(),
-        );
+        let mut lit = create_literature(uuid::Uuid::new_v4().to_string(), title.clone());
 
         // DOI
         if let Some(doi) = work["doi"].as_str() {
@@ -194,11 +190,6 @@ impl OpenAlexParser {
                 if let Some(journal_name) = source.get("display_name").and_then(|n| n.as_str()) {
                     let cleaned_name = text::clean_publication_name(journal_name);
                     if !cleaned_name.is_empty() {
-                        let pub_type = if lit_type == LiteratureType::Conference {
-                            PublicationType::Conference
-                        } else {
-                            PublicationType::Journal
-                        };
                         lit.publication = Some(create_publication(cleaned_name, pub_type));
                     }
                 }
@@ -233,6 +224,10 @@ impl OpenAlexParser {
             }
         }
 
+        if lit.publication.is_none() {
+            lit.publication = Some(create_publication("", pub_type));
+        }
+
         // Abstract (reconstructed from inverted index)
         if let Some(abstract_inv) = work["abstract_inverted_index"].as_object()
             && !abstract_inv.is_empty()
@@ -260,11 +255,6 @@ impl OpenAlexParser {
                     pub_obj.publisher = Some(publisher_str);
                 } else {
                     // Create a new Publication if none exists
-                    let pub_type = if lit_type == LiteratureType::Conference {
-                        PublicationType::Conference
-                    } else {
-                        PublicationType::Journal
-                    };
                     let mut new_pub = create_publication(String::new(), pub_type);
                     new_pub.publisher = Some(publisher_str);
                     lit.publication = Some(new_pub);
@@ -291,18 +281,19 @@ impl OpenAlexParser {
         Some(lit)
     }
 
-    /// Map `OpenAlex` publication type to `LiteratureType`
-    fn map_type(openalex_type: &str) -> LiteratureType {
+    /// Map `OpenAlex` publication type directly to the shared publication model.
+    fn map_type(openalex_type: &str) -> PublicationType {
         match openalex_type {
-            "journal-article" => LiteratureType::Article,
-            "book-chapter" | "book-section" => LiteratureType::Book,
-            "book" => LiteratureType::Book,
-            "proceedings-article" | "conference-paper" => LiteratureType::Conference,
-            "posted-content" => LiteratureType::Preprint,
-            "thesis" => LiteratureType::Thesis,
-            "report" => LiteratureType::TechnicalReport,
-            "webpage" => LiteratureType::Webpage,
-            _ => LiteratureType::Article,
+            "journal-article" => PublicationType::Journal,
+            "book-chapter" => PublicationType::BookChapter,
+            "book-section" => PublicationType::BookPart,
+            "book" => PublicationType::Book,
+            "proceedings-article" | "conference-paper" => PublicationType::Conference,
+            "posted-content" => PublicationType::Preprint,
+            "thesis" => PublicationType::Unknown,
+            "report" => PublicationType::TechnicalReport,
+            "webpage" => PublicationType::Webpage,
+            _ => PublicationType::Unknown,
         }
     }
 
@@ -312,6 +303,31 @@ impl OpenAlexParser {
             (Some(f), Some(l)) => Some(format!("{f}-{l}")),
             (Some(f), None) => Some(f.to_string()),
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OpenAlexParser;
+    use models::PublicationType;
+
+    #[test]
+    fn openalex_types_map_directly_to_publication_types_without_fallback_guessing() {
+        for (source, expected) in [
+            ("journal-article", PublicationType::Journal),
+            ("book-chapter", PublicationType::BookChapter),
+            ("book-section", PublicationType::BookPart),
+            ("book", PublicationType::Book),
+            ("proceedings-article", PublicationType::Conference),
+            ("conference-paper", PublicationType::Conference),
+            ("posted-content", PublicationType::Preprint),
+            ("thesis", PublicationType::Unknown),
+            ("report", PublicationType::TechnicalReport),
+            ("webpage", PublicationType::Webpage),
+            ("unrecognized", PublicationType::Unknown),
+        ] {
+            assert_eq!(OpenAlexParser::map_type(source), expected, "{source}");
         }
     }
 }

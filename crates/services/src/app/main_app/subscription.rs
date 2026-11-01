@@ -135,11 +135,7 @@ impl MainApp {
             item.title.chars().take(40).collect::<String>()
         );
         let lit_id = Uuid::new_v4().to_string();
-        let mut lit = create_literature(
-            lit_id.clone(),
-            item.title.clone(),
-            item.literature_type.clone(),
-        );
+        let mut lit = create_literature(lit_id.clone(), item.title.clone());
         lit.authors = item.authors.clone();
         lit.year = item.year;
         lit.abstract_text = item.abstract_text.clone();
@@ -149,17 +145,24 @@ impl MainApp {
         lit.volume = item.volume.clone();
         lit.issue = item.issue.clone();
         lit.pages = item.pages.clone();
-        if let Some(ref j) = item.journal {
-            let cleaned = text::clean_publication_name(j);
-            if !cleaned.is_empty() {
-                let pub_type = if item.literature_type == models::LiteratureType::Conference {
-                    models::PublicationType::Conference
-                } else {
-                    models::PublicationType::Journal
-                };
-                lit.publication = Some(create_publication(cleaned, pub_type));
-            }
-        }
+        let pub_type = match item.literature_type {
+            models::LiteratureType::Article => models::PublicationType::Journal,
+            models::LiteratureType::Conference => models::PublicationType::Conference,
+            models::LiteratureType::Book => models::PublicationType::Book,
+            models::LiteratureType::Thesis => models::PublicationType::Unknown,
+            models::LiteratureType::Preprint => models::PublicationType::Preprint,
+            models::LiteratureType::TechnicalReport => models::PublicationType::TechnicalReport,
+            models::LiteratureType::Webpage => models::PublicationType::Webpage,
+            models::LiteratureType::Other => models::PublicationType::Other,
+        };
+        let name = item
+            .journal
+            .as_deref()
+            .map(text::clean_publication_name)
+            .unwrap_or_default();
+        let mut publication = create_publication(name, pub_type);
+        publication.publisher = item.publisher.clone();
+        lit.publication = Some(publication);
         self.op_notify(|| {
             self.literature_service.save_literature(
                 self.db.clone(),

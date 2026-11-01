@@ -12,11 +12,7 @@ use uuid::Uuid;
 
 // ── Literature ──
 
-pub fn create_literature(
-    id: impl Into<String>,
-    title: impl Into<String>,
-    lit_type: LiteratureType,
-) -> Literature {
+pub fn create_literature(id: impl Into<String>, title: impl Into<String>) -> Literature {
     let now = Local::now().timestamp();
     Literature {
         id: id.into(),
@@ -25,7 +21,6 @@ pub fn create_literature(
         year: None,
         month: None,
         day: None,
-        literature_type: lit_type,
         bibtex_data: None,
         publication: None,
         volume: None,
@@ -133,6 +128,7 @@ pub fn create_publication(name: impl Into<String>, pub_type: PublicationType) ->
         name: name.into(),
         publication_type: pub_type,
         abbreviation: None,
+        abbreviation_override: false,
         publisher: None,
         ccf_rank: None,
         jcr_rank: None,

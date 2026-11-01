@@ -14,14 +14,14 @@ use gpui_component::{
 use i18n::{I18nKey, t, tf};
 use log::{debug, error, info};
 use models::constructors::create_literature;
-use models::{FetchSource, Literature, LiteratureType};
+use models::{FetchSource, Literature};
 use std::sync::Arc;
 use uuid::Uuid;
 
 impl super::super::MainWindow {
     pub fn open_manual_add_modal(&mut self, cx: &mut Context<Self>) {
         info!("UI: 用户触发手动添加文献");
-        let mut lit = create_literature(Uuid::new_v4().to_string(), "", LiteratureType::Article);
+        let mut lit = create_literature(Uuid::new_v4().to_string(), "");
 
         let ui_folder = cx
             .global::<crate::app_state::ui::UiState>()
