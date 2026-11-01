@@ -318,6 +318,74 @@ impl PdfReaderView {
         cx.notify();
     }
 
+    /// 按视口高度滚动（Page Down / Page Up 语义，如空格键或 Shift+空格键）。
+    /// `forward`: true 向下翻一屏，false 向上翻一屏。
+    pub(crate) fn scroll_by_viewport_page(
+        &mut self,
+        forward: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.total_pages == 0 {
+            return;
+        }
+
+        let toolbar_height = rems(TOOLBAR_HEIGHT_REMS).to_pixels(window.rem_size());
+        let tab_bar_h = self.tab_bar_offset_px;
+        let view_height = f32::from(window.viewport_size().height) - tab_bar_h - f32::from(toolbar_height);
+        if view_height <= 0.0 {
+            return;
+        }
+
+        // 翻页距离：视口高度减去预留重叠区（40px），确保上下文连续可读
+        let overlap = 40.0_f32.min(view_height * 0.2);
+        let delta = (view_height - overlap).max(50.0);
+        let rem_size_px = f32::from(window.rem_size());
+
+        let scroll_top = self.list_state.logical_scroll_top();
+        let mut target_ix = scroll_top.item_ix;
+        let mut target_offset = f32::from(scroll_top.offset_in_item) + if forward { delta } else { -delta };
+
+        while target_offset < 0.0 && target_ix > 0 {
+            target_ix -= 1;
+            let page_h = helpers::page_height(&self.page_sizes, target_ix, self.zoom_level, rem_size_px);
+            target_offset += page_h;
+        }
+        if target_ix == 0 {
+            target_offset = target_offset.max(0.0);
+        }
+
+        while target_ix < self.total_pages.saturating_sub(1) {
+            let page_h = helpers::page_height(&self.page_sizes, target_ix, self.zoom_level, rem_size_px);
+            if target_offset > page_h {
+                target_offset -= page_h;
+                target_ix += 1;
+            } else {
+                break;
+            }
+        }
+        if target_ix == self.total_pages.saturating_sub(1) {
+            let page_h = helpers::page_height(&self.page_sizes, target_ix, self.zoom_level, rem_size_px);
+            target_offset = target_offset.min(page_h);
+        }
+
+        if self.current_page != target_ix as u16 {
+            self.clear_thumbnail_selection(cx);
+        }
+        self.current_page = target_ix as u16;
+        self.programmatic_scroll = true;
+        self.list_state.scroll_to(ListOffset {
+            item_ix: target_ix,
+            offset_in_item: px(target_offset),
+        });
+
+        if self.is_left_sidebar_open {
+            self.thumbnail_list_state.scroll_to_reveal_item(target_ix);
+        }
+
+        cx.notify();
+    }
+
     pub(crate) fn scroll_thumbnails_to_position(
         &mut self,
         mouse_y: Pixels,

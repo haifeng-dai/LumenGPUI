@@ -350,12 +350,12 @@ impl Render for PdfReaderView {
                     cx.stop_propagation();
                 } else if event.keystroke.key.as_str() == "space"
                     && this.focus_handle.is_focused(window)
-                    && !event.keystroke.modifiers.shift
                     && !event.keystroke.modifiers.alt
                     && !event.keystroke.modifiers.control
                     && !event.keystroke.modifiers.platform
                 {
-                    this.scroll_to_page(this.current_page.saturating_add(1), px(0.0), cx);
+                    let forward = !event.keystroke.modifiers.shift;
+                    this.scroll_by_viewport_page(forward, window, cx);
                 } else if event.keystroke.key.as_str() == "escape"
                     && (!this.selected_thumbnails.is_empty()
                         || this.last_anchor_page.is_some()
