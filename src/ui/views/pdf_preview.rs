@@ -1,10 +1,8 @@
 use crate::pdf::PdfReaderView;
-use components::{IconName, add_drag_behavior};
+use components::{add_drag_behavior, make_window_controls};
 use gpui::prelude::*;
 use gpui::{Context, Entity, FocusHandle, Focusable, SharedString, Window, div, rems};
-use gpui_component::{
-    ActiveTheme, Sizable, button::Button, button::ButtonVariants, h_flex, v_flex,
-};
+use gpui_component::{ActiveTheme, h_flex, v_flex};
 use models::Literature;
 use services::app::MainApp;
 use services::pdf::PdfService;
@@ -77,38 +75,45 @@ impl PdfPreviewWindow {
 impl Render for PdfPreviewWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let drag_title = add_drag_behavior(
+        let title_bar = h_flex()
+            .id("pdf-preview-title-bar")
+            .h(rems(2.2))
+            .flex_shrink_0()
+            .items_center()
+            .bg(theme.title_bar);
+        let title = add_drag_behavior(
             h_flex()
                 .id("pdf-preview-drag-title")
                 .h_full()
                 .flex_1()
                 .min_w_0()
+                .px_3()
                 .items_center()
                 .child(div().text_sm().truncate().child(self.title.clone())),
             window,
             cx,
         );
+        let title_bar = title_bar
+            .when(cfg!(target_os = "macos"), |this| {
+                this.child(add_drag_behavior(
+                    div()
+                        .id("pdf-preview-macos-traffic-safe")
+                        .h_full()
+                        .w(rems(5.0))
+                        .flex_shrink_0(),
+                    window,
+                    cx,
+                ))
+            })
+            .child(title)
+            .when(!cfg!(target_os = "macos"), |this| {
+                this.child(make_window_controls(window, cx))
+            });
 
         v_flex()
             .size_full()
             .bg(theme.background)
-            .child(
-                h_flex()
-                    .h(rems(2.5))
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .bg(theme.title_bar)
-                    .child(drag_title)
-                    .child(
-                        Button::new("close-pdf-preview")
-                            .ghost()
-                            .icon(IconName::Close)
-                            .small()
-                            .on_click(|_, window, _| window.remove_window()),
-                    ),
-            )
+            .child(title_bar)
             .child(
                 div()
                     .flex_1()

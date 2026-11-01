@@ -1,7 +1,7 @@
 use crate::ui::notification::show_notification;
 use crate::ui::views::PdfWindowController;
 use gpui::prelude::*;
-use gpui::{AppContext, px, size};
+use gpui::{AppContext, Bounds, WindowBounds, WindowKind, WindowOptions, px, size};
 use gpui_component::{Root, TitleBar, notification::NotificationType};
 use i18n::{I18nKey, t, tf};
 use log::{error, info};
@@ -65,6 +65,7 @@ impl super::super::MainWindow {
 
         let app = self.app.clone();
         let language = app.current_language();
+        let title = attachment.file_name.clone();
         let this_weak = cx.entity().downgrade();
         cx.spawn(move |_, cx: &mut gpui::AsyncApp| {
             let mut cx = cx.clone();
@@ -83,19 +84,45 @@ impl super::super::MainWindow {
                             let app = main.app.clone();
                             let literature = literature.clone();
                             let attachment_id = attachment_id.clone();
-                            main.open_modal_window(
-                                size(px(1100.0), px(820.0)),
-                                cx,
-                                move |_, cx| {
-                                    crate::ui::views::pdf_preview::PdfPreviewWindow::new(
-                                        app,
-                                        literature,
-                                        attachment_id,
-                                        path,
-                                        cx,
-                                    )
+                            let title = if title.is_empty() {
+                                path.file_name().map_or_else(String::new, |name| {
+                                    name.to_string_lossy().into_owned()
+                                })
+                            } else {
+                                title
+                            };
+                            let window_size = size(px(1100.0), px(820.0));
+                            let bounds = Bounds::centered(None, window_size, cx);
+                            let result = cx.open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                                    titlebar: Some(TitleBar::title_bar_options()),
+                                    app_owns_titlebar_drag: true,
+                                    is_resizable: true,
+                                    is_minimizable: true,
+                                    kind: WindowKind::Normal,
+                                    window_min_size: Some(size(px(800.0), px(500.0))),
+                                    ..Default::default()
+                                },
+                                move |window, cx| {
+                                    window.set_window_title(&title);
+                                    let view = cx.new(|cx| {
+                                        crate::ui::views::pdf_preview::PdfPreviewWindow::new(
+                                            app,
+                                            literature,
+                                            attachment_id,
+                                            path,
+                                            cx,
+                                        )
+                                    });
+                                    let root = cx.new(|cx| Root::new(view, window, cx));
+                                    window.defer(cx, |window, _| window.activate_window());
+                                    root
                                 },
                             );
+                            if let Err(error) = result {
+                                error!("MainWindow: 无法开启 PDF 预览窗口: {error:?}");
+                            }
                         });
                     }
                     Err(error) => {
