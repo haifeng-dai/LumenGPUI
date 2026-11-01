@@ -588,21 +588,6 @@ impl gpui::Render for SettingsWindow {
                     .border_color(theme.border)
                     .bg(theme.background)
                     .child(
-                        Button::new("cancel-settings")
-                            .ghost()
-                            .flex_1()
-                            .small()
-                            .icon(IconName::Close)
-                            .on_click({
-                                let weak = weak.clone();
-                                move |_, window, cx| {
-                                    if let Some(mw) = weak.upgrade() {
-                                        mw.update(cx, |this, cx| this.handle_cancel(window, cx));
-                                    }
-                                }
-                            }),
-                    )
-                    .child(
                         Button::new("save-settings")
                             .primary()
                             .flex_1()
@@ -613,6 +598,21 @@ impl gpui::Render for SettingsWindow {
                                 move |_, window, cx| {
                                     if let Some(mw) = weak.upgrade() {
                                         mw.update(cx, |this, cx| this.handle_save(window, cx));
+                                    }
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("cancel-settings")
+                            .ghost()
+                            .flex_1()
+                            .small()
+                            .icon(IconName::Close)
+                            .on_click({
+                                let weak = weak.clone();
+                                move |_, window, cx| {
+                                    if let Some(mw) = weak.upgrade() {
+                                        mw.update(cx, |this, cx| this.handle_cancel(window, cx));
                                     }
                                 }
                             }),

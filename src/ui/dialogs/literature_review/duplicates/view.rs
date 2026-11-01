@@ -167,95 +167,93 @@ impl DuplicateReview {
             return body.into_any_element();
         };
         let weak = cx.entity().downgrade();
-        let mut rows = v_flex()
-            .id("duplicate-review-fields")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.detail_scroll)
-            .gap_4()
-            .child(
-                h_flex().w_full().gap_3().items_start().children(
-                    [false, true]
-                        .into_iter()
-                        .map(|right| {
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_2()
-                                .child(div().text_sm().child(t(
-                                    if right {
-                                        I18nKey::ReviewB
+        let mut rows =
+            v_flex()
+                .id("duplicate-review-fields")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.detail_scroll)
+                .gap_4()
+                .child(h_flex().w_full().gap_3().items_start().children(
+                    [false, true].into_iter().map(|right| {
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .child(div().text_sm().child(t(
+                                if right {
+                                    I18nKey::ReviewB
+                                } else {
+                                    I18nKey::ReviewA
+                                },
+                                lang,
+                            )))
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "duplicate-primary-{right}"
+                                )))
+                                .label(t(
+                                    if pair.master_right == right {
+                                        I18nKey::ReviewMaster
                                     } else {
-                                        I18nKey::ReviewA
+                                        I18nKey::ReviewUseAsMaster
                                     },
                                     lang,
-                                )))
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "duplicate-primary-{right}"
-                                    )))
-                                    .label(t(
-                                        if pair.master_right == right {
-                                            I18nKey::ReviewMaster
-                                        } else {
-                                            I18nKey::ReviewUseAsMaster
-                                        },
-                                        lang,
-                                    ))
-                                    .disabled(!editable || pair.master_right == right)
-                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                ))
+                                .disabled(!editable || pair.master_right == right)
+                                .on_click(cx.listener(
+                                    move |view, _, _, cx| {
                                         view.edit_pair(|pair| pair.master_right = right, cx)
-                                    })),
-                                )
-                        }),
-                ),
-            )
-            .when(!pair.fields.iter().any(|f| f.different), |el| {
-                el.child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(t(I18nKey::ReviewNoFieldDifferences, lang)),
-                )
-            })
-            .children(
-                pair.fields
-                    .iter()
-                    .filter(|f| !self.only_differences || f.different)
-                    .map(|field| {
-                        let weak = weak.clone();
-                        let key = field.key.clone();
-                        fields::field_row(
-                            field,
-                            lang,
-                            move |right, _, cx| {
-                                let _ = weak.update(cx, |view, cx| {
-                                    view.edit_pair(
-                                        |pair| {
-                                            if let Some(field) =
-                                                pair.fields.iter_mut().find(|f| f.key == key)
-                                            {
-                                                field.choice = Some(right);
-                                            }
-                                        },
-                                        cx,
-                                    )
-                                });
-                            },
-                            editable,
-                            cx,
-                        )
+                                    },
+                                )),
+                            )
                     }),
-            );
+                ))
+                .when(!pair.fields.iter().any(|f| f.different), |el| {
+                    el.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(t(I18nKey::ReviewNoFieldDifferences, lang)),
+                    )
+                })
+                .children(
+                    pair.fields
+                        .iter()
+                        .filter(|f| !self.only_differences || f.different)
+                        .map(|field| {
+                            let weak = weak.clone();
+                            let key = field.key.clone();
+                            fields::field_row(
+                                field,
+                                lang,
+                                move |right, _, cx| {
+                                    let _ = weak.update(cx, |view, cx| {
+                                        view.edit_pair(
+                                            |pair| {
+                                                if let Some(field) =
+                                                    pair.fields.iter_mut().find(|f| f.key == key)
+                                                {
+                                                    field.choice = Some(right);
+                                                }
+                                            },
+                                            cx,
+                                        )
+                                    });
+                                },
+                                editable,
+                                cx,
+                            )
+                        }),
+                );
         rows = rows.child(
             v_flex()
                 .gap_2()
                 .child(h_flex().gap_3().w_full().items_start().children(
                     [&pair.left, &pair.right]
                         .into_iter()
-                        .enumerate()
-                        .map(|(side, lit)| {
+                        .map(|lit| {
                             let labels = models::Attachment::compute_labels(&lit.attachments);
                             let active_attachments = lit
                                 .attachments
@@ -266,14 +264,6 @@ impl DuplicateReview {
                                 .flex_1()
                                 .min_w_0()
                                 .gap_2()
-                                .child(div().text_sm().child(t(
-                                    if side == 0 {
-                                        I18nKey::ReviewA
-                                    } else {
-                                        I18nKey::ReviewB
-                                    },
-                                    lang,
-                                )))
                                 .when(active_attachments.is_empty(), |el| {
                                     el.child(t(I18nKey::ReviewEmpty, lang))
                                 })

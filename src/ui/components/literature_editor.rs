@@ -622,19 +622,6 @@ impl Render for LiteratureEditor {
                         h_flex()
                             .gap_2()
                             .child(
-                                Button::new("cancel-edit")
-                                    .child(Icon::new(IconName::Close).size(rems(0.875)))
-                                    .ghost()
-                                    .small()
-                                    .h(px(26.))
-                                    .w(px(26.))
-                                    .px(px(6.))
-                                    .occlude()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.handle_cancel(window, cx);
-                                    })),
-                            )
-                            .child(
                                 Button::new("save-edit")
                                     .child(Icon::new(IconName::Check).size(rems(0.875)))
                                     .primary()
@@ -645,6 +632,19 @@ impl Render for LiteratureEditor {
                                     .occlude()
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.handle_save(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("cancel-edit")
+                                    .child(Icon::new(IconName::Close).size(rems(0.875)))
+                                    .ghost()
+                                    .small()
+                                    .h(px(26.))
+                                    .w(px(26.))
+                                    .px(px(6.))
+                                    .occlude()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.handle_cancel(window, cx);
                                     })),
                             ),
                     ),

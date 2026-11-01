@@ -1,7 +1,7 @@
 use components::IconName;
 use components::{muted_input, selector};
 use gpui::prelude::*;
-use gpui::{EntityInputHandler, SharedString, div, rems};
+use gpui::{EntityInputHandler, SharedString, div, px, rems};
 use gpui_component::{
     ActiveTheme, Icon, Sizable,
     button::{Button, ButtonVariants},
@@ -265,26 +265,13 @@ impl SettingsWindow {
                                                 .gap_2()
                                                 .justify_end()
                                                 .child(
-                                                    Button::new("cancel-edit-ai")
-                                                        .ghost()
-                                                        .icon(IconName::Close)
-                                                        .on_click({
-                                                            let weak = weak.clone();
-                                                            move |_, _, cx| {
-                                                                if let Some(this) = weak.upgrade() {
-                                                                    this.update(cx, |t, cx| {
-                                                                        t.ai_adding_new = false;
-                                                                        t.ai_edit_target = None;
-                                                                        cx.notify();
-                                                                    });
-                                                                }
-                                                            }
-                                                        })
-                                                )
-                                                .child(
                                                     Button::new("save-edit-ai")
                                                         .primary()
-                                                        .icon(IconName::Check)
+                                                        .small()
+                                                        .h(px(26.))
+                                                        .w(px(26.))
+                                                        .px(px(6.))
+                                                        .child(Icon::new(IconName::Check).size(rems(0.875)))
                                                         .on_click({
                                                             let weak = weak.clone();
                                                             move |_, _, cx| {
@@ -310,6 +297,27 @@ impl SettingsWindow {
                                                                                 t.ai_entries[idx] = new_entry;
                                                                             }
 
+                                                                        t.ai_adding_new = false;
+                                                                        t.ai_edit_target = None;
+                                                                        cx.notify();
+                                                                    });
+                                                                }
+                                                            }
+                                                        }),
+                                                )
+                                                .child(
+                                                    Button::new("cancel-edit-ai")
+                                                        .ghost()
+                                                        .small()
+                                                        .h(px(26.))
+                                                        .w(px(26.))
+                                                        .px(px(6.))
+                                                        .child(Icon::new(IconName::Close).size(rems(0.875)))
+                                                        .on_click({
+                                                            let weak = weak.clone();
+                                                            move |_, _, cx| {
+                                                                if let Some(this) = weak.upgrade() {
+                                                                    this.update(cx, |t, cx| {
                                                                         t.ai_adding_new = false;
                                                                         t.ai_edit_target = None;
                                                                         cx.notify();

@@ -6,11 +6,11 @@ use crate::ui::{
 use components::IconName;
 use gpui::prelude::*;
 use gpui::{
-    AnyWindowHandle, AsyncApp, Entity, FontWeight, SharedString, Task, WeakEntity, Window, div,
+    AnyWindowHandle, AsyncApp, Entity, FontWeight, SharedString, Task, WeakEntity, Window, div, px,
     rems,
 };
 use gpui_component::{
-    ActiveTheme, Icon, ThemeMode,
+    ActiveTheme, Icon, Sizable, ThemeMode,
     button::{Button, ButtonVariants},
     h_flex,
     input::{InputState, TextareaState},
@@ -334,33 +334,14 @@ impl Render for LiteratureDetailView {
                                         .gap_2()
                                         .child(
                                             Button::new(SharedString::from(format!(
-                                                "d-note-cancel-{index}"
-                                            )))
-                                            .ghost()
-                                            .icon(IconName::Close)
-                                            .compact()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if this
-                                                    .notes_cache
-                                                    .get(index)
-                                                    .map(|n| n.id.as_str())
-                                                    == Some("temp_new_note")
-                                                {
-                                                    this.notes_cache.remove(index);
-                                                }
-                                                this.editing_note_index = None;
-                                                this.edit_note_title = None;
-                                                this.edit_note_content = None;
-                                                cx.notify();
-                                            })),
-                                        )
-                                        .child(
-                                            Button::new(SharedString::from(format!(
                                                 "d-note-save-{index}"
                                             )))
                                             .ghost()
-                                            .icon(IconName::Check)
-                                            .compact()
+                                            .small()
+                                            .h(px(26.))
+                                            .w(px(26.))
+                                            .px(px(6.))
+                                            .child(Icon::new(IconName::Check).size(rems(0.875)))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let new_title = this
                                                     .edit_note_title
@@ -435,6 +416,31 @@ impl Render for LiteratureDetailView {
                                                 this.edit_note_title = None;
                                                 this.edit_note_content = None;
                                                 this.app.notify_data_changed();
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "d-note-cancel-{index}"
+                                            )))
+                                            .ghost()
+                                            .small()
+                                            .h(px(26.))
+                                            .w(px(26.))
+                                            .px(px(6.))
+                                            .child(Icon::new(IconName::Close).size(rems(0.875)))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if this
+                                                    .notes_cache
+                                                    .get(index)
+                                                    .map(|n| n.id.as_str())
+                                                    == Some("temp_new_note")
+                                                {
+                                                    this.notes_cache.remove(index);
+                                                }
+                                                this.editing_note_index = None;
+                                                this.edit_note_title = None;
+                                                this.edit_note_content = None;
                                                 cx.notify();
                                             })),
                                         ),

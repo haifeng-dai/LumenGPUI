@@ -1,18 +1,10 @@
 use crate::RUNTIME;
 use crate::ui::components::muted_textarea;
-use components::IconName;
 use gpui::prelude::*;
 use gpui::{
-    AnyWindowHandle, App, AppContext, AsyncApp, Entity, FontWeight, SharedString, Window, div, px,
-    rems,
+    AnyWindowHandle, App, AppContext, AsyncApp, Entity, FontWeight, SharedString, Window, div,
 };
-use gpui_component::{
-    ActiveTheme, Icon, Sizable,
-    button::{Button, ButtonVariants},
-    h_flex,
-    input::TextareaState,
-    v_flex,
-};
+use gpui_component::{ActiveTheme, input::TextareaState, v_flex};
 use i18n::{I18nKey, Language, t};
 use log::{debug, error, info};
 use models::Literature;
@@ -99,7 +91,22 @@ impl FetchDialog {
         self.mode
     }
 
+    pub fn handle_confirm(&mut self, cx: &mut Context<Self>) {
+        match &self.state {
+            FetchState::Input => self.handle_fetch(cx),
+            FetchState::Fetching(_) => {}
+            FetchState::Error(_) => {
+                self.state = FetchState::Input;
+                cx.notify();
+            }
+        }
+    }
+
     pub fn handle_fetch(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.state, FetchState::Input) {
+            return;
+        }
+
         let lang = self.app.current_language();
         let id = self.input.read(cx).text().to_string();
         if id.trim().is_empty() {
@@ -242,38 +249,6 @@ impl FetchDialog {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(err.to_string()),
-            )
-            .child(
-                h_flex()
-                    .justify_end()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        Button::new("cancel-error")
-                            .child(Icon::new(IconName::Close).size(rems(0.875)))
-                            .ghost()
-                            .small()
-                            .h(px(26.))
-                            .w(px(26.))
-                            .px(px(6.))
-                            .on_click(move |_, window, cx| {
-                                use gpui_component::WindowExt;
-                                window.close_dialog(cx);
-                            }),
-                    )
-                    .child(
-                        Button::new("retry-btn")
-                            .child(Icon::new(IconName::Check).size(rems(0.875)))
-                            .primary()
-                            .small()
-                            .h(px(26.))
-                            .w(px(26.))
-                            .px(px(6.))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state = FetchState::Input;
-                                cx.notify();
-                            })),
-                    ),
             )
     }
 }

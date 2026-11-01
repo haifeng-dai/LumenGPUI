@@ -137,7 +137,7 @@ impl super::super::MainWindow {
                                                 this.update(cx, |this, cx| {
                                                     if let Some(entity) = &this.fetch_dialog {
                                                         entity.update(cx, |fc, cx| {
-                                                            fc.handle_fetch(cx)
+                                                            fc.handle_confirm(cx)
                                                         });
                                                     }
                                                 });
