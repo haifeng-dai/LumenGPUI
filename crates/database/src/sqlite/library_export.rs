@@ -166,11 +166,7 @@ fn read_publications(conn: &Connection) -> Result<Vec<PublicationExportRow>> {
     )?;
     let rows = stmt.query_map([], |row| {
         let type_str: String = row.get(2)?;
-        let publication_type = match type_str.to_lowercase().as_str() {
-            "conference" => models::PublicationType::Conference,
-            "book" => models::PublicationType::Book,
-            _ => models::PublicationType::Journal,
-        };
+        let publication_type = type_str.parse().unwrap_or(models::PublicationType::Other);
         Ok(PublicationExportRow {
             id: row.get(0)?,
             name: row.get(1)?,

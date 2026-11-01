@@ -12,7 +12,7 @@ use database::Database;
 use log::{debug, info};
 use models::library_export::{
     AnnotationExportRow, AttachmentExportRow, ExportCounts, LIBRARY_EXPORT_FORMAT_VERSION,
-    LibraryExportBundle, LibraryExportReport, LibraryExportSnapshot,
+    LibraryExportBundle, LibraryExportReport, LibraryExportSnapshot, PublicationExportRow,
 };
 
 /// 将批注 `document_id` 规范为已导出附件 id。
@@ -152,6 +152,35 @@ fn filter_bundle(
         .collect();
 
     bundle.literatures = snap.literatures;
+    let exported_publication_ids: HashSet<String> =
+        bundle.publications.iter().map(|p| p.id.clone()).collect();
+    for literature in &mut bundle.literatures {
+        if let Some(id) = &literature.publication_id {
+            if !exported_publication_ids.contains(id) {
+                return Err(anyhow!(
+                    "missing publication '{id}' for literature '{}'",
+                    literature.id
+                ));
+            }
+        } else {
+            let id = uuid::Uuid::new_v4().to_string();
+            bundle.publications.push(PublicationExportRow {
+                id: id.clone(),
+                name: String::new(),
+                publication_type: models::PublicationType::Other,
+                abbreviation: None,
+                publisher: None,
+                ccf_rank: None,
+                jcr_rank: None,
+                cas_rank: None,
+                is_dirty: true,
+                version: 1,
+                created_at: literature.created_at,
+                updated_at: literature.updated_at,
+            });
+            literature.publication_id = Some(id);
+        }
+    }
 
     // Attachments: only when file exists
     let attachments_root = dest_dir.join("attachments");

@@ -13,7 +13,7 @@ use crate::{
 /// 导出包格式标识
 pub const LIBRARY_EXPORT_FORMAT: &str = "lumen-library-export";
 /// 当前导出包 schema 版本
-pub const LIBRARY_EXPORT_FORMAT_VERSION: u32 = 4;
+pub const LIBRARY_EXPORT_FORMAT_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportManifest {
@@ -76,7 +76,6 @@ pub struct LiteratureExportRow {
     pub year: Option<i32>,
     pub month: Option<i32>,
     pub day: Option<i32>,
-    #[serde(default)]
     pub bibtex_data: Option<BibtexData>,
     pub publication_id: Option<String>,
     pub volume: Option<String>,

@@ -166,11 +166,13 @@ pub(super) fn fields(
             choice: Some(false),
         });
     }
-    let left_kind = i18n::literature_type::publication_display_type(left);
-    let right_kind = i18n::literature_type::publication_display_type(right);
+    let left_kind = i18n::literature_type::publication_display_type(left)
+        .unwrap_or(models::PublicationType::Other);
+    let right_kind = i18n::literature_type::publication_display_type(right)
+        .unwrap_or(models::PublicationType::Other);
     if let Some(row) = rows.iter_mut().find(|row| row.key == "publication") {
         let common_kind = if left_kind == right_kind {
-            left_kind.as_ref()
+            Some(&left_kind)
         } else {
             None
         };
@@ -199,14 +201,7 @@ pub(super) fn fields(
             }
         }
     }
-    if left
-        .publication
-        .as_ref()
-        .map(|publication| &publication.publication_type)
-        != right
-            .publication
-            .as_ref()
-            .map(|publication| &publication.publication_type)
+    if left_kind != right_kind
         && let Some(row) = rows.iter_mut().find(|row| row.key == "publication")
     {
         row.different = true;

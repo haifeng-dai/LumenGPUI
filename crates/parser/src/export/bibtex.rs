@@ -18,7 +18,7 @@ impl BibTeXExporter {
             data.validate()
                 .map_err(|error| anyhow!("Invalid BibTeX data for '{}': {error}", lit.title))?;
         }
-        let entry_type = entry_type(lit)?;
+        let entry_type = entry_type(lit);
         let allowed = allowed_fields(&entry_type.to_ascii_lowercase());
         let mut output = format!("@{entry_type}{{{key},\n");
         for field in missing_required_fields(lit, data, &entry_type) {
@@ -268,12 +268,13 @@ impl Exporter for BibTeXExporter {
     }
 }
 
-fn entry_type(lit: &Literature) -> Result<String> {
+fn entry_type(lit: &Literature) -> &'static str {
     lit.publication
         .as_ref()
-        .and_then(|publication| publication.publication_type.bibtex_entry_type())
-        .map(str::to_owned)
-        .ok_or_else(|| anyhow!("Publication type is unspecified for '{}'", lit.title))
+        .map_or(PublicationType::Other, |publication| {
+            publication.publication_type
+        })
+        .bibtex_entry_type()
 }
 
 fn is_classic_type(entry_type: &str) -> bool {

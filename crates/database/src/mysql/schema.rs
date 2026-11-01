@@ -13,25 +13,7 @@ pub(super) async fn verify_bibtex_schema(conn: &mut mysql_async::Conn) -> Result
     Ok(())
 }
 
-/// Preserve historical values while allowing new records to omit the old type.
-/// This must run only after the publication-type compatibility guard is active.
-pub(super) async fn allow_legacy_literature_type(conn: &mut mysql_async::Conn) -> Result<()> {
-    let column: Option<(String, String)> = conn.exec_first(
-        "SELECT DATA_TYPE, IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='literatures' AND COLUMN_NAME='type'", (),
-    ).await?;
-    match column {
-        None => Ok(()),
-        Some((kind, nullable)) if kind == "text" && nullable == "YES" => Ok(()),
-        Some((kind, nullable)) if kind == "text" && nullable == "NO" => {
-            conn.query_drop("ALTER TABLE literatures MODIFY COLUMN `type` TEXT NULL")
-                .await?;
-            Ok(())
-        }
-        _ => Err(anyhow!("incompatible historical literatures.type column")),
-    }
-}
-
-pub async fn ensure_remote_tables(conn: &mut mysql_async::Conn) -> Result<()> {
+async fn acquire_schema_lock(conn: &mut mysql_async::Conn) -> Result<String> {
     let lock_name: String = conn
         .query_first("SELECT CONCAT('lumen-schema-', LEFT(SHA2(DATABASE(), 256), 48))")
         .await?
@@ -42,14 +24,50 @@ pub async fn ensure_remote_tables(conn: &mut mysql_async::Conn) -> Result<()> {
     if acquired != Some(1) {
         return Err(anyhow!("could not acquire remote schema migration lock"));
     }
-    let result = ensure_remote_tables_locked(conn).await;
-    let release = conn
-        .exec_first::<u8, _, _>("SELECT RELEASE_LOCK(?)", (&lock_name,))
-        .await;
-    result?;
-    if release? != Some(1) {
+    Ok(lock_name)
+}
+
+async fn release_schema_lock(conn: &mut mysql_async::Conn, lock_name: &str) -> Result<()> {
+    let released: Option<u8> = conn
+        .exec_first("SELECT RELEASE_LOCK(?)", (lock_name,))
+        .await?;
+    if released != Some(1) {
         return Err(anyhow!("could not release remote schema migration lock"));
     }
+    Ok(())
+}
+
+async fn drop_legacy_literature_type(conn: &mut mysql_async::Conn) -> Result<()> {
+    let exists: bool = conn
+        .exec_first(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='literatures' AND COLUMN_NAME='type')",
+            (),
+        )
+        .await?
+        .unwrap_or(false);
+    if exists {
+        conn.query_drop("ALTER TABLE literatures DROP COLUMN `type`")
+            .await?;
+    }
+    conn.query_drop("UPDATE publications SET publication_type='other', version=version+1, updated_at=UNIX_TIMESTAMP() WHERE LOWER(publication_type) NOT IN ('journal','conference','book','book_chapter','book_part','proceedings','booklet','manual','masters_thesis','phd_thesis','technical_report','unpublished','preprint','webpage','other')").await?;
+    Ok(())
+}
+
+pub async fn migrate_legacy_literature_type(conn: &mut mysql_async::Conn) -> Result<()> {
+    let lock_name = acquire_schema_lock(conn).await?;
+    let result = drop_legacy_literature_type(conn).await;
+    let release = release_schema_lock(conn, &lock_name).await;
+    result?;
+    release?;
+    Ok(())
+}
+
+pub async fn ensure_remote_tables(conn: &mut mysql_async::Conn) -> Result<()> {
+    let lock_name = acquire_schema_lock(conn).await?;
+    let result = ensure_remote_tables_locked(conn).await;
+    let release = release_schema_lock(conn, &lock_name).await;
+    result?;
+    release?;
     Ok(())
 }
 
@@ -88,7 +106,6 @@ async fn ensure_remote_tables_locked(conn: &mut mysql_async::Conn) -> Result<()>
             "incompatible remote literatures.bibtex_data column"
         ));
     }
-
     let indexes = [
         "CREATE INDEX idx_annotations_doc_page ON annotations(document_id(64), page)",
         "CREATE INDEX idx_tags_name ON tags(name(64))",

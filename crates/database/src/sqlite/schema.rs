@@ -402,6 +402,38 @@ impl Database {
         // leave a partially migrated set of entities.
         self.migrate_legacy_sync_state(added_sync_columns)?;
         self.with_transaction(|tx| {
+            tx.execute(
+                "UPDATE publications SET publication_type='other' WHERE LOWER(publication_type) NOT IN ('journal','conference','book','book_chapter','book_part','proceedings','booklet','manual','masters_thesis','phd_thesis','technical_report','unpublished','preprint','webpage','other')",
+                [],
+            )?;
+            let missing_ids: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT l.id FROM literatures l WHERE l.is_deleted=0 AND NOT EXISTS (SELECT 1 FROM publications p WHERE p.id=l.publication_id AND p.is_deleted=0)",
+                )?;
+                let ids = stmt.query_map([], |row| row.get(0))?.collect::<Result<_>>()?;
+                ids
+            };
+            let now = chrono::Utc::now().timestamp();
+            for id in missing_ids {
+                let publication_id = uuid::Uuid::new_v4().to_string();
+                tx.execute(
+                    "INSERT INTO publications (id,name,publication_type,is_dirty,is_deleted,version,created_at,updated_at,synced_version) VALUES (?1,'','other',1,0,1,?2,?2,0)",
+                    params![publication_id, now],
+                )?;
+                tx.execute(
+                    "UPDATE literatures SET publication_id=?1,is_dirty=1,version=version+1,updated_at=?2 WHERE id=?3",
+                    params![publication_id, now, id],
+                )?;
+            }
+            let has_legacy_type: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('literatures') WHERE name = 'type')",
+                [],
+                |row| row.get(0),
+            )?;
+            if has_legacy_type {
+                tx.execute("ALTER TABLE literatures DROP COLUMN type", [])?;
+            }
+
             let exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('literatures') WHERE name = 'bibtex_data')",
                 [],
@@ -560,7 +592,7 @@ mod tests {
             let db = Database::new(&path).unwrap();
             let saved = db.get_literature("legacy").unwrap().unwrap();
             assert_eq!(saved.title, "Original");
-            assert_eq!(saved.version, 1);
+            assert_eq!(saved.version, 2);
         }
         std::fs::remove_file(path).unwrap();
     }
@@ -667,7 +699,7 @@ mod tests {
             let data = item.bibtex_data.unwrap();
             assert_eq!(data.entry_type, None);
             assert_eq!(data.legacy_type, None);
-            assert_eq!(item.version, 1);
+            assert_eq!(item.version, 2);
         }
         let backup = rusqlite::Connection::open(&backup_path).unwrap();
         let title: String = backup
@@ -685,6 +717,126 @@ mod tests {
         drop(backup);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_file(backup_path).unwrap();
+    }
+
+    #[test]
+    fn publication_type_migration_repairs_missing_and_unknown_publications_once() {
+        let path = std::env::temp_dir().join(format!(
+            "lumen-publication-type-migration-{}.sqlite",
+            uuid::Uuid::new_v4()
+        ));
+        let unknown_publication_id;
+        {
+            let db = Database::new(&path).unwrap();
+            let first = models::create_literature("missing-a", "Missing A");
+            let second = models::create_literature("missing-b", "Missing B");
+            let mut third = models::create_literature("unknown", "Unknown type");
+            third.publication = Some(models::create_publication(
+                "Existing venue",
+                models::PublicationType::Journal,
+            ));
+            db.insert_literature(&first).unwrap();
+            db.insert_literature(&second).unwrap();
+            db.insert_literature(&third).unwrap();
+            unknown_publication_id = db
+                .get_literature("unknown")
+                .unwrap()
+                .unwrap()
+                .publication
+                .unwrap()
+                .id;
+            db.with_conn(|conn| {
+                conn.execute(
+                    "UPDATE literatures SET publication_id = NULL WHERE id IN ('missing-a', 'missing-b')",
+                    [],
+                )?;
+                conn.execute(
+                    "UPDATE publications SET publication_type = 'conference_paper' WHERE id = ?1",
+                    [&unknown_publication_id],
+                )?;
+                conn.execute(
+                    "ALTER TABLE literatures ADD COLUMN type TEXT NOT NULL DEFAULT 'conference'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        let publication_ids = {
+            let db = Database::new(&path).unwrap();
+            let first = db.get_literature("missing-a").unwrap().unwrap();
+            let second = db.get_literature("missing-b").unwrap().unwrap();
+            let third = db.get_literature("unknown").unwrap().unwrap();
+            let first_publication = first.publication.unwrap();
+            let second_publication = second.publication.unwrap();
+            let third_publication = third.publication.unwrap();
+            assert_ne!(first_publication.id, second_publication.id);
+            assert!(first_publication.name.is_empty());
+            assert!(second_publication.name.is_empty());
+            assert_eq!(
+                first_publication.publication_type,
+                models::PublicationType::Other
+            );
+            assert_eq!(
+                second_publication.publication_type,
+                models::PublicationType::Other
+            );
+            assert_eq!(third_publication.id, unknown_publication_id);
+            assert_eq!(third_publication.name, "Existing venue");
+            assert_eq!(
+                third_publication.publication_type,
+                models::PublicationType::Other
+            );
+            let has_legacy_type: bool = db
+                .with_conn(|conn| {
+                    conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('literatures') WHERE name = 'type')",
+                        [],
+                        |row| row.get(0),
+                    )
+                })
+                .unwrap();
+            assert!(!has_legacy_type);
+            (
+                first_publication.id,
+                second_publication.id,
+                first.version,
+                second.version,
+                third.version,
+            )
+        };
+
+        {
+            let db = Database::new(&path).unwrap();
+            for (id, version) in [
+                ("missing-a", publication_ids.2),
+                ("missing-b", publication_ids.3),
+                ("unknown", publication_ids.4),
+            ] {
+                let literature = db.get_literature(id).unwrap().unwrap();
+                assert_eq!(literature.version, version);
+            }
+            assert_eq!(
+                db.get_literature("missing-a")
+                    .unwrap()
+                    .unwrap()
+                    .publication
+                    .unwrap()
+                    .id,
+                publication_ids.0
+            );
+            assert_eq!(
+                db.get_literature("missing-b")
+                    .unwrap()
+                    .unwrap()
+                    .publication
+                    .unwrap()
+                    .id,
+                publication_ids.1
+            );
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

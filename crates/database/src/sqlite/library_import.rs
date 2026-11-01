@@ -75,7 +75,7 @@ impl Database {
                 maps.existing_publication_ids.insert(id.clone());
                 if !deleted && !name.trim().is_empty() {
                     let kind = kind.parse::<models::PublicationType>().map_err(|()| rusqlite::Error::InvalidQuery)?;
-                    maps.publications_by_name.insert((name.trim().to_lowercase(), kind), id);
+                    maps.publications_by_name.insert((models::publication::normalize_publication_name(&name), kind), id);
                 }
             }
 
@@ -269,28 +269,20 @@ impl Database {
                 counts.feed_items_inserted += 1;
             }
 
-            let legacy_type: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('literatures') WHERE name='type')", [], |row| row.get(0),
-            )?;
             for lit in &plan.literatures {
                 let bibtex_data = lit.bibtex_data.as_ref().map(|data| {
                     data.validate().map_err(|message| rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, message))))?;
                     serde_json::to_string(data).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
                 }).transpose()?;
-                let sql = format!(
-                    "INSERT INTO literatures (id, title, year, month, day, {} publication_id, volume, issue, pages, abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, is_deleted, version, created_at, updated_at, synced_version, bibtex_data)
-                     VALUES (?1,?2,?3,?4,?5,{} ?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,1,0,?17,?18,?19,0,?20)",
-                    if legacy_type { "type," } else { "" }, if legacy_type { "?6," } else { "" },
-                );
                 tx.execute(
-                    &sql,
+                    "INSERT INTO literatures (id, title, year, month, day, publication_id, volume, issue, pages, abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, is_deleted, version, created_at, updated_at, synced_version, bibtex_data)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,1,0,?16,?17,?18,0,?19)",
                     params![
                         lit.id,
                         lit.title,
                         lit.year,
                         lit.month,
                         lit.day,
-                        "other",
                         lit.publication_id,
                         lit.volume,
                         lit.issue,
@@ -438,10 +430,7 @@ impl Database {
         if manifest.format != models::LIBRARY_EXPORT_FORMAT {
             return Err(format!("unsupported format: {}", manifest.format));
         }
-        if !matches!(
-            manifest.format_version,
-            2 | 3 | models::LIBRARY_EXPORT_FORMAT_VERSION
-        ) {
+        if manifest.format_version != models::LIBRARY_EXPORT_FORMAT_VERSION {
             return Err(format!(
                 "format_version {} is incompatible with supported {}",
                 manifest.format_version,
@@ -534,7 +523,7 @@ mod tests {
         let mut m = ExportManifest::new(0, "0", "pkg", models::ExportCounts::default());
         assert!(Database::validate_import_manifest(&m).is_ok());
         m.format_version = 2;
-        assert!(Database::validate_import_manifest(&m).is_ok());
+        assert!(Database::validate_import_manifest(&m).is_err());
         m.format_version = 1;
         assert!(Database::validate_import_manifest(&m).is_err());
         m.format_version = models::LIBRARY_EXPORT_FORMAT_VERSION + 1;

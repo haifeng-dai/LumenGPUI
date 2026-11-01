@@ -198,7 +198,7 @@ impl MySqlManager {
         if self.isolated_admin {
             let config = self.get_config();
             if config.host == "127.0.0.1" && config.database.starts_with("lumen_stage5_") {
-                schema::allow_legacy_literature_type(conn).await?;
+                schema::migrate_legacy_literature_type(conn).await?;
                 return Ok(());
             }
         }
@@ -206,7 +206,7 @@ impl MySqlManager {
             protection::install(conn).await?;
             protection::verify(conn).await?;
         }
-        schema::allow_legacy_literature_type(conn).await?;
+        schema::migrate_legacy_literature_type(conn).await?;
         Ok(())
     }
 
@@ -273,11 +273,11 @@ mod tests {
             .query_drop("ALTER TABLE literatures ADD COLUMN type TEXT NOT NULL")
             .await
             .unwrap();
+        connection.query_drop("INSERT INTO literatures (id,title,type) VALUES ('legacy','legacy title','article')").await.unwrap();
         connection
-            .query_drop("ALTER TABLE literatures DROP COLUMN bibtex_data")
+            .query_drop("INSERT INTO publications (id,name,publication_type) VALUES ('legacy-pub','Legacy Venue','legacy_type')")
             .await
             .unwrap();
-        connection.query_drop("INSERT INTO literatures (id,title,type) VALUES ('legacy','legacy title','article')").await.unwrap();
         drop(connection);
 
         let (first, second) =
@@ -286,33 +286,30 @@ mod tests {
         second.unwrap();
         manager.read_sync_index(None).await.unwrap();
         let mut connection = pool.get_conn().await.unwrap();
-        let legacy: Option<(String, Option<String>, String)> = connection
-            .query_first("SELECT title,bibtex_data,type FROM literatures WHERE id='legacy'")
+        let legacy: Option<String> = connection
+            .query_first("SELECT title FROM literatures WHERE id='legacy'")
             .await
             .unwrap();
-        assert_eq!(
-            legacy,
-            Some(("legacy title".into(), None, "article".into()))
-        );
+        assert_eq!(legacy.as_deref(), Some("legacy title"));
+        let migrated_publication: Option<(String, i32)> = connection
+            .query_first("SELECT publication_type, version FROM publications WHERE id='legacy-pub'")
+            .await
+            .unwrap();
+        assert_eq!(migrated_publication, Some(("other".into(), 2)));
+        let has_type: bool = connection
+            .exec_first(
+                "SELECT EXISTS(SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='literatures' AND COLUMN_NAME='type')",
+                (),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!has_type);
         assert!(protection::verify(&mut connection).await.is_ok());
         connection
             .query_drop("INSERT INTO literatures (id,title) VALUES ('new','new title')")
             .await
             .unwrap();
-        let mut old_client = pool.get_conn().await.unwrap();
-        old_client
-            .query_drop("SET @lumen_bibtex_sync = 1")
-            .await
-            .unwrap();
-        assert!(
-            old_client
-                .query_drop(
-                    "INSERT INTO literatures (id,title,type) VALUES ('old','old client','article')"
-                )
-                .await
-                .is_err()
-        );
-        drop(old_client);
         drop(connection);
         pool.disconnect().await.unwrap();
         let server = manager.server_pool();
@@ -513,6 +510,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(legacy, Some(("legacy title".into(), None)));
+        let has_type: bool = conn
+            .exec_first(
+                "SELECT EXISTS(SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='literatures' AND COLUMN_NAME='type')",
+                (),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!has_type);
         conn.query_drop("DELETE FROM literatures WHERE id='legacy'")
             .await
             .unwrap();

@@ -290,10 +290,10 @@ impl OpenAlexParser {
             "book" => PublicationType::Book,
             "proceedings-article" | "conference-paper" => PublicationType::Conference,
             "posted-content" => PublicationType::Preprint,
-            "thesis" => PublicationType::Unknown,
+            "thesis" => PublicationType::Other,
             "report" => PublicationType::TechnicalReport,
             "webpage" => PublicationType::Webpage,
-            _ => PublicationType::Unknown,
+            _ => PublicationType::Other,
         }
     }
 
@@ -322,10 +322,10 @@ mod tests {
             ("proceedings-article", PublicationType::Conference),
             ("conference-paper", PublicationType::Conference),
             ("posted-content", PublicationType::Preprint),
-            ("thesis", PublicationType::Unknown),
+            ("thesis", PublicationType::Other),
             ("report", PublicationType::TechnicalReport),
             ("webpage", PublicationType::Webpage),
-            ("unrecognized", PublicationType::Unknown),
+            ("unrecognized", PublicationType::Other),
         ] {
             assert_eq!(OpenAlexParser::map_type(source), expected, "{source}");
         }

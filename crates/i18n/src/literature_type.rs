@@ -42,7 +42,7 @@ pub fn publication_type_label(kind: PublicationType, language: Language) -> Stri
         PublicationType::Unpublished => I18nKey::TypeUnpublished,
         PublicationType::Preprint => I18nKey::TypePreprint,
         PublicationType::Webpage => I18nKey::TypeWebpage,
-        PublicationType::Other | PublicationType::Unknown => I18nKey::TypeOther,
+        PublicationType::Other => I18nKey::TypeOther,
     };
     t(key, language).to_owned()
 }

@@ -402,6 +402,12 @@ impl LiteratureService {
     ) -> Result<()> {
         sanitize_arxiv_identifiers(&mut lit);
         let previous = db.get_literature(&lit.id)?;
+        if lit.publication.is_none() {
+            lit.publication = Some(models::constructors::create_publication(
+                "",
+                PublicationType::Other,
+            ));
+        }
         if lit.bibtex_data.is_none() {
             if let Some(old) = previous.as_ref() {
                 lit.bibtex_data = old.bibtex_data.clone();

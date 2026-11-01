@@ -149,7 +149,7 @@ impl MainApp {
             models::LiteratureType::Article => models::PublicationType::Journal,
             models::LiteratureType::Conference => models::PublicationType::Conference,
             models::LiteratureType::Book => models::PublicationType::Book,
-            models::LiteratureType::Thesis => models::PublicationType::Unknown,
+            models::LiteratureType::Thesis => models::PublicationType::Other,
             models::LiteratureType::Preprint => models::PublicationType::Preprint,
             models::LiteratureType::TechnicalReport => models::PublicationType::TechnicalReport,
             models::LiteratureType::Webpage => models::PublicationType::Webpage,

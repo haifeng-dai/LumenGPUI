@@ -2,6 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::str::FromStr;
 
+pub fn normalize_publication_name(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum PublicationType {
     #[serde(rename = "journal")]
@@ -32,14 +36,12 @@ pub enum PublicationType {
     Preprint,
     #[serde(rename = "webpage")]
     Webpage,
-    #[serde(rename = "other")]
+    #[serde(rename = "other", other)]
     Other,
-    #[serde(rename = "unknown")]
-    Unknown,
 }
 
 impl PublicationType {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 15] = [
         Self::Journal,
         Self::Conference,
         Self::Book,
@@ -55,7 +57,6 @@ impl PublicationType {
         Self::Preprint,
         Self::Webpage,
         Self::Other,
-        Self::Unknown,
     ];
     /// Interpret an imported BibTeX entry as a publication type.
     pub fn from_bibtex_entry_type(kind: &str) -> Self {
@@ -73,13 +74,13 @@ impl PublicationType {
             "techreport" => Self::TechnicalReport,
             "unpublished" => Self::Unpublished,
             "misc" => Self::Other,
-            _ => Self::Unknown,
+            _ => Self::Other,
         }
     }
 
     /// Default BibTeX entry for this publication type.
-    pub fn bibtex_entry_type(&self) -> Option<&'static str> {
-        Some(match self {
+    pub fn bibtex_entry_type(&self) -> &'static str {
+        match self {
             Self::Journal => "article",
             Self::Conference => "inproceedings",
             Self::Book => "book",
@@ -93,8 +94,7 @@ impl PublicationType {
             Self::TechnicalReport => "techreport",
             Self::Unpublished => "unpublished",
             Self::Preprint | Self::Webpage | Self::Other => "misc",
-            Self::Unknown => return None,
-        })
+        }
     }
 }
 
@@ -116,7 +116,6 @@ impl Display for PublicationType {
             PublicationType::Preprint => write!(f, "preprint"),
             PublicationType::Webpage => write!(f, "webpage"),
             PublicationType::Other => write!(f, "other"),
-            PublicationType::Unknown => write!(f, "unknown"),
         }
     }
 }
@@ -141,8 +140,7 @@ impl FromStr for PublicationType {
             "preprint" => Ok(PublicationType::Preprint),
             "webpage" => Ok(PublicationType::Webpage),
             "other" => Ok(PublicationType::Other),
-            "unknown" => Ok(PublicationType::Unknown),
-            _ => Err(()),
+            _ => Ok(PublicationType::Other),
         }
     }
 }

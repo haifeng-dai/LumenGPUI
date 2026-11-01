@@ -76,8 +76,8 @@ impl DblpParser {
                     let pub_type = match info["type"].as_str().unwrap_or("") {
                         "Conference and Workshop Papers" => PublicationType::Conference,
                         "Journal Articles" => PublicationType::Journal,
-                        "Books and Theses" => PublicationType::Unknown,
-                        _ => PublicationType::Unknown,
+                        "Books and Theses" => PublicationType::Other,
+                        _ => PublicationType::Other,
                     };
                     let mut lit = create_literature(Uuid::new_v4().to_string(), title);
                     lit.year = year;

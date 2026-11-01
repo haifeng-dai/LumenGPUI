@@ -1,4 +1,4 @@
-//! 全库导入编排 v2
+//! 全库导入编排
 //!
 //! 文献 id 冲突则新建；作者/出版源/文件夹/标签按规则收敛；订阅不合并；
 //! 附件防重名拷贝；导入后可按 filename_template 重命名。不自动查重。
@@ -61,11 +61,108 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     serde_json::from_slice(&bytes).with_context(|| format!("parse {}", path.display()))
 }
 
-fn read_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {
-    if !path.is_file() {
-        return Ok(T::default());
+fn unique_ids<'a>(ids: impl Iterator<Item = &'a str>, kind: &str) -> Result<HashSet<&'a str>> {
+    let mut result = HashSet::new();
+    for id in ids {
+        if id.is_empty() || !result.insert(id) {
+            return Err(anyhow!("invalid or duplicate {kind} id: {id}"));
+        }
     }
-    read_json(path)
+    Ok(result)
+}
+
+fn validate_bundle(bundle: &LibraryExportBundle) -> Result<()> {
+    let literature = unique_ids(
+        bundle.literatures.iter().map(|x| x.id.as_str()),
+        "literature",
+    )?;
+    let publications = unique_ids(
+        bundle.publications.iter().map(|x| x.id.as_str()),
+        "publication",
+    )?;
+    let authors = unique_ids(bundle.authors.iter().map(|x| x.id.as_str()), "author")?;
+    let folders = unique_ids(bundle.folders.iter().map(|x| x.id.as_str()), "folder")?;
+    let tags = unique_ids(bundle.tags.iter().map(|x| x.id.as_str()), "tag")?;
+    let attachments = unique_ids(
+        bundle.attachments.iter().map(|x| x.id.as_str()),
+        "attachment",
+    )?;
+    let feeds = unique_ids(bundle.feeds.iter().map(|x| x.id.as_str()), "feed")?;
+    unique_ids(bundle.feed_items.iter().map(|x| x.id.as_str()), "feed item")?;
+    unique_ids(
+        bundle.annotations.iter().map(|x| x.id.as_str()),
+        "annotation",
+    )?;
+    unique_ids(
+        bundle.literature_notes.iter().map(|x| x.id.as_str()),
+        "note",
+    )?;
+    for item in &bundle.literatures {
+        if item
+            .publication_id
+            .as_deref()
+            .is_some_and(|id| !publications.contains(id))
+        {
+            return Err(anyhow!("missing publication for literature '{}'", item.id));
+        }
+    }
+    for item in &bundle.literature_authors {
+        if !literature.contains(item.literature_id.as_str())
+            || !authors.contains(item.author_id.as_str())
+        {
+            return Err(anyhow!("invalid literature-author relationship"));
+        }
+    }
+    for item in &bundle.literature_folders {
+        if !literature.contains(item.literature_id.as_str())
+            || !folders.contains(item.folder_id.as_str())
+        {
+            return Err(anyhow!("invalid literature-folder relationship"));
+        }
+    }
+    for item in &bundle.literature_tags {
+        if !literature.contains(item.literature_id.as_str()) || !tags.contains(item.tag_id.as_str())
+        {
+            return Err(anyhow!("invalid literature-tag relationship"));
+        }
+    }
+    for item in &bundle.folders {
+        if item
+            .parent_id
+            .as_deref()
+            .is_some_and(|id| !folders.contains(id))
+        {
+            return Err(anyhow!("missing parent folder for '{}'", item.id));
+        }
+    }
+    for item in &bundle.attachments {
+        if !literature.contains(item.literature_id.as_str()) {
+            return Err(anyhow!("missing literature for attachment '{}'", item.id));
+        }
+    }
+    for item in &bundle.annotations {
+        if !attachments.contains(item.document_id.as_str()) {
+            return Err(anyhow!("missing attachment for annotation '{}'", item.id));
+        }
+    }
+    for item in &bundle.literature_notes {
+        if !literature.contains(item.literature_id.as_str()) {
+            return Err(anyhow!("missing literature for note '{}'", item.id));
+        }
+    }
+    for item in &bundle.citations {
+        if !literature.contains(item.source_id.as_str())
+            || !literature.contains(item.target_id.as_str())
+        {
+            return Err(anyhow!("invalid literature citation"));
+        }
+    }
+    for item in &bundle.feed_items {
+        if !feeds.contains(item.feed_id.as_str()) {
+            return Err(anyhow!("missing feed for item '{}'", item.id));
+        }
+    }
+    Ok(())
 }
 
 pub fn load_export_bundle(package_root: &Path) -> Result<(ExportManifest, LibraryExportBundle)> {
@@ -73,21 +170,22 @@ pub fn load_export_bundle(package_root: &Path) -> Result<(ExportManifest, Librar
     Database::validate_import_manifest(&manifest).map_err(|m| anyhow!("导出包校验失败: {m}"))?;
     let lib = package_root.join("library");
     let bundle = LibraryExportBundle {
-        literatures: read_json_or_default(&lib.join("literatures.json"))?,
-        publications: read_json_or_default(&lib.join("publications.json"))?,
-        authors: read_json_or_default(&lib.join("authors.json"))?,
-        literature_authors: read_json_or_default(&lib.join("literature_authors.json"))?,
-        folders: read_json_or_default(&lib.join("folders.json"))?,
-        literature_folders: read_json_or_default(&lib.join("literature_folders.json"))?,
-        tags: read_json_or_default(&lib.join("tags.json"))?,
-        literature_tags: read_json_or_default(&lib.join("literature_tags.json"))?,
-        attachments: read_json_or_default(&lib.join("attachments.json"))?,
-        annotations: read_json_or_default(&lib.join("annotations.json"))?,
-        literature_notes: read_json_or_default(&lib.join("literature_notes.json"))?,
-        citations: read_json_or_default(&lib.join("citations.json"))?,
-        feeds: read_json_or_default(&lib.join("feeds.json"))?,
-        feed_items: read_json_or_default(&lib.join("feed_items.json"))?,
+        literatures: read_json(&lib.join("literatures.json"))?,
+        publications: read_json(&lib.join("publications.json"))?,
+        authors: read_json(&lib.join("authors.json"))?,
+        literature_authors: read_json(&lib.join("literature_authors.json"))?,
+        folders: read_json(&lib.join("folders.json"))?,
+        literature_folders: read_json(&lib.join("literature_folders.json"))?,
+        tags: read_json(&lib.join("tags.json"))?,
+        literature_tags: read_json(&lib.join("literature_tags.json"))?,
+        attachments: read_json(&lib.join("attachments.json"))?,
+        annotations: read_json(&lib.join("annotations.json"))?,
+        literature_notes: read_json(&lib.join("literature_notes.json"))?,
+        citations: read_json(&lib.join("citations.json"))?,
+        feeds: read_json(&lib.join("feeds.json"))?,
+        feed_items: read_json(&lib.join("feed_items.json"))?,
     };
+    validate_bundle(&bundle)?;
     for literature in &bundle.literatures {
         if let Some(data) = literature.bibtex_data.as_ref() {
             data.validate().map_err(|message| {
@@ -179,10 +277,15 @@ fn resolve_publication_id(
     plan: &mut PreparedLibraryImport,
     counts: &mut ImportCounts,
 ) -> String {
-    if let Some(id) = pub_map.get(&p.id) {
+    if !p.name.trim().is_empty()
+        && let Some(id) = pub_map.get(&p.id)
+    {
         return id.clone();
     }
-    let key = (p.name.trim().to_lowercase(), p.publication_type);
+    let key = (
+        models::publication::normalize_publication_name(&p.name),
+        p.publication_type,
+    );
     let existing = if p.name.trim().is_empty() {
         None
     } else {
@@ -190,7 +293,7 @@ fn resolve_publication_id(
             plan.publications
                 .iter()
                 .find(|candidate| {
-                    candidate.name.trim().to_lowercase() == key.0
+                    models::publication::normalize_publication_name(&candidate.name) == key.0
                         && candidate.publication_type == key.1
                 })
                 .map(|candidate| candidate.id.clone())
@@ -209,7 +312,11 @@ fn resolve_publication_id(
         let nid = import_id(&p.id, &taken);
         plan.publications.push(PublicationExportRow {
             id: nid.clone(),
-            name: p.name.clone(),
+            name: if p.name.trim().is_empty() {
+                String::new()
+            } else {
+                p.name.clone()
+            },
             publication_type: p.publication_type,
             abbreviation: p.abbreviation.clone(),
             publisher: p.publisher.clone(),
@@ -224,7 +331,9 @@ fn resolve_publication_id(
         counts.publications_inserted += 1;
         nid
     };
-    pub_map.insert(p.id.clone(), id.clone());
+    if !p.name.trim().is_empty() {
+        pub_map.insert(p.id.clone(), id.clone());
+    }
     id
 }
 
@@ -238,15 +347,8 @@ fn resolve_folder_id(
     if let Some(id) = folder_map.get(&f.id) {
         return id.clone();
     }
-    let id = if SYSTEM_FOLDERS.contains(&f.id.as_str())
-        || matches!(f.id.as_str(), "all" | "uncategorized" | "trash")
-    {
-        let canonical = match f.id.as_str() {
-            "all" => models::ids::FOLDER_ALL,
-            "uncategorized" => models::ids::FOLDER_UNCATEGORIZED,
-            "trash" => models::ids::FOLDER_TRASH,
-            _ => &f.id,
-        };
+    let id = if SYSTEM_FOLDERS.contains(&f.id.as_str()) {
+        let canonical = f.id.as_str();
         let local = maps
             .folders_by_name
             .get(canonical)
@@ -362,8 +464,8 @@ pub fn plan_import(
     // feeds：不合并，id 冲突则新建
     for f in &bundle.feeds {
         let system = match f.id.as_str() {
-            "all_subs" | models::ids::FEED_ALL => Some(models::ids::FEED_ALL),
-            "unread" | models::ids::FEED_UNREAD => Some(models::ids::FEED_UNREAD),
+            models::ids::FEED_ALL => Some(models::ids::FEED_ALL),
+            models::ids::FEED_UNREAD => Some(models::ids::FEED_UNREAD),
             _ => None,
         };
         if let Some(id) = system {
@@ -454,7 +556,26 @@ pub fn plan_import(
             .publication_id
             .as_ref()
             .and_then(|pid| pubs_by_id.get(pid.as_str()))
-            .map(|p| resolve_publication_id(p, maps, &mut pub_map, &mut plan, &mut counts));
+            .map(|p| resolve_publication_id(p, maps, &mut pub_map, &mut plan, &mut counts))
+            .unwrap_or_else(|| {
+                let id = Uuid::new_v4().to_string();
+                plan.publications.push(PublicationExportRow {
+                    id: id.clone(),
+                    name: String::new(),
+                    publication_type: models::PublicationType::Other,
+                    abbreviation: None,
+                    publisher: None,
+                    ccf_rank: None,
+                    jcr_rank: None,
+                    cas_rank: None,
+                    is_dirty: true,
+                    version: 1,
+                    created_at: lit.created_at,
+                    updated_at: lit.updated_at,
+                });
+                counts.publications_inserted += 1;
+                id
+            });
         plan.literatures.push(LiteratureExportRow {
             id: new_id.clone(),
             title: lit.title.clone(),
@@ -462,7 +583,7 @@ pub fn plan_import(
             month: lit.month,
             day: lit.day,
             bibtex_data: lit.bibtex_data.clone(),
-            publication_id,
+            publication_id: Some(publication_id),
             volume: lit.volume.clone(),
             issue: lit.issue.clone(),
             pages: lit.pages.clone(),
@@ -609,7 +730,7 @@ pub fn plan_import(
     }
 
     // 批注：PDF 阅读器使用 document_id = "{literature_id}::{attachment_id}"
-    // 包内可能是 att_id 或 lit::att；导入时统一写成映射后的 lit::att
+    // 包内 document_id 是附件 ID，导入时写成映射后的 lit::att。
     let att_lit_by_id: HashMap<String, String> = plan
         .attachments
         .iter()
@@ -617,9 +738,7 @@ pub fn plan_import(
         .collect();
 
     for ann in &bundle.annotations {
-        let raw_doc = ann.document_id.as_str();
-        let att_key = raw_doc.rsplit("::").next().unwrap_or(raw_doc);
-        let Some(new_att) = att_map.get(att_key) else {
+        let Some(new_att) = att_map.get(&ann.document_id) else {
             counts.annotations_skipped += 1;
             continue;
         };
@@ -675,25 +794,19 @@ fn copy_attachments(
     let file_manager = LocalFileManager::new(attachments_dir)?;
 
     for planned in plan.attachments.iter_mut() {
-        let Some(src) = src_by_pkg_id.get(planned.source_package_id.as_str()) else {
-            counts.attachments_file_missing += 1;
-            planned.file_path.clear();
-            continue;
-        };
+        let src = src_by_pkg_id
+            .get(planned.source_package_id.as_str())
+            .ok_or_else(|| anyhow!("missing attachment record '{}'", planned.source_package_id))?;
         if src.file_name.is_empty()
             || src.file_name == "."
             || src.file_name == ".."
             || src.file_name.contains(['/', '\\'])
         {
-            counts.attachments_file_missing += 1;
-            planned.file_path.clear();
-            continue;
+            return Err(anyhow!("invalid attachment file name: {}", src.file_name));
         }
         let src_path = package_root.join("attachments").join(&src.file_name);
         if !src_path.is_file() {
-            counts.attachments_file_missing += 1;
-            planned.file_path.clear();
-            continue;
+            return Err(anyhow!("missing attachment file: {}", src.file_name));
         }
         let result = file_manager.upload_file_with_name(&src_path, &src.file_name)?;
         if result.final_name != src.file_name {

@@ -893,7 +893,7 @@ mod tests {
         );
         assert_eq!(
             item.publication.as_ref().unwrap().publication_type,
-            PublicationType::Unknown
+            PublicationType::Other
         );
         let data = item.bibtex_data.as_ref().unwrap();
         assert_eq!(data.entry_type.as_deref(), Some("myCustomType"));
@@ -907,7 +907,12 @@ mod tests {
         );
         assert_eq!(data.unknown_fields["x-Note"].value, "Keep Me");
 
-        assert!(BibTeXExporter.export_to_string(&[item], false).is_err());
+        assert!(
+            BibTeXExporter
+                .export_to_string(&[item], false)
+                .unwrap()
+                .starts_with("@misc{")
+        );
     }
 
     #[test]

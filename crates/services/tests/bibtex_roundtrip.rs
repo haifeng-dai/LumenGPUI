@@ -134,17 +134,14 @@ fn bibtex_round_trip_through_reopened_database() {
     assert!(
         BibTeXExporter
             .export_to_string(std::slice::from_ref(unknown), false)
-            .is_err()
+            .unwrap()
+            .starts_with("@misc{")
     );
     assert_eq!(
         unknown.bibtex_data.as_ref().unwrap().unknown_fields["customField"].value,
         "Other value"
     );
-    saved.retain(|item| {
-        item.publication.as_ref().is_some_and(|publication| {
-            publication.publication_type != models::PublicationType::Unknown
-        })
-    });
+    saved.retain(|item| item.title != "Custom");
     let output = BibTeXExporter.export_to_string(&saved, false).unwrap();
     let reparsed = BibTeXParser::parse(&output).unwrap();
     assert_eq!(reparsed.len(), 13);

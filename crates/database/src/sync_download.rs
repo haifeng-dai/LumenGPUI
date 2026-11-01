@@ -907,12 +907,8 @@ pub(crate) fn validate_bibtex_value(value: &JsonValue) -> Result<(), &'static st
 }
 
 /// 两种写入共用字段映射；SQL 只生成一次，预编译语句由 SQLite 连接缓存。
-fn upsert_sql(
-    entity: SyncEntityType,
-    dirty_guard: bool,
-    legacy_type: bool,
-) -> rusqlite::Result<&'static str> {
-    static SQL: LazyLock<Vec<(SyncEntityType, [String; 4])>> = LazyLock::new(|| {
+fn upsert_sql(entity: SyncEntityType, dirty_guard: bool) -> rusqlite::Result<&'static str> {
+    static SQL: LazyLock<Vec<(SyncEntityType, [String; 2])>> = LazyLock::new(|| {
         SyncEntityType::ALL
             .into_iter()
             .map(|entity| {
@@ -942,19 +938,13 @@ fn upsert_sql(
                     .join(",");
                 let sql = format!("INSERT INTO `{table}` ({fields}) VALUES ({placeholders}) ON CONFLICT ({keys}) DO UPDATE SET {updates}");
                 let guarded = format!("{sql} WHERE `is_dirty` = 0");
-                let legacy = if entity == SyncEntityType::Literature {
-                    format!("INSERT INTO `{table}` ({fields},`type`) VALUES ({placeholders},'other') ON CONFLICT ({keys}) DO UPDATE SET {updates}")
-                } else {
-                    sql.clone()
-                };
-                let legacy_guarded = format!("{legacy} WHERE `is_dirty` = 0");
-                (entity, [sql, guarded, legacy, legacy_guarded])
+                (entity, [sql, guarded])
             })
             .collect()
     });
     SQL.iter()
         .find(|(mapped, _)| *mapped == entity)
-        .map(|(_, sql)| sql[usize::from(dirty_guard) + 2 * usize::from(legacy_type)].as_str())
+        .map(|(_, sql)| sql[usize::from(dirty_guard)].as_str())
         .ok_or(rusqlite::Error::InvalidQuery)
 }
 
@@ -977,13 +967,7 @@ fn upsert_remote_record(
         .iter()
         .map(|name| json_value(canon_obj.get(*name)))
         .chain([Value::Integer(0), Value::Integer(record.version)]);
-    let legacy_type = record.entity_type == SyncEntityType::Literature
-        && tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('literatures') WHERE name='type')",
-            [],
-            |row| row.get::<_, bool>(0),
-        )?;
-    tx.prepare_cached(upsert_sql(record.entity_type, dirty_guard, legacy_type)?)?
+    tx.prepare_cached(upsert_sql(record.entity_type, dirty_guard)?)?
         .execute(rusqlite::params_from_iter(values))
 }
 
@@ -1537,29 +1521,6 @@ mod tests {
         let restored: models::BibtexData =
             serde_json::from_str(result.payload["bibtex_data"].as_str().unwrap()).unwrap();
         assert_eq!(restored, bibtex);
-        destination
-            .with_conn(|conn| {
-                conn.execute(
-                    "ALTER TABLE literatures ADD COLUMN type TEXT NOT NULL DEFAULT 'other'",
-                    [],
-                )?;
-                conn.execute("UPDATE literatures SET type='thesis' WHERE id=?1", [id])?;
-                Ok(())
-            })
-            .unwrap();
-        destination
-            .apply_remote_download_atomically(std::slice::from_ref(&record), |_, _| {
-                DownloadAction::Apply
-            })
-            .unwrap();
-        let historical: String = destination
-            .with_conn(|conn| {
-                conn.query_row("SELECT type FROM literatures WHERE id=?1", [id], |row| {
-                    row.get(0)
-                })
-            })
-            .unwrap();
-        assert_eq!(historical, "thesis");
         let mut invalid = record;
         invalid.payload["bibtex_data"] = serde_json::json!("{invalid");
         assert!(

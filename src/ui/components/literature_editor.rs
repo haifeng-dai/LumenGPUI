@@ -29,7 +29,7 @@ fn publication_type_token(literature: &Literature) -> String {
         .publication
         .as_ref()
         .map(|publication| publication.publication_type.to_string())
-        .unwrap_or_else(|| "unspecified".into())
+        .unwrap_or_else(|| PublicationType::Other.to_string())
 }
 
 fn bibtex_field<'a>(literature: &'a Literature, name: &str) -> &'a str {
@@ -336,52 +336,36 @@ impl LiteratureEditor {
         let journal_text = self.journal_input.read(cx).text().to_string();
         let journal_text = journal_text.trim().to_owned();
         let abbreviation_text = self.abbreviation_input.read(cx).text().to_string();
-        if self.selected_publication_type != "unspecified" {
-            let existing_type = lit.publication.as_ref().map(|p| p.publication_type);
-            let pub_type = if publication_type_token(&self.literature)
-                == self.selected_publication_type
-                && existing_type.is_some()
-            {
-                existing_type
-            } else {
-                self.selected_publication_type
-                    .parse::<PublicationType>()
-                    .ok()
-                    .or(existing_type)
-            };
-            if let Some(pub_type) = pub_type {
-                let old_abbreviation = lit
-                    .publication
-                    .as_ref()
-                    .and_then(|p| p.abbreviation.clone())
-                    .filter(|a| !a.trim().is_empty());
-                let mut new_pub = lit
-                    .publication
-                    .as_ref()
-                    .filter(|publication| publication.name == journal_text)
-                    .cloned()
-                    .unwrap_or_else(|| create_publication(journal_text, pub_type));
-                new_pub.publication_type = pub_type;
-                // 用户手动填写的缩写优先；留空则保留原有值；均无则由保存时的自动填充兜底
-                let same_publication = lit
-                    .publication
-                    .as_ref()
-                    .is_some_and(|publication| publication.id == new_pub.id);
-                if !abbreviation_text.trim().is_empty()
-                    && (same_publication
-                        || old_abbreviation.as_deref() != Some(abbreviation_text.as_str()))
-                {
-                    new_pub.abbreviation_override =
-                        old_abbreviation.as_deref() != Some(abbreviation_text.as_str());
-                    new_pub.abbreviation = Some(abbreviation_text);
-                } else if same_publication {
-                    new_pub.abbreviation = old_abbreviation;
-                }
-                lit.publication = Some(new_pub);
-            }
-        } else if publication_type_token(&self.literature) != self.selected_publication_type {
-            lit.publication = None;
+        let pub_type = self
+            .selected_publication_type
+            .parse::<PublicationType>()
+            .unwrap_or(PublicationType::Other);
+        let old_abbreviation = lit
+            .publication
+            .as_ref()
+            .and_then(|p| p.abbreviation.clone())
+            .filter(|a| !a.trim().is_empty());
+        let mut new_pub = lit
+            .publication
+            .as_ref()
+            .filter(|publication| publication.name == journal_text)
+            .cloned()
+            .unwrap_or_else(|| create_publication(journal_text, pub_type));
+        new_pub.publication_type = pub_type;
+        let same_publication = lit
+            .publication
+            .as_ref()
+            .is_some_and(|publication| publication.id == new_pub.id);
+        if !abbreviation_text.trim().is_empty()
+            && (same_publication || old_abbreviation.as_deref() != Some(abbreviation_text.as_str()))
+        {
+            new_pub.abbreviation_override =
+                old_abbreviation.as_deref() != Some(abbreviation_text.as_str());
+            new_pub.abbreviation = Some(abbreviation_text);
+        } else if same_publication {
+            new_pub.abbreviation = old_abbreviation;
         }
+        lit.publication = Some(new_pub);
         let optional_text = |value: String| (!value.trim().is_empty()).then_some(value);
         lit.volume = optional_text(self.volume_input.read(cx).text().to_string());
         lit.issue = optional_text(self.issue_input.read(cx).text().to_string());
@@ -489,7 +473,7 @@ impl LiteratureEditor {
             .selected_publication_type
             .parse::<PublicationType>()
             .ok()
-            .and_then(|kind| kind.bibtex_entry_type())
+            .map(|kind| kind.bibtex_entry_type())
             .unwrap_or("")
             .to_owned();
         let filled =
@@ -688,11 +672,10 @@ impl Render for LiteratureEditor {
                                     )
                                     .child({
                                         let lang = self.app.current_language();
-                                        let mut type_options: Vec<(SharedString, SharedString)> = PublicationType::ALL
+                                        let type_options: Vec<(SharedString, SharedString)> = PublicationType::ALL
                                             .into_iter()
                                             .map(|kind| (kind.to_string().into(), i18n::literature_type::publication_type_label(kind, lang).into()))
                                             .collect();
-                                        type_options.push(("unspecified".into(), t(I18nKey::Uncategorized, lang).into()));
                                         let current: SharedString =
                                             self.selected_publication_type.clone().into();
                                         let weak = cx.entity().downgrade();
@@ -892,11 +875,11 @@ mod tests {
     #[test]
     fn type_token_uses_publication_instead_of_source_type() {
         let mut literature = create_literature("work", "Title");
-        assert_eq!(publication_type_token(&literature), "unspecified");
+        assert_eq!(publication_type_token(&literature), "other");
         let mut data = models::BibtexData::from_legacy_type("thesis");
         data.entry_type = Some("mastersthesis".into());
         literature.bibtex_data = Some(data);
-        assert_eq!(publication_type_token(&literature), "unspecified");
+        assert_eq!(publication_type_token(&literature), "other");
         literature.bibtex_data.as_mut().unwrap().entry_type = Some("customType".into());
         literature.publication = Some(create_publication("", PublicationType::PhdThesis));
         assert_eq!(publication_type_token(&literature), "phd_thesis");

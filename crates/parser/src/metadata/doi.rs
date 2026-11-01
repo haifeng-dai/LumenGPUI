@@ -70,8 +70,8 @@ impl DoiParser {
             "proceedings" => PublicationType::Proceedings,
             "posted-content" => PublicationType::Preprint,
             "report" => PublicationType::TechnicalReport,
-            "dissertation" => PublicationType::Unknown,
-            _ => PublicationType::Unknown,
+            "dissertation" => PublicationType::Other,
+            _ => PublicationType::Other,
         };
 
         let mut lit = create_literature(Uuid::new_v4().to_string(), title);

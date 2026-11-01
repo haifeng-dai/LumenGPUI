@@ -39,7 +39,7 @@ fn fixture(root: &Path) -> (PathBuf, models::Literature) {
 }
 
 #[test]
-fn v3_package_round_trips_bibtex_and_v2_remains_readable() {
+fn current_package_round_trips_bibtex_and_rejects_v2() {
     let root = std::env::temp_dir().join(format!("lumen-bibtex-package-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
     let (package, original) = fixture(&root);
@@ -82,10 +82,7 @@ fn v3_package_round_trips_bibtex_and_v2_remains_readable() {
         .unwrap();
     let publication = standalone.publication.as_ref().unwrap();
     assert!(publication.name.is_empty());
-    assert_eq!(
-        publication.publication_type,
-        models::PublicationType::Journal
-    );
+    assert_eq!(publication.publication_type, models::PublicationType::Other);
     assert_eq!(
         standalone.bibtex_data.unwrap().fields["note"],
         "Independent"
@@ -111,27 +108,7 @@ fn v3_package_round_trips_bibtex_and_v2_remains_readable() {
         serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
     manifest["format_version"] = 2.into();
     fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-    let literature_path = package.join("library/literatures.json");
-    let mut rows: serde_json::Value =
-        serde_json::from_slice(&fs::read(&literature_path).unwrap()).unwrap();
-    for row in rows.as_array_mut().unwrap() {
-        row.as_object_mut().unwrap().remove("bibtex_data");
-    }
-    fs::write(&literature_path, serde_json::to_vec(&rows).unwrap()).unwrap();
-    let legacy = Database::new(":memory:").unwrap();
-    let imported = import_library(&legacy, &root.join("legacy-attachments"), &package, "").unwrap();
-    assert_eq!(imported.imported_literature_ids.len(), 2);
-    let old = legacy.get_literature(&original.id).unwrap().unwrap();
-    assert!(old.bibtex_data.as_ref().unwrap().source.is_none());
-    assert_eq!(old.authors.len(), 2);
-    import_library(&dest, &attachments, &package, "").unwrap();
-    assert_eq!(
-        dest.get_literature(&original.id)
-            .unwrap()
-            .unwrap()
-            .bibtex_data,
-        original.bibtex_data
-    );
+    assert!(import_library(&dest, &attachments, &package, "").is_err());
     fs::remove_dir_all(root).unwrap();
 }
 
