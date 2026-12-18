@@ -53,6 +53,32 @@ impl LocalStateManager {
             [],
         )?;
 
+        let has_offset_x = {
+            let mut stmt = conn.prepare("PRAGMA table_info(pdf_state)")?;
+            let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            names.filter_map(Result::ok).any(|name| name == "offset_x")
+        };
+        if !has_offset_x {
+            conn.execute(
+                "ALTER TABLE pdf_state ADD COLUMN offset_x REAL NOT NULL DEFAULT 0.0",
+                [],
+            )?;
+        }
+
+        let has_offset_unit = {
+            let mut stmt = conn.prepare("PRAGMA table_info(pdf_state)")?;
+            let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            names
+                .filter_map(Result::ok)
+                .any(|name| name == "offset_in_rems")
+        };
+        if !has_offset_unit {
+            conn.execute(
+                "ALTER TABLE pdf_state ADD COLUMN offset_in_rems INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS chat_sessions (
                 id TEXT PRIMARY KEY,
@@ -160,6 +186,19 @@ impl LocalStateManager {
         state.window_state = window_state;
         debug!("本地状态管理: UI 状态加载完成");
         Ok(state)
+    }
+
+    /// 按键读取 PDF 页面背景色模式：缺键返回 Ok(None)，数据库错误原样上抛。
+    /// 启动路径只需要这一项，不必经 load_all 加载全量状态。
+    pub fn load_pdf_page_color_mode(&self) -> Result<Option<String>> {
+        let conn = Connection::open(&self.db_path)?;
+        let mut stmt =
+            conn.prepare("SELECT value FROM ui_state WHERE key = 'pdf_page_color_mode'")?;
+        let mut rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        match rows.next() {
+            Some(value) => Ok(Some(value?)),
+            None => Ok(None),
+        }
     }
 
     /// 将内存中的状态保存到数据库
@@ -378,6 +417,76 @@ impl LocalStateManager {
                 Ok(None)
             }
         }
+    }
+
+    /// Load reading progress for one PDF without applying global viewer settings.
+    pub fn get_pdf_reading_state(
+        &self,
+        id: &str,
+    ) -> Result<Option<models::local_state::PdfReadingState>> {
+        let conn = Connection::open(&self.db_path)?;
+        let mut stmt = conn.prepare(
+            "SELECT page_index, zoom_level, offset_y, last_read_at, offset_x, fit_to_width, offset_in_rems FROM pdf_state WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query(params![id])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+
+        Ok(Some(models::local_state::PdfReadingState {
+            page_index: u16::try_from(row.get::<_, i64>(0)?).unwrap_or(0),
+            fit_to_width: row.get::<_, i32>(5)? != 0,
+            offset_in_rems: row.get::<_, i32>(6)? != 0 || !id.starts_with("pdf:"),
+            zoom_level: row.get(1)?,
+            offset_y: row.get(2)?,
+            offset_x: row.get(4)?,
+            last_read_at: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+        }))
+    }
+
+    /// Save page and zoom for one PDF while preserving any other state columns.
+    pub fn save_pdf_reading_state(
+        &self,
+        id: &str,
+        path: &str,
+        state: models::local_state::PdfReadingState,
+    ) -> Result<()> {
+        let conn = Connection::open(&self.db_path)?;
+        let last_read_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        conn.execute(
+            "INSERT INTO pdf_state (
+                id, path, page_index, zoom_level, offset_y, fit_to_width,
+                is_left_sidebar_open, is_right_sidebar_open,
+                left_sidebar_width, right_sidebar_width, last_read_at,
+                auto_translate, offset_x, offset_in_rems
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?8, 0, 0, 240.0, 300.0, ?6, 1, ?7, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+                path = excluded.path,
+                page_index = excluded.page_index,
+                zoom_level = excluded.zoom_level,
+                offset_y = excluded.offset_y,
+                fit_to_width = excluded.fit_to_width,
+                offset_x = excluded.offset_x,
+                offset_in_rems = excluded.offset_in_rems,
+                last_read_at = excluded.last_read_at",
+            params![
+                id,
+                path,
+                state.page_index,
+                state.zoom_level,
+                state.offset_y,
+                last_read_at as i64,
+                state.offset_x,
+                i32::from(state.fit_to_width),
+                i32::from(state.offset_in_rems)
+            ],
+        )?;
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]

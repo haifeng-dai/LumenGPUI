@@ -1,17 +1,17 @@
 ; Lumen Windows 安装程序脚本 (Inno Setup)
 ; 下载 Inno Setup: https://jrsoftware.org/isdl.php
 
-#define MyAppName "Lumen"
+#define MyAppName "LumenGPUI"
 #ifndef MyAppVersion
   #define MyAppVersion "0.1.6"
 #endif
 #define MyAppPublisher "Lumen Team"
 #define MyAppURL "https://github.com/LumenLib/Lumen"
-#define MyAppExeName "lumen.exe"
+#define MyAppExeName "lumen-gpui.exe"
 
 [Setup]
 ; 应用基本信息
-AppId={{A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D}
+AppId={{B7F4C2D9-6E8A-4B3C-9D1E-2F5A7C8B9E04}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
@@ -24,7 +24,7 @@ DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 ; LicenseFile=LICENSE
 OutputDir=..\..\dist
-OutputBaseFilename=Lumen-{#MyAppVersion}-Windows-x64-Setup
+OutputBaseFilename=LumenGPUI-{#MyAppVersion}-Windows-x64-Setup
 SetupIconFile=..\..\assets\app_icon.ico
 Compression=lzma2
 SolidCompression=yes

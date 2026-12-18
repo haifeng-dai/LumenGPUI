@@ -20,7 +20,7 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 sha2 = { workspace = true }
 file = { workspace = true }
 unicode-normalization = { workspace = true }
-translate = { workspace = true }
+pdf_translation = { workspace = true }
 i18n = { workspace = true }
 directories = "6"
 mupdf = "0.8.0"

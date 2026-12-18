@@ -31,12 +31,12 @@ pub use attachment::Attachment;
 pub use author::Author;
 pub use citation::Citation;
 pub use config::{
-    AppConfig, DatabaseConfig, GoogleDriveConfig, PdfViewerConfig, ProxyConfig, TranslationConfig,
-    UiConfig, WebDavConfig,
+    AiBackendEntry, AppConfig, DatabaseConfig, GoogleDriveConfig, PdfViewerConfig, ProxyConfig,
+    TranslationConfig, UiConfig, WebDavConfig,
 };
 pub use duplicate_candidate::DuplicateCandidate;
 pub use feed::{Feed, FeedItem, FeedType};
-pub use fetch::FetchSource;
+pub use fetch::{FetchSource, LiteratureFetchSource};
 pub use folder::{Folder, FolderType};
 pub use library_export::{
     AnnotationExportRaw, AnnotationExportRow, AttachmentExportRaw, AttachmentExportRow,
@@ -53,7 +53,7 @@ pub use literature::{
     BibtexUnknownField, Literature, LiteratureType, ReadingStatus,
 };
 pub use literature_note::LiteratureNote;
-pub use local_state::{AppUiState, PdfState, WindowState};
+pub use local_state::{AppUiState, PdfReadingState, PdfState, WindowState};
 pub use publication::{Publication, PublicationType};
 pub use search_query::{AdvancedSearchQuery, SearchField};
 pub use sync::SyncEntityType;

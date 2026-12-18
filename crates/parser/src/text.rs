@@ -505,6 +505,25 @@ pub fn clean_optional_page_range(text: Option<&str>) -> Option<String> {
     text.map(clean_page_range).filter(|s| !s.is_empty())
 }
 
+/// Format a list of authors into a standard comma-separated full-name string.
+pub fn format_author_names(authors: &[models::Author]) -> String {
+    authors
+        .iter()
+        .map(|a| {
+            let first = a.first_name.trim();
+            let last = a.last_name.trim();
+            if first.is_empty() {
+                last.to_owned()
+            } else if last.is_empty() {
+                first.to_owned()
+            } else {
+                format!("{first} {last}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -701,5 +720,20 @@ mod tests {
     #[test]
     fn test_clean_publication_name_empty() {
         assert_eq!(clean_publication_name(""), "");
+    }
+
+    #[test]
+    fn test_format_author_names() {
+        use models::constructors::create_author;
+
+        let authors = vec![
+            create_author("Turing", "Alan"),
+            create_author("Church", "Alonzo"),
+        ];
+        assert_eq!(
+            super::format_author_names(&authors),
+            "Alan Turing, Alonzo Church"
+        );
+        assert_eq!(super::format_author_names(&[]), "");
     }
 }

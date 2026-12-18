@@ -14,7 +14,6 @@ use gpui_component::{
 use i18n::{I18nKey, t};
 use services::app::MainApp;
 use std::sync::Arc;
-use translate;
 
 use super::{SettingsWindow, lang};
 
@@ -277,7 +276,7 @@ impl SettingsWindow {
                                                             move |_, _, cx| {
                                                                 if let Some(this) = weak.upgrade() {
                                                                     this.update(cx, |t, cx| {
-                                                                        let new_entry = translate::AiBackendEntry {
+                                                                        let new_entry = ai::AiBackendEntry {
                                                                             name: t.ai_edit_name_input.read(cx).text().to_string(),
                                                                             kind: t.ai_edit_kind_value.to_string(),
                                                                             api_key: t.ai_edit_api_key_input.read(cx).text().to_string(),

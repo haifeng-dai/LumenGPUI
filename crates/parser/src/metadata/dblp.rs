@@ -1,57 +1,24 @@
-use crate::{MetadataParser, USER_AGENT, normalize, text};
-use anyhow::{Result, anyhow};
-use log::{debug, error, info};
+use crate::{normalize, text};
+use anyhow::Result;
+use log::{debug, info};
 use models::constructors::*;
 use models::{Literature, PublicationType};
-use reqwest::Client;
 use serde_json::Value;
 use urlencoding::encode;
 use uuid::Uuid;
 
 pub struct DblpParser;
 
-impl MetadataParser for DblpParser {
-    fn source_id(&self) -> &'static str {
-        "DBLP"
-    }
-
-    async fn parse(&self, input: &str) -> Result<Vec<Literature>> {
-        Self::search(input).await
-    }
-}
-
 impl DblpParser {
-    /// 通过 DBLP API 搜索文献
-    pub async fn search(query: &str) -> Result<Vec<Literature>> {
-        info!("解析器: [DBLP] 正在搜索: '{query}'");
-        let client = Client::new();
-        let url = format!(
+    pub fn search_url(query: &str) -> String {
+        format!(
             "https://dblp.org/search/publ/api?q={}&format=json&h=20",
             encode(query)
-        );
-        debug!("解析器: [DBLP] 请求 URL: {url}");
+        )
+    }
 
-        let response = client
-            .get(&url)
-            .header("User-Agent", USER_AGENT)
-            .send()
-            .await?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let err_body = response
-                .text()
-                .await
-                .unwrap_or_else(|_| "无法读取响应体".to_string());
-            error!(
-                "解析器: [DBLP] 搜索失败，状态码: {}, 错误响应内容 (前1000字): {}",
-                status,
-                err_body.chars().take(1000).collect::<String>()
-            );
-            return Err(anyhow!("DBLP 搜索失败，状态码: {}", status));
-        }
-
-        let raw = response.text().await?;
+    /// 解析 DBLP API 返回的 JSON 响应
+    pub fn parse_search_response(raw: &str) -> Result<Vec<Literature>> {
         debug!(
             "解析器: [DBLP] 原始响应 body (前500字): {}",
             raw.chars().take(500).collect::<String>()

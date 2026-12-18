@@ -2,9 +2,9 @@
 set -e
 
 # 配置信息
-APP_NAME="Lumen"
-BINARY_NAME="lumen"
-BUNDLE_ID="com.haifeng.lumen"
+APP_NAME="LumenGPUI"
+BINARY_NAME="lumen-gpui"
+BUNDLE_ID="com.haifeng.lumen-gpui"
 VERSION=$(grep '^version =' Cargo.toml | head -1 | cut -d '"' -f 2)
 OUTPUT_DIR="dist"
 

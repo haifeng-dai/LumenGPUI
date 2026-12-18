@@ -10,7 +10,6 @@ use gpui_component::{
 use i18n::{I18nKey, t};
 use services::app::MainApp;
 use std::sync::Arc;
-use translate;
 
 use super::{SettingsWindow, lang};
 
@@ -30,7 +29,7 @@ impl SettingsWindow {
                 .cloned()
                 .unwrap_or_default();
             drop(keys);
-            let entries: Vec<translate::AiBackendEntry> =
+            let entries: Vec<ai::AiBackendEntry> =
                 serde_json::from_str(&json).unwrap_or_default();
             let opts = entries
                 .iter()

@@ -1,9 +1,9 @@
 $ErrorActionPreference = "Stop"
-$AppName = "Lumen"
+$AppName = "LumenGPUI"
 $Version = (Select-String '^version = "(.+)"' Cargo.toml).Matches[0].Groups[1].Value
 $OutputDir = "dist"
 
-Write-Host "`n=== Lumen Windows Build Tool ===" -ForegroundColor Cyan
+Write-Host "`n=== LumenGPUI Windows Build Tool ===" -ForegroundColor Cyan
 Write-Host "Version: $Version`n" -ForegroundColor Cyan
 
 # Step 1: Clean output directory
@@ -27,7 +27,7 @@ $zipPath = "$OutputDir\$AppName-$Version-Windows-x64-Portable.zip"
 
 Remove-Item -Recurse -Force $portableDir -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Path $portableDir -Force | Out-Null
-Copy-Item "target\release\lumen.exe" $portableDir
+Copy-Item "target\release\lumen-gpui.exe" $portableDir
 Write-Host "  Creating portable ZIP..." -ForegroundColor Gray
 
 $7z = Get-Command "7z" -ErrorAction SilentlyContinue

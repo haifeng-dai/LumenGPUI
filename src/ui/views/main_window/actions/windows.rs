@@ -42,7 +42,7 @@ impl super::super::MainWindow {
         cx.notify();
 
         let this_weak = cx.entity().downgrade();
-        let result = cx.open_window(
+        let open_task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: None,
@@ -87,11 +87,19 @@ impl super::super::MainWindow {
             },
         );
 
-        if let Err(e) = result {
-            error!("MODAL: 窗口创建失败分支 (重复): {e}");
-            self.active_popup_count = self.active_popup_count.saturating_sub(1);
-            cx.notify();
-        }
+        cx.spawn(move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                if let Err(e) = open_task.await {
+                    error!("MODAL: 窗口创建失败分支 (重复): {e}");
+                    let _ = this.update(&mut cx, |this, cx| {
+                        this.active_popup_count = this.active_popup_count.saturating_sub(1);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn handle_empty_trash(&mut self, cx: &mut Context<Self>) {

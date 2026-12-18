@@ -251,3 +251,38 @@ mod tests {
         assert_eq!(item.arxiv_id.as_deref(), Some("2401.01234"));
     }
 }
+
+/// Helper to extract arXiv ID from a literature item.
+pub fn extract_arxiv_id(lit: &models::Literature) -> Option<String> {
+    if let Some(id) = lit.arxiv_id.as_ref().filter(|id| !id.trim().is_empty()) {
+        return Some(id.trim().to_string());
+    }
+    // Also check if DOI has arXiv prefix: 10.48550/arXiv.XXXX.XXXXX
+    if let Some(doi) = lit.doi.as_ref() {
+        if doi.starts_with("10.48550/arXiv.") {
+            return Some(doi.replace("10.48550/arXiv.", "").trim().to_string());
+        }
+    }
+    // Check if URL contains arxiv.org
+    if let Some(url) = lit.url.as_ref() {
+        if let Some(pos) = url.find("arxiv.org/abs/") {
+            let part = &url[pos + "arxiv.org/abs/".len()..];
+            let id = part.split(['/', '?', '#']).next().unwrap_or(part).trim();
+            if !id.is_empty() {
+                return Some(id.to_string());
+            }
+        } else if let Some(pos) = url.find("arxiv.org/pdf/") {
+            let part = &url[pos + "arxiv.org/pdf/".len()..];
+            let id = part
+                .trim_end_matches(".pdf")
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or(part)
+                .trim();
+            if !id.is_empty() {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}

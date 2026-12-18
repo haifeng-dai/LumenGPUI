@@ -8,11 +8,11 @@ use services::config::get_app_root_dir;
 pub(crate) fn notify_running_instance() -> bool {
     use std::os::unix::net::UnixDatagram;
 
-    let sock_path = get_app_root_dir().join("lumen.sock");
+    let sock_path = get_app_root_dir().join("lumen-gpui.sock");
     if let Ok(socket) = UnixDatagram::unbound() {
         if socket.connect(&sock_path).is_ok() {
             if socket.send(b"activate").is_ok() {
-                info!("已有 Lumen 实例在运行，已通知其激活窗口");
+                info!("已有 LumenGPUI 实例在运行，已通知其激活窗口");
                 return true;
             }
         } else if sock_path.exists() {
@@ -28,7 +28,7 @@ pub(crate) fn notify_running_instance() -> bool {
 pub(crate) fn start_socket_listener(tx: std::sync::mpsc::Sender<()>) {
     use std::os::unix::net::UnixDatagram;
 
-    let sock_path = get_app_root_dir().join("lumen.sock");
+    let sock_path = get_app_root_dir().join("lumen-gpui.sock");
     // 移除可能的旧 socket 文件
     let _ = std::fs::remove_file(&sock_path);
 
@@ -54,7 +54,7 @@ pub(crate) fn set_mac_app_name() {
     use std::ffi::CString;
     unsafe {
         let info: *mut Object = msg_send![class!(NSProcessInfo), processInfo];
-        let name = CString::new("Lumen").expect("app name contains no nul byte");
+        let name = CString::new("LumenGPUI").expect("app name contains no nul byte");
         let ns_string: *mut Object =
             msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
         let _: () = msg_send![info, setProcessName: ns_string];

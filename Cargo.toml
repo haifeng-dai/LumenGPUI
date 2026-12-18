@@ -1,5 +1,5 @@
 [package]
-name = "lumen"
+name = "lumen-gpui"
 version = "0.2.8"
 edition = "2024"
 description = "A modern literature manager built with GPUI"
@@ -16,7 +16,7 @@ database = { path = "crates/database" }
 services = { path = "crates/services" }
 parser = { path = "crates/parser" }
 i18n = { path = "crates/i18n" }
-translate = { path = "crates/translate" }
+pdf_translation = { path = "crates/pdf_translation" }
 ai = { path = "crates/ai" }
 file = { path = "crates/file" }
 components = { path = "crates/components" }
@@ -24,10 +24,10 @@ latex = { path = "crates/latex" }
 anyhow = "1.0.100"
 chrono = "0.4"
 futures-util = "0.3"
-gpui = { package = "gpui-pre", version = "=0.3.10" }
-gpui-component = { git = "https://github.com/longbridge/gpui-kit" }
-gpui-kit-assets = { git = "https://github.com/longbridge/gpui-kit" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
+gpui = "=0.3.0"
+gpui-component = "1.0"
+gpui-kit-assets = "1.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
 log = "0.4.29"
 quick-xml = "0.42"
 reqwest = { version = "0.13.1", default-features = false }
@@ -46,7 +46,7 @@ database = { workspace = true }
 services = { workspace = true }
 parser = { workspace = true }
 i18n = { workspace = true, features = ["gpui"] }
-translate = { workspace = true }
+pdf_translation = { workspace = true }
 ai = { workspace = true }
 components = { workspace = true }
 latex = { workspace = true }

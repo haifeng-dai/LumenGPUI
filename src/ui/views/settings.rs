@@ -30,7 +30,6 @@ use log::info;
 use models::config::AppConfig;
 use services::app::MainApp;
 use std::sync::Arc;
-use translate;
 
 /// 设置页面分类
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -62,7 +61,7 @@ pub struct SettingsWindow {
     db_tested_config: Option<models::config::DatabaseConfig>,
 
     // AI Backends state
-    ai_entries: Vec<translate::AiBackendEntry>,
+    ai_entries: Vec<ai::AiBackendEntry>,
     ai_edit_target: Option<usize>,
     ai_adding_new: bool,
     ai_edit_name_input: Entity<InputState>,
@@ -267,7 +266,7 @@ impl SettingsWindow {
             }
         }));
 
-        let ai_entries: Vec<translate::AiBackendEntry> = initial_local_state
+        let ai_entries: Vec<ai::AiBackendEntry> = initial_local_state
             .translation_keys
             .get("ai.entries")
             .and_then(|s| serde_json::from_str(s).ok())

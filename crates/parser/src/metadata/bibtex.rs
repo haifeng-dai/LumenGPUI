@@ -21,10 +21,6 @@ static ARXIV_ID_REGEX: LazyLock<Regex> =
 pub struct BibTeXParser;
 
 impl MetadataParser for BibTeXParser {
-    fn source_id(&self) -> &'static str {
-        "BibTeX"
-    }
-
     async fn parse(&self, input: &str) -> Result<Vec<Literature>> {
         Self::parse(input)
     }

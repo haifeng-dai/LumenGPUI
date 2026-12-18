@@ -130,7 +130,7 @@ impl PdfReaderDelegate for AppPdfDelegate {
     }
 
     fn get_translation_engines(&self) -> Vec<String> {
-        translate::ENGINES
+        pdf_translation::ENGINES
             .iter()
             .map(|e| e.id.to_string())
             .collect()
@@ -400,8 +400,9 @@ impl PdfReaderDelegate for AppPdfDelegate {
                     "[chat_stream] found entry: kind={}, model={}",
                     entry.kind, entry.model
                 );
-                let kind = ai::BackendKind::from_str(&entry.kind);
-                let config = entry.to_config();
+                let kind = ai::BackendKind::from_str(&entry.kind)
+                    .ok_or_else(|| format!("不支持的 AI 后端类型: {}", entry.kind))?;
+                let config = ai::AiConfig::from(entry);
 
                 let service = ai::AiService::new(kind, &config);
 
@@ -446,6 +447,7 @@ impl PdfReaderDelegate for AppPdfDelegate {
                                     file_name,
                                     mime_type,
                                     extracted_text,
+                                    content_bytes: None,
                                 }
                             })
                             .collect();

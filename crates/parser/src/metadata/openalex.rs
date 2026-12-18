@@ -1,58 +1,54 @@
-use crate::{MetadataParser, USER_AGENT, normalize, text};
+use crate::{normalize, text};
 use anyhow::{Result, anyhow};
 use log::{debug, error, info};
 use models::constructors::*;
 use models::{Literature, PublicationType};
-use reqwest::Client;
 use serde_json::Value;
 use urlencoding::encode;
 
 pub struct OpenAlexParser;
 
-impl MetadataParser for OpenAlexParser {
-    fn source_id(&self) -> &'static str {
-        "OpenAlex"
-    }
-
-    async fn parse(&self, input: &str) -> Result<Vec<Literature>> {
-        // Default limit to 20 for general search via trait interface
-        Self::search(input, 20).await
-    }
-}
-
 impl OpenAlexParser {
-    /// Search works by query string
-    pub async fn search(query: &str, limit: usize) -> Result<Vec<Literature>> {
-        info!("解析器: [OpenAlex] 正在通过标题搜索文献: '{query}' (限制 {limit} 条)");
-        let client = Client::new();
+    pub fn search_url(query: &str, limit: usize) -> String {
         let safe_query = encode(query);
-        let url = format!(
+        format!(
             "https://api.openalex.org/works?search={}&per_page={}",
             safe_query,
             limit.min(100)
-        );
-        debug!("解析器: [OpenAlex] 请求 URL: {url}");
+        )
+    }
 
-        let response = client
-            .get(&url)
-            .header("User-Agent", USER_AGENT)
-            .send()
-            .await?;
-
-        if !response.status().is_success() {
-            error!("解析器: [OpenAlex] 搜索失败，状态码: {}", response.status());
-            return Err(anyhow!(
-                "OpenAlex search failed with status: {}",
-                response.status()
-            ));
+    pub fn normalize_doi(doi: &str) -> &str {
+        let doi = doi.trim();
+        for prefix in [
+            "https://doi.org/",
+            "https://dx.doi.org/",
+            "http://dx.doi.org/",
+            "http://doi.org/",
+            "doi:",
+        ] {
+            if doi
+                .get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+            {
+                return doi[prefix.len()..].trim();
+            }
         }
+        doi
+    }
 
-        let raw = response.text().await?;
+    pub fn resolve_url(doi: &str) -> String {
+        let encoded_doi = encode(Self::normalize_doi(doi));
+        format!("https://api.openalex.org/works/https://doi.org/{encoded_doi}")
+    }
+
+    /// Parse OpenAlex search response JSON
+    pub fn parse_search_response(raw: &str) -> Result<Vec<Literature>> {
         debug!(
             "解析器: [OpenAlex] 搜索原始响应 body (前500字): {}",
             raw.chars().take(500).collect::<String>()
         );
-        let json: Value = serde_json::from_str(&raw)?;
+        let json: Value = serde_json::from_str(raw)?;
         debug!("解析器: [OpenAlex] 成功解析搜索响应 JSON");
         let results = json["results"].as_array().ok_or_else(|| {
             error!("解析器: [OpenAlex] 响应格式无效，找不到 results 数组");
@@ -77,44 +73,13 @@ impl OpenAlexParser {
         Ok(literatures)
     }
 
-    /// Resolve a DOI using `OpenAlex`
-    pub async fn resolve(doi: &str) -> Result<Literature> {
-        let clean_doi = doi
-            .trim()
-            .strip_prefix("https://doi.org/")
-            .or_else(|| doi.trim().strip_prefix("http://dx.doi.org/"))
-            .or_else(|| doi.trim().strip_prefix("http://doi.org/"))
-            .or_else(|| doi.trim().strip_prefix("doi:"))
-            .unwrap_or(doi.trim());
-        info!("解析器: [OpenAlex] 正在通过 DOI 精准匹配文献: {clean_doi}");
-        let encoded_doi = encode(clean_doi);
-        let url = format!("https://api.openalex.org/works/https://doi.org/{encoded_doi}");
-        debug!("解析器: [OpenAlex] 精准匹配 URL: {url}");
-
-        let client = Client::new();
-        let response = client
-            .get(&url)
-            .header("User-Agent", USER_AGENT)
-            .send()
-            .await?;
-
-        if !response.status().is_success() {
-            error!(
-                "解析器: [OpenAlex] DOI 匹配失败，状态码: {}",
-                response.status()
-            );
-            return Err(anyhow!(
-                "OpenAlex DOI lookup failed with status: {}",
-                response.status()
-            ));
-        }
-
-        let raw = response.text().await?;
+    /// Parse OpenAlex single-work response JSON
+    pub fn parse_work_response(raw: &str) -> Result<Literature> {
         debug!(
             "解析器: [OpenAlex] DOI 匹配原始响应 body (前500字): {}",
             raw.chars().take(500).collect::<String>()
         );
-        let json: Value = serde_json::from_str(&raw)?;
+        let json: Value = serde_json::from_str(raw)?;
         debug!("解析器: [OpenAlex] 成功解析精准匹配响应 JSON");
         let result = Self::parse_work(&json).ok_or_else(|| {
             error!("解析器: [OpenAlex] 解析响应数据失败，未找到文献信息");
@@ -311,6 +276,23 @@ impl OpenAlexParser {
 mod tests {
     use super::OpenAlexParser;
     use models::PublicationType;
+
+    #[test]
+    fn doi_resolution_normalizes_prefix_and_encodes_reserved_characters() {
+        assert_eq!(
+            OpenAlexParser::normalize_doi(" HTTPS://DX.DOI.ORG/ 10.1234/AbC "),
+            "10.1234/AbC"
+        );
+        assert_eq!(
+            OpenAlexParser::normalize_doi(" DOI: 10.1234/test "),
+            "10.1234/test"
+        );
+        assert_eq!(OpenAlexParser::normalize_doi("文献"), "文献");
+        assert_eq!(
+            OpenAlexParser::resolve_url("https://doi.org/10.1234/a?b#c"),
+            "https://api.openalex.org/works/https://doi.org/10.1234%2Fa%3Fb%23c"
+        );
+    }
 
     #[test]
     fn openalex_types_map_directly_to_publication_types_without_fallback_guessing() {

@@ -17,5 +17,6 @@ pub use sqlite::{
     Database, DatabaseSyncSummary, LocalSyncState, SyncConflict, SyncEntityKey, SyncEntityType,
     canonical_key, decode_relation_key,
 };
+pub use state::LocalStateManager;
 pub use sync_download::{DownloadApplyOutcome, RemoteRecord};
 pub use sync_upload::{LocalDirtyRecord, UploadConfirmation};

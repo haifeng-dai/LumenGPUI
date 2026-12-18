@@ -1,5 +1,4 @@
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -18,6 +17,7 @@ pub struct AttachmentInfo {
     pub file_name: String,
     pub mime_type: Option<String>,
     pub extracted_text: Option<String>,
+    pub content_bytes: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -62,14 +62,37 @@ pub enum BackendKind {
 }
 
 impl BackendKind {
+    /// The kinds the settings UI offers, in the order shown. The string is the
+    /// value persisted in `AiBackendEntry.kind`.
+    pub const ALL: [(&'static str, Self); 4] = [
+        ("OpenAI", Self::OpenAI),
+        ("Claude", Self::Claude),
+        ("Ollama", Self::Ollama),
+        ("SiliconFlow", Self::SiliconFlow),
+    ];
+
+    /// `None` for an unknown kind. Callers must surface a bad configuration
+    /// instead of silently talking to the wrong provider.
     #[allow(clippy::should_implement_trait)]
-    pub fn from_str(s: &str) -> Self {
+    pub fn from_str(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
-            "openai" => Self::OpenAI,
-            "ollama" => Self::Ollama,
-            "claude" => Self::Claude,
-            "siliconflow" => Self::SiliconFlow,
-            _ => Self::OpenAI,
+            "openai" => Some(Self::OpenAI),
+            "ollama" => Some(Self::Ollama),
+            "claude" => Some(Self::Claude),
+            "siliconflow" => Some(Self::SiliconFlow),
+            _ => None,
+        }
+    }
+
+    /// Recommended `(api_base, model)` for a freshly added backend. The base
+    /// is the prefix each backend appends its own endpoint to
+    /// (`/chat/completions`, `/v1/messages`, `/api/chat`).
+    pub fn defaults(self) -> (&'static str, &'static str) {
+        match self {
+            Self::OpenAI => ("https://api.openai.com/v1", "gpt-4o-mini"),
+            Self::Claude => ("https://api.anthropic.com", "claude-3-5-sonnet-latest"),
+            Self::Ollama => ("http://localhost:11434", "llama3.2"),
+            Self::SiliconFlow => ("https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3"),
         }
     }
 }
@@ -85,60 +108,49 @@ pub struct AiConfig {
     pub enable_thinking: bool,
 }
 
-impl Default for AiConfig {
-    fn default() -> Self {
+pub use models::AiBackendEntry;
+
+impl From<&AiBackendEntry> for AiConfig {
+    fn from(entry: &AiBackendEntry) -> Self {
         Self {
-            api_key: String::new(),
-            api_base: "https://api.openai.com/v1".to_string(),
-            model: "gpt-4o-mini".to_string(),
-            temperature: 0.3,
-            max_tokens: 4096,
-            context_window: 128000,
-            enable_thinking: false,
+            api_key: entry.api_key.clone(),
+            api_base: entry.api_base.clone(),
+            model: entry.model.clone(),
+            temperature: entry.temperature,
+            max_tokens: entry.max_tokens,
+            context_window: entry.context_window,
+            enable_thinking: entry.enable_thinking,
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AiBackendEntry {
-    pub name: String,
-    pub kind: String,
-    pub api_base: String,
-    pub api_key: String,
-    pub model: String,
-    pub temperature: f32,
-    pub max_tokens: u32,
-    #[serde(default = "default_context_window")]
-    pub context_window: u32,
-    #[serde(default = "default_compression_strategy")]
-    pub compression_strategy: String,
-    #[serde(default = "default_enable_thinking")]
-    pub enable_thinking: bool,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn default_context_window() -> u32 {
-    128000
-}
+    #[test]
+    fn ai_backend_entry_legacy_json_deserializes_and_converts_to_config() {
+        let legacy_json = r#"{
+            "name": "MyOpenAI",
+            "kind": "OpenAI",
+            "api_base": "https://api.openai.com/v1",
+            "api_key": "sk-test",
+            "model": "gpt-4o-mini"
+        }"#;
+        let entry: AiBackendEntry = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(entry.name, "MyOpenAI");
+        assert_eq!(entry.context_window, 128000);
+        assert_eq!(entry.compression_strategy, "sliding_window");
+        assert!(!entry.enable_thinking);
 
-fn default_compression_strategy() -> String {
-    "sliding_window".into()
-}
-
-fn default_enable_thinking() -> bool {
-    false
-}
-
-impl AiBackendEntry {
-    pub fn to_config(&self) -> AiConfig {
-        AiConfig {
-            api_key: self.api_key.clone(),
-            api_base: self.api_base.clone(),
-            model: self.model.clone(),
-            temperature: self.temperature,
-            max_tokens: self.max_tokens,
-            context_window: self.context_window,
-            enable_thinking: self.enable_thinking,
-        }
+        let cfg = AiConfig::from(&entry);
+        assert_eq!(cfg.api_key, "sk-test");
+        assert_eq!(cfg.api_base, "https://api.openai.com/v1");
+        assert_eq!(cfg.model, "gpt-4o-mini");
+        assert_eq!(cfg.temperature, entry.temperature);
+        assert_eq!(cfg.max_tokens, entry.max_tokens);
+        assert_eq!(cfg.context_window, 128000);
+        assert!(!cfg.enable_thinking);
     }
 }
 

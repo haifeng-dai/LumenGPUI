@@ -1,17 +1,18 @@
 [package]
-name = "translate"
-version = "0.2.8"
+name = "pdf_translation"
+version = "0.3.1"
 edition = "2024"
-description = "Translation engine abstraction for Lumen"
 
 [dependencies]
-ai = { workspace = true }
 anyhow = { workspace = true }
+ai = { workspace = true }
 log = { workspace = true }
 md-5 = "0.11"
 reqwest = { workspace = true, features = ["json", "form", "rustls"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-sha2 = "0.11"
+sha2 = { workspace = true }
 urlencoding = { workspace = true }
-tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }

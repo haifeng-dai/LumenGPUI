@@ -15,7 +15,7 @@ use models::file_sync::WebDavSetupDirection;
 use models::sync::DatabaseSyncSummary;
 use parser::export::ExportManager;
 use std::sync::{Arc, Mutex};
-use translate::TranslationService;
+use pdf_translation::TranslationService;
 
 use super::MainApp;
 

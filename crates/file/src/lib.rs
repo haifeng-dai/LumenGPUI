@@ -2,6 +2,7 @@ pub mod backend;
 pub mod google_drive;
 pub mod landing;
 pub mod local;
+pub mod naming;
 pub mod noop;
 pub mod types;
 pub mod webdav;
@@ -10,7 +11,8 @@ pub use backend::{
     AttachmentBackend, DeleteObjectResult, RemoteObjectEntry, UpdateObjectResult,
     UploadObjectResult, validate_canonical_object_key, validate_canonical_uuid,
 };
-pub use local::LocalFileManager;
+pub use local::{LocalFileManager, write_bytes};
+pub use naming::{generate_literature_filename, sanitize_author_name, sanitize_filename};
 pub use types::{GoogleDriveConfig, WebDavConfig};
 
 use crate::google_drive::GoogleDriveBackend;

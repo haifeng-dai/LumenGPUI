@@ -12,7 +12,7 @@ use gpui_component::{
 use i18n::{I18nKey, t};
 use services::app::MainApp;
 use std::sync::Arc;
-use translate;
+use pdf_translation;
 
 use super::{SettingsWindow, config_str, lang};
 
@@ -65,7 +65,7 @@ impl SettingsWindow {
                 let app = app.clone();
                 SettingItem::render(move |_, window, cx| {
                     let engine = cx.global::<ConfigStore>().translation.engine.clone();
-                    let show = translate::ENGINES
+                    let show = pdf_translation::ENGINES
                         .iter()
                         .any(|e| e.id == engine && e.requires_keys.contains(&key_s));
                     if !show {
@@ -207,7 +207,7 @@ impl SettingsWindow {
                                         .cloned()
                                         .unwrap_or_default();
                                     drop(keys);
-                                    let entries: Vec<translate::AiBackendEntry> =
+                                    let entries: Vec<ai::AiBackendEntry> =
                                         serde_json::from_str(&json).unwrap_or_default();
                                     let opts = entries
                                         .iter()

@@ -14,6 +14,37 @@ type AuthorRelationTuple = (String, String, Option<i32>, bool, i32);
 type CommonRelationTuple = (String, String, bool, i32);
 
 impl Database {
+    /// Restore the existing soft-deleted rows, retaining the original best-effort semantics.
+    pub fn restore_literature_rows(db_path: &std::path::Path, id: &str) {
+        let now = chrono::Local::now().timestamp();
+        if let Ok(conn) = rusqlite::Connection::open(db_path) {
+            let _ = conn.execute(
+            "UPDATE literatures SET is_deleted = 0, is_dirty = 1, version = version + 1, updated_at = ?1 WHERE id = ?2",
+            rusqlite::params![now, id],
+        );
+            let _ = conn.execute(
+            "UPDATE attachments SET is_deleted = 0, is_dirty = 1, version = version + 1, updated_at = ?1 WHERE literature_id = ?2",
+            rusqlite::params![now, id],
+        );
+            let _ = conn.execute(
+            "UPDATE annotations SET is_deleted = 0, is_dirty = 1, version = version + 1, updated_at = ?1 WHERE document_id = ?2 OR document_id LIKE ?3",
+            rusqlite::params![now, id, format!("{id}::%")],
+        );
+            let _ = conn.execute(
+            "UPDATE literature_authors SET is_deleted = 0, is_dirty = 1, version = version + 1, updated_at = ?1 WHERE literature_id = ?2",
+            rusqlite::params![now, id],
+        );
+            let _ = conn.execute(
+            "UPDATE literature_tags SET is_deleted = 0, is_dirty = 1, version = version + 1, updated_at = ?1 WHERE literature_id = ?2",
+            rusqlite::params![now, id],
+        );
+            let _ = conn.execute(
+            "UPDATE literature_notes SET is_deleted = 0, is_dirty = 1, version = version + 1, updated_at = ?1 WHERE literature_id = ?2",
+            rusqlite::params![now, id],
+        );
+        }
+    }
+
     /// Load only the fields needed by duplicate detection, without expanding literature relations.
     pub fn get_duplicate_candidates(&self) -> Result<Vec<DuplicateCandidate>> {
         self.with_conn(|conn| {
@@ -28,17 +59,20 @@ impl Database {
                          AND lf.is_deleted = 0
                    )",
             )?;
-            statement
-                .query_map([models::ids::FOLDER_TRASH], |row| {
-                    Ok(DuplicateCandidate {
-                        id: row.get(0)?,
-                        title: row.get(1)?,
-                        doi: row.get(2)?,
-                        arxiv_id: row.get(3)?,
-                        url: row.get(4)?,
-                    })
-                })?
-                .collect()
+            let rows = statement.query_map([models::ids::FOLDER_TRASH], |row| {
+                Ok(DuplicateCandidate {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    doi: row.get(2)?,
+                    arxiv_id: row.get(3)?,
+                    url: row.get(4)?,
+                })
+            })?;
+            let mut candidates = Vec::new();
+            for r in rows {
+                candidates.push(r?);
+            }
+            Ok(candidates)
         })
     }
 
@@ -137,6 +171,22 @@ impl Database {
                 warn!("数据库: 更新阅读状态失败，未找到 ID 为 {id} 的记录");
             } else {
                 debug!("数据库: 文献阅读状态更新成功 (ID: {id})");
+            }
+            Ok(())
+        })
+    }
+
+    pub fn update_literature_rating(&self, id: &str, rating: i32) -> Result<()> {
+        debug!("数据库: 正在更新文献评分 (ID: {id}, rating: {rating})");
+        self.with_conn(|conn| {
+            let rows = conn.execute(
+                "UPDATE literatures SET rating = ?1, updated_at = ?2, is_dirty = 1, version = version + 1 WHERE id = ?3",
+                params![rating, Local::now().timestamp(), id],
+            )?;
+            if rows == 0 {
+                warn!("数据库: 更新评分失败，未找到 ID 为 {id} 的记录");
+            } else {
+                debug!("数据库: 文献评分更新成功 (ID: {id})");
             }
             Ok(())
         })
@@ -362,6 +412,18 @@ impl Database {
             let mut literatures = Vec::new();
             for lit in lit_iter { literatures.push(lit?); }
             debug!("数据库: 成功加载 {} 条文献记录", literatures.len());
+            Ok(literatures)
+        })
+    }
+
+    pub fn get_deleted_literatures(&self) -> Result<Vec<Literature>> {
+        debug!("数据库: 正在获取所有已删除的文献(回收站)");
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare("SELECT id, title, year, month, day, volume, issue, pages, abstract_text, doi, arxiv_id, url, rating, reading_status, is_dirty, is_deleted, version, created_at, updated_at, publication_id, bibtex_data FROM literatures WHERE is_deleted = 1 ORDER BY updated_at DESC")?;
+            let lit_iter = stmt.query_map([], |row| Self::map_literature_row(conn, row))?;
+            let mut literatures = Vec::new();
+            for lit in lit_iter { literatures.push(lit?); }
+            debug!("数据库: 成功加载 {} 条回收站文献记录", literatures.len());
             Ok(literatures)
         })
     }
@@ -615,11 +677,6 @@ impl Database {
                 })
             })?
             .collect::<Result<Vec<Attachment>>>()?;
-        info!(
-            "数据库: 文献 {} 加载了 {} 个附件",
-            id,
-            lit.attachments.len()
-        );
 
         Ok(lit)
     }

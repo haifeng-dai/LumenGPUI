@@ -961,6 +961,14 @@ fn upsert_remote_record(
         canon_obj.insert("etag".into(), JsonValue::Null);
         canon_obj.insert("hash".into(), JsonValue::Null);
     }
+    if record.entity_type == SyncEntityType::FeedItem
+        && let Some(JsonValue::String(value)) = canon_obj.get_mut("type")
+        && let Ok(kind) = crate::sqlite::parse_feed_item_type(value)
+    {
+        // Keep the same SQLite representation as a local subscription refresh.
+        *value = serde_json::to_string(&kind)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    }
     validate_remote_columns(record, batch_index, &canon_obj)?;
     let (_, _, columns) = columns(record.entity_type);
     let values = columns

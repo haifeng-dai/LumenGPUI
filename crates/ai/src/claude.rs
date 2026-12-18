@@ -71,7 +71,11 @@ impl ClaudeBackend {
                     "text": msg.content,
                 }));
                 for att in &msg.attachments {
-                    match std::fs::read(&att.file_path) {
+                    let bytes_result = match att.content_bytes.as_ref() {
+                        Some(bytes) => Ok(bytes.clone()),
+                        None => std::fs::read(&att.file_path),
+                    };
+                    match bytes_result {
                         Ok(bytes) => {
                             let encoded = base64::Engine::encode(
                                 &base64::engine::general_purpose::STANDARD,
@@ -383,4 +387,45 @@ async fn process_claude_sse(
     debug!("Claude SSE: 流结束, 共处理 {chunk_count} chunks");
     interceptor.finish();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{AiConfig, AttachmentInfo, ChatMessage};
+
+    #[test]
+    fn build_request_body_uses_prepared_bytes_and_skips_missing_files() {
+        let backend = ClaudeBackend::new(&AiConfig {
+            api_key: "test".into(),
+            api_base: "https://api.anthropic.com".into(),
+            model: "claude-3-5-sonnet-latest".into(),
+            temperature: 0.3,
+            max_tokens: 1024,
+            context_window: 128000,
+            enable_thinking: false,
+        });
+
+        let mut msg = ChatMessage::user("hello");
+        msg.attachments.push(AttachmentInfo {
+            file_path: "/nonexistent/a.pdf".into(),
+            file_name: "a.pdf".into(),
+            mime_type: None,
+            extracted_text: None,
+            content_bytes: Some(b"%PDF".to_vec()),
+        });
+        msg.attachments.push(AttachmentInfo {
+            file_path: "/nonexistent/missing.pdf".into(),
+            file_name: "missing.pdf".into(),
+            mime_type: Some("text/plain".into()),
+            extracted_text: None,
+            content_bytes: None,
+        });
+
+        let body = backend.build_request_body(&[msg], None, false);
+        let blocks = body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[1]["source"]["media_type"], "application/pdf");
+        assert_eq!(blocks[1]["source"]["data"], "JVBERg==");
+    }
 }

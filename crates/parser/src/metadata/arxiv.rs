@@ -1,10 +1,9 @@
-use crate::{MetadataParser, normalize, text};
+use crate::{normalize, text};
 use anyhow::{Result, anyhow};
 use log::{debug, error, info};
 use models::constructors::*;
 use models::{Literature, PublicationType};
 use quick_xml::de::from_str;
-use reqwest::Client;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -35,48 +34,18 @@ struct ArxivAuthor {
 
 pub struct ArxivParser;
 
-impl MetadataParser for ArxivParser {
-    fn source_id(&self) -> &'static str {
-        "arXiv"
-    }
-
-    async fn parse(&self, input: &str) -> Result<Vec<Literature>> {
-        let lit = Self::resolve(input).await?;
-        Ok(vec![lit])
-    }
-}
-
 impl ArxivParser {
-    pub async fn resolve(arxiv_id: &str) -> Result<Literature> {
-        let id = arxiv_id.trim().replace("arXiv:", "").replace("ArXiv:", "");
-        info!("解析器: [arXiv] 正在解析 ID: {id}");
+    pub fn normalize_id(arxiv_id: &str) -> String {
+        arxiv_id.trim().replace("arXiv:", "").replace("ArXiv:", "")
+    }
 
-        let url = format!("https://export.arxiv.org/api/query?id_list={id}");
-        debug!("解析器: [arXiv] 请求 URL: {url}");
+    pub fn query_url(arxiv_id: &str) -> String {
+        let id = Self::normalize_id(arxiv_id);
+        format!("https://export.arxiv.org/api/query?id_list={id}")
+    }
 
-        let client = Client::new();
-        let resp = client
-            .get(&url)
-            .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .send()
-            .await?;
-
-        let status = resp.status();
-        let text_content = resp.text().await?;
-
-        if !status.is_success() {
-            error!(
-                "解析器: [arXiv] 请求失败，状态码: {}, 响应: {}",
-                status, text_content
-            );
-            return Err(anyhow!("arXiv 请求失败，状态码: {status}"));
-        }
-
-        debug!(
-            "解析器: [arXiv] 响应状态码: {status}, 正文大小: {}, 前200字符: {}",
-            text_content.len(),
-            &text_content[..text_content.len().min(200)]
-        );
+    pub fn parse_feed_xml(arxiv_id: &str, text_content: &str) -> Result<Literature> {
+        let id = Self::normalize_id(arxiv_id);
         let feed: Feed = from_str(&text_content).map_err(|e| {
             error!(
                 "解析器: [arXiv] XML 解析失败: {e}, 响应体 (前500字符): {}",

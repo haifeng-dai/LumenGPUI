@@ -9,7 +9,19 @@ impl Database {
     pub fn add_citation(&self, source_id: &str, target_id: &str) -> Result<()> {
         debug!("数据库: 添加引用关联 ({source_id} -> {target_id})");
         let now = Local::now().timestamp();
-        self.with_conn(|conn| {
+        if source_id == target_id {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "self citation".into(),
+            ));
+        }
+        self.with_transaction(|conn| {
+            let active: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM literatures WHERE id IN (?1, ?2) AND is_deleted = 0",
+                [source_id, target_id], |row| row.get(0),
+            )?;
+            if active != 2 {
+                return Err(rusqlite::Error::QueryReturnedNoRows);
+            }
             // 检查是否存在
             let exists: bool = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM literature_citations WHERE source_id = ?1 AND target_id = ?2)",
@@ -19,12 +31,13 @@ impl Database {
 
             if exists {
                 // 如果存在，更新状态为未删除，并更新版本和时间
-                conn.execute(
+                let changed = conn.execute(
                     "UPDATE literature_citations
                      SET is_deleted = 0, version = version + 1, updated_at = ?3, is_dirty = 1
-                     WHERE source_id = ?1 AND target_id = ?2",
+                     WHERE source_id = ?1 AND target_id = ?2 AND is_deleted = 1",
                     params![source_id, target_id, now],
                 )?;
+                if changed == 0 { return Ok(()); }
             } else {
                 // 插入新记录
                 conn.execute(
@@ -52,13 +65,17 @@ impl Database {
     pub fn remove_citation(&self, source_id: &str, target_id: &str) -> Result<()> {
         debug!("数据库: 移除引用关联 ({source_id} -> {target_id})");
         let now = Local::now().timestamp();
-        self.with_conn(|conn| {
-            conn.execute(
+        self.with_transaction(|conn| {
+            let changed = conn.execute(
                 "UPDATE literature_citations
                  SET is_deleted = 1, version = version + 1, updated_at = ?3, is_dirty = 1
-                 WHERE source_id = ?1 AND target_id = ?2",
+                 WHERE source_id = ?1 AND target_id = ?2 AND is_deleted = 0",
                 params![source_id, target_id, now],
             )?;
+
+            if changed == 0 {
+                return Ok(());
+            }
 
             // 更新 source 和 target 文献的 version 和 updated_at，以触发 UI 刷新
             conn.execute(
@@ -212,5 +229,41 @@ impl Database {
 
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn citations_are_directed_idempotent_and_recover_after_removal() {
+        let db = Database::new(":memory:").unwrap();
+        for id in ["a", "b"] {
+            db.insert_literature(&models::create_literature(id, id))
+                .unwrap();
+        }
+        assert!(db.add_citation("a", "a").is_err());
+        assert!(db.add_citation("a", "missing").is_err());
+        db.add_citation("a", "b").unwrap();
+        let original = db.get_references("a").unwrap();
+        assert_eq!(original.len(), 1);
+        assert_eq!(original[0].target_id, "b");
+        assert_eq!(db.get_cited_by("b").unwrap()[0].source_id, "a");
+        db.add_citation("a", "b").unwrap();
+        assert_eq!(
+            db.get_references("a").unwrap()[0].version,
+            original[0].version
+        );
+        db.remove_citation("b", "a").unwrap();
+        assert_eq!(db.get_references("a").unwrap().len(), 1);
+        db.remove_citation("a", "b").unwrap();
+        assert!(db.get_references("a").unwrap().is_empty());
+        db.add_citation("a", "b").unwrap();
+        assert_eq!(
+            db.get_references("a").unwrap()[0].version,
+            original[0].version + 2
+        );
+        assert_eq!(db.get_dirty_citations().unwrap().len(), 1);
     }
 }

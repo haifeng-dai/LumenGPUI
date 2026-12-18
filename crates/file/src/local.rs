@@ -142,3 +142,34 @@ impl LocalFileManager {
         .map_err(|_| io::Error::other("回收站线程崩溃"))?
     }
 }
+
+/// Writes `contents` to `destination`, with the same semantics as `std::fs::write`.
+pub fn write_bytes<C: AsRef<[u8]>>(
+    destination: &std::path::Path,
+    contents: C,
+) -> Result<(), std::io::Error> {
+    std::fs::write(destination, contents)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_bytes_writes_overwrites_and_errors_on_missing_parent() {
+        let root = std::env::temp_dir().join(format!("lumen-file-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("sample.txt");
+
+        write_bytes(&target, b"first").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"first");
+
+        write_bytes(&target, b"second").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"second");
+
+        let missing_parent = root.join("missing").join("sample.txt");
+        assert!(write_bytes(&missing_parent, b"fail").is_err());
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+}

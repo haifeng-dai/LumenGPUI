@@ -11,10 +11,7 @@ pub use elsevier::ElsevierExporter;
 pub use ieee::IeeeExporter;
 
 use anyhow::Result;
-use log::info;
 use models::{Literature, Publication, PublicationType};
-use std::fs;
-use std::path::Path;
 
 /// 根据开关返回出版源的展示名：
 /// - 期刊（Journal）且开启缩写时，优先使用 `abbreviation`，为空则回退全名；
@@ -49,7 +46,6 @@ fn conference_display_name(name: &str) -> String {
 
 /// 导出器基础 Trait
 pub trait Exporter: Send + Sync {
-    fn format_name(&self) -> &str;
     fn export_to_string(&self, items: &[Literature], abbreviate_journal: bool) -> Result<String>;
 }
 
@@ -61,16 +57,6 @@ pub enum ExportFormat {
     Elsevier,
 }
 
-impl ExportFormat {
-    #[must_use]
-    pub fn extension(&self) -> &str {
-        match self {
-            ExportFormat::IEEE | ExportFormat::Elsevier => "txt",
-            ExportFormat::BibTeX => "bib",
-        }
-    }
-}
-
 /// 导出管理器
 pub struct ExportManager;
 
@@ -78,34 +64,6 @@ impl ExportManager {
     #[must_use]
     pub fn new() -> Self {
         Self
-    }
-
-    /// 执行导出操作
-    pub fn export(
-        &self,
-        format: ExportFormat,
-        items: &[Literature],
-        output_path: &Path,
-        abbreviate_journal: bool,
-    ) -> Result<()> {
-        let content = self.export_to_string(format, items, abbreviate_journal)?;
-        info!(
-            "导出: {}格式 -> {:?} ({} 篇文献)",
-            self.format_name(format),
-            output_path,
-            items.len()
-        );
-        fs::write(output_path, content)?;
-        Ok(())
-    }
-
-    /// 转换为格式化字符串
-    fn format_name(&self, format: ExportFormat) -> &str {
-        match format {
-            ExportFormat::IEEE => "IEEE",
-            ExportFormat::BibTeX => "BibTeX",
-            ExportFormat::Elsevier => "Elsevier",
-        }
     }
 
     pub fn export_to_string(
@@ -126,5 +84,84 @@ impl ExportManager {
 impl Default for ExportManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use models::{Publication, create_literature, create_publication};
+
+    fn journal(abbreviation: Option<&str>) -> Publication {
+        let mut publication =
+            create_publication("Journal of Applied Physics", PublicationType::Journal);
+        publication.abbreviation = abbreviation.map(str::to_owned);
+        publication
+    }
+
+    #[test]
+    fn journal_with_abbreviation_uses_it_when_enabled() {
+        let publication = journal(Some("J. Appl. Phys."));
+        assert_eq!(
+            publication_display_name(&publication, true),
+            "J. Appl. Phys."
+        );
+    }
+
+    #[test]
+    fn journal_without_abbreviation_falls_back_to_full_name() {
+        let missing = journal(None);
+        assert_eq!(
+            publication_display_name(&missing, true),
+            "Journal of Applied Physics"
+        );
+        let blank = journal(Some("   "));
+        assert_eq!(
+            publication_display_name(&blank, true),
+            "Journal of Applied Physics"
+        );
+    }
+
+    #[test]
+    fn journal_keeps_full_name_when_disabled() {
+        let publication = journal(Some("J. Appl. Phys."));
+        assert_eq!(
+            publication_display_name(&publication, false),
+            "Journal of Applied Physics"
+        );
+    }
+
+    #[test]
+    fn non_journal_types_keep_full_name_even_when_enabled() {
+        for pub_type in [
+            PublicationType::Conference,
+            PublicationType::Book,
+            PublicationType::BookChapter,
+        ] {
+            let mut publication = create_publication("Some Venue", pub_type);
+            publication.abbreviation = Some("Abbrev.".to_owned());
+            assert_eq!(
+                publication_display_name(&publication, true),
+                "Some Venue",
+                "{pub_type:?} must keep the full name"
+            );
+        }
+    }
+
+    #[test]
+    fn exporter_honours_abbreviate_flag_end_to_end() {
+        let mut literature = create_literature("lit-1", "A Study");
+        literature.publication = Some(journal(Some("J. Appl. Phys.")));
+
+        let abbreviated = ExportManager::new()
+            .export_to_string(ExportFormat::BibTeX, &[literature.clone()], true)
+            .unwrap();
+        assert!(abbreviated.contains("J. Appl. Phys."));
+        assert!(!abbreviated.contains("Journal of Applied Physics"));
+
+        let full = ExportManager::new()
+            .export_to_string(ExportFormat::BibTeX, &[literature], false)
+            .unwrap();
+        assert!(full.contains("Journal of Applied Physics"));
     }
 }

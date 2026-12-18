@@ -1,53 +1,32 @@
-use crate::{MetadataParser, USER_AGENT, normalize, text};
+use crate::{normalize, text};
 use anyhow::{Result, anyhow};
 use log::{debug, error, info};
 use models::constructors::*;
 use models::{Literature, PublicationType};
 use regex::Regex;
-use reqwest::Client;
 use serde_json::Value;
 use uuid::Uuid;
 
 pub struct DoiParser;
 
-impl MetadataParser for DoiParser {
-    fn source_id(&self) -> &'static str {
-        "DOI"
-    }
-
-    async fn parse(&self, input: &str) -> Result<Vec<Literature>> {
-        let lit = Self::resolve(input).await?;
-        Ok(vec![lit])
-    }
-}
-
 impl DoiParser {
-    /// 通过 Crossref API 获取 DOI 信息
-    pub async fn resolve(doi: &str) -> Result<Literature> {
-        let doi = doi
-            .trim()
+    pub fn normalize_doi(doi: &str) -> &str {
+        doi.trim()
             .strip_prefix("https://doi.org/")
             .or_else(|| doi.trim().strip_prefix("http://dx.doi.org/"))
             .or_else(|| doi.trim().strip_prefix("http://doi.org/"))
             .or_else(|| doi.trim().strip_prefix("doi:"))
-            .unwrap_or(doi.trim());
-        info!("解析器: [Crossref] 正在解析 DOI: {doi}");
-        let client = Client::new();
-        let url = format!("https://api.crossref.org/works/{doi}");
-        debug!("解析器: [Crossref] 请求 URL: {url}");
+            .unwrap_or(doi.trim())
+    }
 
-        let response = client
-            .get(&url)
-            .header("User-Agent", USER_AGENT)
-            .send()
-            .await?;
+    pub fn crossref_url(doi: &str) -> String {
+        let doi = Self::normalize_doi(doi);
+        format!("https://api.crossref.org/works/{doi}")
+    }
 
-        if !response.status().is_success() {
-            error!("解析器: [Crossref] 解析失败，状态码: {}", response.status());
-            return Err(anyhow!("DOI 解析失败，状态码: {}", response.status()));
-        }
-
-        let raw = response.text().await?;
+    /// 解析 Crossref API 返回的 JSON 响应
+    pub fn parse_crossref_response(doi: &str, raw: &str) -> Result<Literature> {
+        let doi = Self::normalize_doi(doi);
         debug!(
             "解析器: [Crossref] 原始响应 body (前500字): {}",
             raw.chars().take(500).collect::<String>()

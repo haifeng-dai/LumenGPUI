@@ -4,6 +4,25 @@ use models::Attachment;
 use rusqlite::{Connection, OptionalExtension, Result, params};
 use unicode_normalization::UnicodeNormalization;
 
+fn read_attachment(row: &rusqlite::Row<'_>) -> Result<Attachment> {
+    Ok(Attachment {
+        id: row.get(0)?,
+        literature_id: row.get(1)?,
+        file_path: row.get(2)?,
+        file_name: row.get(3)?,
+        file_size: row.get::<_, i64>(4)? as u64,
+        mime_type: row.get(5)?,
+        etag: row.get(6)?,
+        hash: row.get(7)?,
+        is_main: row.get(8)?,
+        is_dirty: row.get(9)?,
+        is_deleted: row.get(10)?,
+        version: row.get(11)?,
+        created_at: row.get(12)?,
+        updated_at: row.get(13)?,
+    })
+}
+
 impl Database {
     // --- Internal conn-based helpers ---
 
@@ -81,22 +100,7 @@ impl Database {
             conn.query_row(
                 "SELECT id, literature_id, file_path, file_name, file_size, mime_type, etag, hash, is_main, is_dirty, is_deleted, version, created_at, updated_at FROM attachments WHERE id = ?1 AND is_deleted = 0",
                 [id],
-                |row| Ok(Attachment {
-                    id: row.get(0)?,
-                    literature_id: row.get(1)?,
-                    file_path: row.get(2)?,
-                    file_name: row.get(3)?,
-                    file_size: row.get::<_, i64>(4)? as u64,
-                    mime_type: row.get(5)?,
-                    etag: row.get(6)?,
-                    hash: row.get(7)?,
-                    is_main: row.get(8)?,
-                    is_dirty: row.get(9)?,
-                    is_deleted: row.get(10)?,
-                    version: row.get(11)?,
-                    created_at: row.get(12)?,
-                    updated_at: row.get(13)?,
-                })
+                read_attachment
             ).optional()
         })
     }
@@ -106,24 +110,7 @@ impl Database {
         debug!("数据库: 正在获取所有附件（含已删除）");
         self.with_conn(|conn| {
             let mut stmt = conn.prepare("SELECT id, literature_id, file_path, file_name, file_size, mime_type, etag, hash, is_main, is_dirty, is_deleted, version, created_at, updated_at FROM attachments")?;
-            let att_iter = stmt.query_map([], |row| {
-                Ok(Attachment {
-                    id: row.get(0)?,
-                    literature_id: row.get(1)?,
-                    file_path: row.get(2)?,
-                    file_name: row.get(3)?,
-                    file_size: row.get::<_, i64>(4)? as u64,
-                    mime_type: row.get(5)?,
-                    etag: row.get(6)?,
-                    hash: row.get(7)?,
-                    is_main: row.get(8)?,
-                    is_dirty: row.get(9)?,
-                    is_deleted: row.get(10)?,
-                    version: row.get(11)?,
-                    created_at: row.get(12)?,
-                    updated_at: row.get(13)?,
-                })
-            })?;
+            let att_iter = stmt.query_map([], read_attachment)?;
 
             let mut attachments = Vec::new();
             for att in att_iter {
@@ -159,24 +146,7 @@ impl Database {
             let mut stmt = conn.prepare(
                 "SELECT id, literature_id, file_path, file_name, file_size, mime_type, etag, hash, is_main, is_dirty, is_deleted, version, created_at, updated_at FROM attachments WHERE is_dirty = 1"
             )?;
-            let iter = stmt.query_map([], |row| {
-                Ok(Attachment {
-                    id: row.get(0)?,
-                    literature_id: row.get(1)?,
-                    file_path: row.get(2)?,
-                    file_name: row.get(3)?,
-                    file_size: row.get::<_, i64>(4)? as u64,
-                    mime_type: row.get(5)?,
-                    etag: row.get(6)?,
-                    hash: row.get(7)?,
-                    is_main: row.get(8)?,
-                    is_dirty: row.get(9)?,
-                    is_deleted: row.get(10)?,
-                    version: row.get(11)?,
-                    created_at: row.get(12)?,
-                    updated_at: row.get(13)?,
-                })
-            })?;
+            let iter = stmt.query_map([], read_attachment)?;
             let items = iter.collect::<Result<Vec<_>>>()?;
             debug!("数据库: 成功获取 {} 条待同步附件记录", items.len());
             Ok(items)
@@ -195,22 +165,7 @@ impl Database {
             conn.query_row(
                 "SELECT id, literature_id, file_path, file_name, file_size, mime_type, etag, hash, is_main, is_dirty, is_deleted, version, created_at, updated_at FROM attachments WHERE file_path = ?1 AND is_deleted = 0",
                 [&normalized_path],
-                |row| Ok(Attachment {
-                    id: row.get(0)?,
-                    literature_id: row.get(1)?,
-                    file_path: row.get(2)?,
-                    file_name: row.get(3)?,
-                    file_size: row.get::<_, i64>(4)? as u64,
-                    mime_type: row.get(5)?,
-                    etag: row.get(6)?,
-                    hash: row.get(7)?,
-                    is_main: row.get(8)?,
-                    is_dirty: row.get(9)?,
-                    is_deleted: row.get(10)?,
-                    version: row.get(11)?,
-                    created_at: row.get(12)?,
-                    updated_at: row.get(13)?,
-                })
+                read_attachment
             ).optional()
         })
     }
@@ -218,40 +173,38 @@ impl Database {
     /// 合并附件：将源文献的附件迁移到目标文献
     pub fn merge_attachments(&self, source_id: &str, target_id: &str) -> Result<()> {
         info!("数据库: 正在合并附件 ({source_id} -> {target_id})");
-        self.with_conn(|conn| {
+        let affected = self.with_transaction(|tx| {
             let now = chrono::Local::now().timestamp();
 
             // Keep every explicitly retained UUID. A matching name/size is not proof of identical content.
-            let mut target_has_main: bool = conn.query_row(
+            let mut target_has_main: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM attachments WHERE literature_id = ?1 AND is_main = 1 AND is_deleted = 0)",
                 [target_id], |row| row.get(0))?;
             let source_atts = {
-                let mut stmt = conn.prepare("SELECT id, is_main FROM attachments WHERE literature_id = ?1 AND is_deleted = 0 ORDER BY id")?;
+                let mut stmt = tx.prepare("SELECT id, is_main FROM attachments WHERE literature_id = ?1 AND is_deleted = 0 ORDER BY id")?;
                 stmt.query_map([source_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)))?
                     .collect::<Result<Vec<_>>>()?
             };
+            let mut affected = 0;
             for (id, is_main) in source_atts {
                 let new_is_main = !target_has_main && is_main;
                 target_has_main |= new_is_main;
-                conn.execute(
+                tx.execute(
                     "UPDATE attachments SET literature_id = ?1, is_main = ?2, is_dirty = 1, version = version + 1, updated_at = ?3 WHERE id = ?4",
                     params![target_id, new_is_main, now, id],
                 )?;
+                affected += tx.execute(
+                    "UPDATE annotations SET document_id = ?1, is_dirty = 1, version = version + 1, updated_at = ?2 WHERE document_id = ?3",
+                    params![format!("{target_id}::{id}"), now, format!("{source_id}::{id}")],
+                )?;
             }
 
-            // 5. 迁移注释：将 document_id 从 "source_id::附件ID" 重写为 "target_id::附件ID"
-            let old_prefix = format!("{}::", source_id);
-            let new_prefix = format!("{}::", target_id);
-            let affected = conn.execute(
-                "UPDATE annotations SET document_id = REPLACE(document_id, ?1, ?2), is_dirty = 1, version = version + 1, updated_at = ?3 WHERE document_id LIKE ?4",
-                params![old_prefix, new_prefix, now, format!("{}%", old_prefix)],
-            )?;
-            if affected > 0 {
-                info!("数据库: 已迁移 {affected} 条注释 ({source_id} -> {target_id})");
-            }
-
-            Ok(())
-        })
+            Ok(affected)
+        })?;
+        if affected > 0 {
+            info!("数据库: 已迁移 {affected} 条注释 ({source_id} -> {target_id})");
+        }
+        Ok(())
     }
 }
 
@@ -404,6 +357,67 @@ mod merge_tests {
             db.insert_literature(lit).unwrap();
         }
         (a, b)
+    }
+
+    fn insert_annotation(db: &Database, document_id: &str) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO annotations (id, document_id, page, kind, color, created_at, updated_at) VALUES (?1, ?2, 0, 'Highlight', 'Yellow', 1, 1)",
+                params![id, document_id],
+            )
+        })
+        .unwrap();
+        id
+    }
+
+    #[test]
+    fn merge_preserves_annotations_on_soft_deleted_attachments() {
+        let db = Database::new(":memory:").unwrap();
+        let (target, source) = pair(&db);
+        let attachment = &source.attachments[0];
+        let old_document = format!("{}::{}", source.id, attachment.id);
+        let new_document = format!("{}::{}", target.id, attachment.id);
+        let annotation_id = insert_annotation(&db, &old_document);
+        db.delete_attachment(&attachment.id).unwrap();
+
+        db.merge_attachments(&source.id, &target.id).unwrap();
+
+        let stored = db.get_all_attachments_include_deleted().unwrap();
+        let deleted = stored.iter().find(|row| row.id == attachment.id).unwrap();
+        assert!(deleted.is_deleted);
+        assert_eq!(deleted.literature_id, source.id);
+        let annotations = db.load_annotations(&old_document).unwrap();
+        assert_eq!(annotations[0].id, annotation_id);
+        assert_eq!(annotations[0].version, 1);
+        assert!(db.load_annotations(&new_document).unwrap().is_empty());
+    }
+
+    #[test]
+    fn annotation_migration_failure_rolls_back_attachment_move() {
+        let db = Database::new(":memory:").unwrap();
+        let (target, source) = pair(&db);
+        let attachment = &source.attachments[0];
+        let old_document = format!("{}::{}", source.id, attachment.id);
+        let annotation_id = insert_annotation(&db, &old_document);
+        db.with_conn(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER reject_annotation_move BEFORE UPDATE OF document_id ON annotations
+                 BEGIN SELECT RAISE(ABORT, 'injected annotation move failure'); END;",
+            )
+        })
+        .unwrap();
+
+        assert!(db.merge_attachments(&source.id, &target.id).is_err());
+
+        let stored = db.get_literature(&source.id).unwrap().unwrap();
+        assert_eq!(stored.attachments[0].id, attachment.id);
+        assert_eq!(stored.attachments[0].version, attachment.version);
+        assert!(stored.attachments[0].is_main);
+        assert_eq!(
+            db.load_annotations(&old_document).unwrap()[0].id,
+            annotation_id
+        );
     }
 
     #[test]

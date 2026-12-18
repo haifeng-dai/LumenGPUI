@@ -140,6 +140,45 @@ pub struct DatabaseConfig {
     pub use_ssl: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiBackendEntry {
+    pub name: String,
+    pub kind: String,
+    pub api_base: String,
+    pub api_key: String,
+    pub model: String,
+    #[serde(default = "default_temperature")]
+    pub temperature: f32,
+    #[serde(default = "default_max_tokens")]
+    pub max_tokens: u32,
+    #[serde(default = "default_context_window")]
+    pub context_window: u32,
+    #[serde(default = "default_compression_strategy")]
+    pub compression_strategy: String,
+    #[serde(default = "default_enable_thinking")]
+    pub enable_thinking: bool,
+}
+
+fn default_temperature() -> f32 {
+    0.3
+}
+
+fn default_max_tokens() -> u32 {
+    4096
+}
+
+fn default_context_window() -> u32 {
+    128000
+}
+
+fn default_compression_strategy() -> String {
+    "sliding_window".to_string()
+}
+
+fn default_enable_thinking() -> bool {
+    false
+}
+
 impl AppConfig {
     /// 获取数据库目录 (即 `base_dir`)
     #[must_use]
@@ -162,7 +201,7 @@ impl AppConfig {
     /// 获取数据库文件的完整路径 (固定文件名)
     #[must_use]
     pub fn get_database_path(&self) -> PathBuf {
-        self.base_dir.join("lumen.db")
+        self.base_dir.join("lumen-gpui.db")
     }
 
     /// 获取当前运行的日志文件路径 (基于时间)

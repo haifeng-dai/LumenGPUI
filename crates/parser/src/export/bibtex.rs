@@ -253,10 +253,6 @@ impl BibTeXExporter {
 }
 
 impl Exporter for BibTeXExporter {
-    fn format_name(&self) -> &'static str {
-        "BibTeX"
-    }
-
     fn export_to_string(&self, items: &[Literature], abbreviate_journal: bool) -> Result<String> {
         let keys = citation_keys(items)?;
         let entries = items

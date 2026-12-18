@@ -26,8 +26,12 @@ impl AnnotationColor {
         }
     }
 
+    pub fn to_rgb_u32(&self) -> u32 {
+        u32::from_str_radix(&self.to_hex()[1..], 16).unwrap_or(0)
+    }
+
     pub fn to_hsla(&self) -> gpui::Hsla {
-        gpui::rgb(u32::from_str_radix(&self.to_hex()[1..], 16).unwrap_or(0)).into()
+        gpui::rgb(self.to_rgb_u32()).into()
     }
 }
 
@@ -38,7 +42,7 @@ pub enum AnnotationKind {
     Rectangle { x: f32, y: f32, w: f32, h: f32 },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextRange {
     #[serde(alias = "page")]
     pub start_page: u16,

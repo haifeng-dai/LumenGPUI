@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=LumenGPUI
+Comment=A modern literature manager built with GPUI
+Exec=lumen-gpui
+Icon=lumen-gpui
+Terminal=false
+Categories=Office;Education;Science;
+StartupWMClass=LumenGPUI
+MimeType=application/pdf;

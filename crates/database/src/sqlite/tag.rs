@@ -170,28 +170,37 @@ impl Database {
         })
     }
 
-    /// 重命名标签 (逻辑升级：支持同步与合并检测)
+    /// 兼容原有重命名行为：遇到同名标签时合并。
     pub fn update_tag_name(&self, id: &str, new_name: &str) -> Result<()> {
+        self.rename_tag_with_conflict_policy(id, new_name, true)
+    }
+
+    /// 原子重命名标签；当 `merge_on_conflict` 为 true 且存在同名活跃标签时在同一事务内合并
+    pub fn rename_tag_with_conflict_policy(
+        &self,
+        id: &str,
+        new_name: &str,
+        merge_on_conflict: bool,
+    ) -> Result<()> {
         info!("数据库: 准备重命名标签 (ID: {id}) 为 '{new_name}'");
         let now = Local::now().timestamp();
 
         self.with_transaction(|tx| {
-            // 1. 检查名称冲突
-            let conflict_id: Option<String> = tx
-                .query_row(
-                    "SELECT id FROM tags WHERE name = ?1 AND is_deleted = 0 AND id != ?2",
-                    [new_name, id],
-                    |row| row.get(0),
-                )
-                .optional()?;
+            if merge_on_conflict {
+                let conflict_id: Option<String> = tx
+                    .query_row(
+                        "SELECT id FROM tags WHERE name = ?1 AND is_deleted = 0 AND id != ?2",
+                        [new_name, id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
 
-            if let Some(target_id) = conflict_id {
-                info!("数据库: 重命名冲突，发现已存在名称为 '{new_name}' 的标签 (ID: {target_id}), 将触发合并");
-                // 如果名称已存在，触发合并逻辑
-                return self.merge_tags_internal(tx, id, &target_id);
+                if let Some(target_id) = conflict_id {
+                    info!("数据库: 重命名冲突，发现已存在名称为 '{new_name}' 的标签 (ID: {target_id}), 将触发合并");
+                    return self.merge_tags_internal(tx, id, &target_id);
+                }
             }
 
-            // 2. 直接更新
             tx.execute(
                 "UPDATE tags SET name = ?1, version = version + 1, updated_at = ?2, is_dirty = 1 WHERE id = ?3",
                 params![new_name, now, id],
@@ -199,6 +208,11 @@ impl Database {
             debug!("数据库: 标签 (ID: {id}) 重命名成功");
             Ok(())
         })
+    }
+
+    /// 在事务中合并两个标签
+    pub fn merge_tags(&self, source_id: &str, target_id: &str) -> Result<()> {
+        self.with_transaction(|tx| self.merge_tags_internal(tx, source_id, target_id))
     }
 
     /// 删除标签 (软删除)

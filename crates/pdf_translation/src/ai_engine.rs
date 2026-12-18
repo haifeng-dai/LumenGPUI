@@ -116,3 +116,15 @@ impl TranslationBackend for AiTranslateBackend {
         })
     }
 }
+
+pub struct UnconfiguredAiBackend;
+
+impl TranslationBackend for UnconfiguredAiBackend {
+    fn translate(
+        &self,
+        _text: &str,
+        _target_lang: &str,
+    ) -> Pin<Box<dyn Future<Output = Result<String>> + Send>> {
+        Box::pin(async { Err(anyhow!("请先在设置中添加并选择一个 AI 后端")) })
+    }
+}

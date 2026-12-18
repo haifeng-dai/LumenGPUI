@@ -9,7 +9,7 @@ use file::LocalFileManager;
 use models::config::AppConfig;
 use parser::export::ExportManager;
 use std::sync::{Arc, Mutex};
-use translate::TranslationService;
+use pdf_translation::TranslationService;
 
 mod core;
 mod data;

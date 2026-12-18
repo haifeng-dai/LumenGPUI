@@ -159,6 +159,22 @@ pub enum LiteratureType {
     Other,
 }
 
+impl LiteratureType {
+    #[must_use]
+    pub fn as_publication_type(&self) -> crate::PublicationType {
+        match self {
+            Self::Article => crate::PublicationType::Journal,
+            Self::Conference => crate::PublicationType::Conference,
+            Self::Book => crate::PublicationType::Book,
+            Self::Thesis => crate::PublicationType::Other,
+            Self::Preprint => crate::PublicationType::Preprint,
+            Self::TechnicalReport => crate::PublicationType::TechnicalReport,
+            Self::Webpage => crate::PublicationType::Webpage,
+            Self::Other => crate::PublicationType::Other,
+        }
+    }
+}
+
 impl BibtexData {
     pub fn set_publisher(&mut self, publisher: Option<String>) {
         self.fields

@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow};
 use log::{debug, error, info, warn};
 use models::Literature;
-use parser::{ArxivParser, BibTeXParser, DblpParser, DoiParser, MetadataParser, OpenAlexParser};
+use parser::{ArxivParser, BibTeXParser, DblpParser, DoiParser, OpenAlexParser};
 
 /// 解析管理模块
 ///
@@ -20,68 +20,63 @@ impl FetcherService {
         Self
     }
 
-    /// 通用解析入口
-    async fn fetch_internal(&self, source_id: &str, input: &str) -> Result<Vec<Literature>> {
-        debug!(
-            "解析管理: 调用 {source_id} 解析器，输入前60字符: '{}'",
-            input.chars().take(60).collect::<String>()
-        );
-        match source_id {
-            "DOI" => DoiParser.parse(input).await,
-            "arXiv" => ArxivParser.parse(input).await,
-            "DBLP" => DblpParser.parse(input).await,
-            "OpenAlex" => OpenAlexParser.parse(input).await,
-            "BibTeX" => Ok(BibTeXParser::parse(input)?),
-            _ => Err(anyhow!("未知的解析源: {source_id}")),
-        }
-    }
-
     pub async fn parse_doi(&self, doi: &str) -> Result<Literature> {
-        info!("解析管理: 正在通过 DOI 解析文献: {doi}");
-        // 使用通用接口
-        let result = self.fetch_internal("DOI", doi).await;
+        let normalized = DoiParser::normalize_doi(doi);
+        info!("解析管理: 正在通过 DOI 解析文献: {normalized}");
+        let url = DoiParser::crossref_url(doi);
+        debug!("解析器: [Crossref] 请求 URL: {url}");
 
-        match result {
-            Ok(mut lits) => {
-                if let Some(lit) = lits.pop() {
-                    info!("解析管理: DOI 解析成功: '{}'", lit.title);
-                    Ok(lit)
-                } else {
-                    debug!("解析管理: DOI 解析返回空结果");
-                    Err(anyhow!("DOI 解析未返回结果"))
-                }
-            }
-            Err(e) => {
-                error!("解析管理: DOI 解析失败 ({doi}): {e}");
-                Err(e)
-            }
+        let response = reqwest::Client::new()
+            .get(&url)
+            .header("User-Agent", parser::USER_AGENT)
+            .send()
+            .await?;
+
+        if !response.status().is_success() {
+            error!(
+                "解析器: [Crossref] 解析失败，状态码: {}",
+                response.status()
+            );
+            return Err(anyhow!("DOI 解析失败，状态码: {}", response.status()));
         }
+
+        let raw = response.text().await?;
+        let lit = DoiParser::parse_crossref_response(doi, &raw)?;
+        info!("解析管理: DOI 解析成功: '{}'", lit.title);
+        Ok(lit)
     }
 
     /// 从 arXiv ID 解析文献信息
     pub async fn parse_arxiv(&self, arxiv_id: &str) -> Result<Literature> {
-        info!("解析管理: 正在通过 arXiv ID 解析文献: {arxiv_id}");
-        let result = self.fetch_internal("arXiv", arxiv_id).await;
+        let id = ArxivParser::normalize_id(arxiv_id);
+        info!("解析管理: 正在通过 arXiv ID 解析文献: {id}");
+        let url = ArxivParser::query_url(arxiv_id);
+        debug!("解析器: [arXiv] 请求 URL: {url}");
 
-        match result {
-            Ok(mut lits) => {
-                if let Some(lit) = lits.pop() {
-                    info!("解析管理: arXiv 解析成功: '{}'", lit.title);
-                    Ok(lit)
-                } else {
-                    Err(anyhow!("arXiv 解析未返回结果"))
-                }
-            }
-            Err(e) => {
-                error!("解析管理: arXiv 解析失败 ({arxiv_id}): {e}");
-                Err(e)
-            }
+        let resp = reqwest::Client::new()
+            .get(&url)
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            )
+            .send()
+            .await?;
+
+        let status = resp.status();
+        let text_content = resp.text().await?;
+
+        if !status.is_success() {
+            error!("解析器: [arXiv] 请求失败，状态码: {status}, 响应: {text_content}");
+            return Err(anyhow!("arXiv 请求失败，状态码: {status}"));
         }
+
+        let lit = ArxivParser::parse_feed_xml(arxiv_id, &text_content)?;
+        info!("解析管理: arXiv 解析成功: '{}'", lit.title);
+        Ok(lit)
     }
 
     /// 解析 BibTeX 文本内容
     pub fn parse_bibtex(&self, content: &str) -> Result<Vec<Literature>> {
-        // 暂时保留原来的静态调用方式以兼容现有同步签名
         info!("解析管理: 正在解析 BibTeX 内容 (长度: {})", content.len());
         let result = BibTeXParser::parse(content);
         match &result {
@@ -94,39 +89,94 @@ impl FetcherService {
     /// 从 DBLP 搜索文献
     pub async fn search_dblp(&self, query: &str) -> Result<Vec<Literature>> {
         info!("解析管理: 正在 DBLP 搜索: '{query}'");
-        let result = self.fetch_internal("DBLP", query).await;
+        let url = DblpParser::search_url(query);
+        debug!("解析器: [DBLP] 请求 URL: {url}");
 
-        match &result {
-            Ok(lits) => info!("解析管理: DBLP 搜索完成，获取到 {} 个结果", lits.len()),
-            Err(e) => error!("解析管理: DBLP 搜索失败: {e}"),
+        let response = reqwest::Client::new()
+            .get(&url)
+            .header("User-Agent", parser::USER_AGENT)
+            .send()
+            .await?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let err_body = response
+                .text()
+                .await
+                .unwrap_or_else(|_| "无法读取响应体".to_string());
+            error!(
+                "解析器: [DBLP] 搜索失败，状态码: {status}, 错误响应内容 (前1000字): {}",
+                err_body.chars().take(1000).collect::<String>()
+            );
+            return Err(anyhow!("DBLP 搜索失败，状态码: {status}"));
         }
-        result
+
+        let raw = response.text().await?;
+        let lits = DblpParser::parse_search_response(&raw)?;
+        info!("解析管理: DBLP 搜索完成，获取到 {} 个结果", lits.len());
+        Ok(lits)
     }
 
     /// 从 `OpenAlex` 搜索文献
     pub async fn search_openalex(&self, query: &str, limit: usize) -> Result<Vec<Literature>> {
         info!("解析管理: 正在 OpenAlex 搜索: '{query}' (限制: {limit})");
-        // 注意：Trait 接口不支持 limit 参数，如果需要高级控制，
-        // 仍需直接调用 OpenAlexParser::search，或者将 limit 编码进 query 字符串（如 query|limit）
-        // 为了保持现有功能，这里暂时直接调用静态方法
-        let result = OpenAlexParser::search(query, limit).await;
+        let url = OpenAlexParser::search_url(query, limit);
+        debug!("解析器: [OpenAlex] 请求 URL: {url}");
 
-        match &result {
-            Ok(lits) => info!("解析管理: OpenAlex 搜索完成，获取到 {} 个结果", lits.len()),
-            Err(e) => error!("解析管理: OpenAlex 搜索失败: {e}"),
+        let response = reqwest::Client::new()
+            .get(&url)
+            .header("User-Agent", parser::USER_AGENT)
+            .send()
+            .await?;
+
+        if !response.status().is_success() {
+            error!(
+                "解析器: [OpenAlex] 搜索失败，状态码: {}",
+                response.status()
+            );
+            return Err(anyhow!(
+                "OpenAlex search failed with status: {}",
+                response.status()
+            ));
         }
-        result
+
+        let raw = response.text().await?;
+        let lits = OpenAlexParser::parse_search_response(&raw)?;
+        info!("解析管理: OpenAlex 搜索完成，获取到 {} 个结果", lits.len());
+        Ok(lits)
     }
 
-    /// 通过 `OpenAlex` 解析 DOI
+    /// 通过 `OpenAlex` 解析 DOI（校验返回的 DOI 与请求一致）
     pub async fn parse_openalex(&self, doi: &str) -> Result<Literature> {
         info!("解析管理: 正在通过 OpenAlex 解析 DOI: {doi}");
-        let result = OpenAlexParser::resolve(doi).await;
-        match &result {
-            Ok(lit) => info!("解析管理: OpenAlex 解析成功: '{}'", lit.title),
-            Err(e) => error!("解析管理: OpenAlex 解析失败 ({doi}): {e}"),
+        let url = OpenAlexParser::resolve_url(doi);
+        let response = reqwest::Client::new()
+            .get(&url)
+            .header("User-Agent", parser::USER_AGENT)
+            .send()
+            .await?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            error!("解析管理: OpenAlex 解析失败 ({doi}): 状态码 {status}");
+            return Err(anyhow!("OpenAlex DOI request failed with status: {status}"));
         }
-        result
+
+        let raw = response.text().await?;
+        let work = OpenAlexParser::parse_work_response(&raw)?;
+        let expected = OpenAlexParser::normalize_doi(doi);
+        let matches = work
+            .doi
+            .as_deref()
+            .map(OpenAlexParser::normalize_doi)
+            .is_some_and(|actual| !actual.is_empty() && actual.eq_ignore_ascii_case(expected));
+        if !matches {
+            return Err(anyhow!(
+                "OpenAlex returned a work without the requested DOI"
+            ));
+        }
+        info!("解析管理: OpenAlex 解析成功: '{}'", work.title);
+        Ok(work)
     }
 
     /// 搜索 DBLP 并返回最佳匹配结果
@@ -142,7 +192,6 @@ impl FetcherService {
     /// 搜索 `OpenAlex` 并返回最佳匹配结果
     pub async fn resolve_openalex_best_match(&self, title: &str) -> Result<Literature> {
         info!("解析管理: 正在获取 OpenAlex 最佳匹配: '{title}'");
-        // 保持原有的 limit=5 逻辑
         let results = self.search_openalex(title, 5).await?;
         results.into_iter().next().ok_or_else(|| {
             warn!("解析管理: OpenAlex 搜索 '{title}' 未找到匹配结果");
@@ -152,8 +201,12 @@ impl FetcherService {
 
     /// 通过 `OpenAlex` 自动解析文献：有 DOI 优先精准匹配，否则回退标题搜索
     pub async fn resolve_openalex_auto(&self, lit: &Literature) -> Result<Option<Literature>> {
-        if let Some(doi) = lit.doi.as_ref().filter(|d| !d.trim().is_empty()) {
-            self.parse_openalex(doi.trim()).await.map(Some)
+        if let Some(doi) = lit
+            .doi
+            .as_deref()
+            .filter(|d| !OpenAlexParser::normalize_doi(d).is_empty())
+        {
+            self.parse_openalex(doi).await.map(Some)
         } else if !lit.title.is_empty() {
             self.resolve_openalex_best_match(&lit.title).await.map(Some)
         } else {

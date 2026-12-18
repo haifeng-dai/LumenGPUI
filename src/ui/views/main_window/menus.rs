@@ -10,7 +10,7 @@ use gpui::{Menu, MenuItem, SystemMenuType};
 use i18n::{I18nKey, Language, t};
 use services::query::data::AppViewMode;
 
-const APP_NAME: &str = "Lumen";
+const APP_NAME: &str = "LumenGPUI";
 
 /// App 菜单（第一个菜单即 macOS 左上角应用菜单）
 fn app_menu(lang: Language) -> Menu {

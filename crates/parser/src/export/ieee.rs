@@ -96,9 +96,6 @@ impl IeeeExporter {
 }
 
 impl Exporter for IeeeExporter {
-    fn format_name(&self) -> &'static str {
-        "IEEE Transactions"
-    }
     fn export_to_string(&self, items: &[Literature], abbreviate_journal: bool) -> Result<String> {
         let lines: Vec<String> = items
             .iter()

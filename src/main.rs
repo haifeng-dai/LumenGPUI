@@ -4,11 +4,13 @@
 use database::state::LocalStateManager;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use gpui::AsyncApp;
-use gpui::{App, AppContext, Bounds, KeyBinding, Point, WindowBounds, WindowOptions, px, size};
+use gpui::{
+    App, AppContext, Bounds, KeyBinding, Point, TaskExt, WindowBounds, WindowOptions, px, size,
+};
 use gpui_component::{Root, TitleBar};
 use i18n::Language;
 use log::{debug, error, info};
-use lumen::{
+use lumen_gpui::{
     RUNTIME,
     app_state::config::ConfigStore,
     app_state::data::DataStore,
@@ -122,7 +124,7 @@ fn main() {
                 services::config::apply_proxy_config(&config.proxy);
 
                 // 应用主题到全局 Theme
-                lumen::ui::apply_theme(
+                lumen_gpui::ui::apply_theme(
                     &config.ui.theme_mode,
                     &config.ui.theme_style,
                     scale_val,
@@ -140,7 +142,7 @@ fn main() {
             .detach();
 
             // 1.2 注册嵌入的 KaTeX 原生数学字体 (位于 assets/fonts/)
-            let font_sources = lumen::assets::Assets::fonts();
+            let font_sources = lumen_gpui::assets::Assets::fonts();
             if let Err(e) = cx.text_system().add_fonts(font_sources) {
                 log::warn!("KaTeX 数学字体注册失败: {e}");
             } else {
@@ -165,7 +167,7 @@ fn main() {
             );
 
             // 2.1.1 初始化 DataStore GPUI Entity（领域数据的新权威源）
-            let data_store: lumen::app_state::data::DataStoreEntity =
+            let data_store: lumen_gpui::app_state::data::DataStoreEntity =
                 cx.new(|_cx| DataStore::new(app_controller_struct.db.clone()));
             data_store.update(cx, |store, cx| {
                 if let Err(e) = store.refresh_from_db(cx) {
@@ -174,12 +176,12 @@ fn main() {
             });
 
             // 2.2 初始化 NotificationBus Global（通知系统总线）
-            cx.set_global(lumen::ui::notification::NotificationBus::new());
+            cx.set_global(lumen_gpui::ui::notification::NotificationBus::new());
 
             // 2.3 初始化 UiState Global 并应用持久化的初始状态
-            cx.set_global(lumen::app_state::ui::UiState::new());
+            cx.set_global(lumen_gpui::app_state::ui::UiState::new());
             {
-                let state = cx.global_mut::<lumen::app_state::ui::UiState>();
+                let state = cx.global_mut::<lumen_gpui::app_state::ui::UiState>();
                 if let Some(sidebar_item) = &initial_state.selected_sidebar_item {
                     if let Some(folder_id) = sidebar_item.strip_prefix("folder:") {
                         state.selected_folder_id = Some(folder_id.to_string());
@@ -240,7 +242,7 @@ fn main() {
                 }
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                 {
-                    let sock_path = get_app_root_dir().join("lumen.sock");
+                    let sock_path = get_app_root_dir().join("lumen-gpui.sock");
                     let _ = std::fs::remove_file(&sock_path);
                 }
                 cx.quit();
@@ -359,7 +361,7 @@ fn main() {
                     window_min_size: Some(size(px(min_width), px(min_height))),
                     titlebar: Some(TitleBar::title_bar_options()),
                     app_owns_titlebar_drag: true,
-                    app_id: Some("Lumen".to_string()),
+                    app_id: Some("LumenGPUI".to_string()),
                     ..Default::default()
                 },
                 {
@@ -507,7 +509,7 @@ fn main() {
                     }
                 },
             )
-            .expect("无法打开窗口");
+            .detach_and_log_err(cx);
 
             // 在 Linux 上启动单实例 socket 监听
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]

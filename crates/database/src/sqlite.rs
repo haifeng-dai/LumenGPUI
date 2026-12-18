@@ -9,6 +9,7 @@ mod author;
 mod citation;
 mod feed;
 mod feed_item;
+pub(crate) use feed_item::parse_feed_item_type;
 mod folder;
 mod library_export;
 mod library_import;
@@ -46,8 +47,15 @@ impl Database {
     /// 创建并初始化数据库
     pub fn new<P: AsRef<Path>>(path: P) -> Result<Self> {
         let db_path = path.as_ref().to_path_buf();
+        if let Some(parent) = db_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))?;
+        }
         info!("正在打开本地数据库: {db_path:?}");
         let conn = Connection::open(&db_path)?;
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
         let db = Self {
             conn: Mutex::new(conn),
         };

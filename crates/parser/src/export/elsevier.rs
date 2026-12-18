@@ -81,9 +81,6 @@ impl ElsevierExporter {
 }
 
 impl Exporter for ElsevierExporter {
-    fn format_name(&self) -> &'static str {
-        "Elsevier"
-    }
     fn export_to_string(&self, items: &[Literature], abbreviate_journal: bool) -> Result<String> {
         let lines: Vec<String> = items
             .iter()

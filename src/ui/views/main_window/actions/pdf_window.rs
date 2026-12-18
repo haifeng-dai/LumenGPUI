@@ -93,7 +93,7 @@ impl super::super::MainWindow {
                             };
                             let window_size = size(px(1100.0), px(820.0));
                             let bounds = Bounds::centered(None, window_size, cx);
-                            let result = cx.open_window(
+                            let open_task = cx.open_window(
                                 WindowOptions {
                                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                                     titlebar: Some(TitleBar::title_bar_options()),
@@ -120,9 +120,12 @@ impl super::super::MainWindow {
                                     root
                                 },
                             );
-                            if let Err(error) = result {
-                                error!("MainWindow: 无法开启 PDF 预览窗口: {error:?}");
-                            }
+                            cx.spawn(move |_, _cx: &mut gpui::AsyncApp| async move {
+                                if let Err(error) = open_task.await {
+                                    error!("MainWindow: 无法开启 PDF 预览窗口: {error:?}");
+                                }
+                            })
+                            .detach();
                         });
                     }
                     Err(error) => {
@@ -317,7 +320,7 @@ impl super::super::MainWindow {
         )));
 
         let self_handle = self.self_handle;
-        let result = cx.open_window(
+        let open_task = cx.open_window(
             gpui::WindowOptions {
                 window_bounds,
                 titlebar: Some(TitleBar::title_bar_options()),
@@ -361,22 +364,30 @@ impl super::super::MainWindow {
             },
         );
 
-        match result {
-            Ok(handle) => {
-                let weak_controller = controller_weak
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .expect("Controller should be initialized");
+        cx.spawn(move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+            let mut cx = cx.clone();
+            async move {
+                match open_task.await {
+                    Ok(handle) => {
+                        let weak_controller = controller_weak
+                            .lock()
+                            .unwrap()
+                            .take()
+                            .expect("Controller should be initialized");
 
-                // 将窗口句柄和控制器弱引用保存到 MainWindow 中
-                self.pdf_window_handle = Some(handle);
-                self.pdf_window_controller = Some(weak_controller);
+                        // 将窗口句柄和控制器弱引用保存到 MainWindow 中
+                        let _ = this.update(&mut cx, |this, _| {
+                            this.pdf_window_handle = Some(handle);
+                            this.pdf_window_controller = Some(weak_controller);
+                        });
+                    }
+                    Err(e) => {
+                        error!("MainWindow: 无法开启独立 PDF 窗口: {:?}", e);
+                    }
+                }
             }
-            Err(e) => {
-                error!("MainWindow: 无法开启独立 PDF 窗口: {:?}", e);
-            }
-        }
+        })
+        .detach();
     }
 }
 

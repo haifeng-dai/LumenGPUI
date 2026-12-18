@@ -87,17 +87,17 @@ pub fn default_app_config() -> AppConfig {
 /// 获取应用根目录（平台相关）。
 ///
 /// 使用 `directories::ProjectDirs` 遵循各平台标准目录规范，
-/// `ProjectDirs::from("", "", "Lumen")` 的路径与历史手写逻辑逐平台一致：
+/// `ProjectDirs::from("", "", "LumenGPUI")` 的路径如下：
 ///
-/// - Windows   → `%APPDATA%\Lumen`
-/// - macOS     → `~/Library/Application Support/Lumen`
-/// - Linux     → `$XDG_CONFIG_HOME/Lumen` 或 `~/.config/Lumen`
+/// - Windows   → `%APPDATA%\LumenGPUI`
+/// - macOS     → `~/Library/Application Support/LumenGPUI`
+/// - Linux     → `$XDG_CONFIG_HOME/LumenGPUI` 或 `~/.config/LumenGPUI`
 ///
-/// 环境变量缺失等极端情况下回退到当前目录下的 `.Lumen`。
+/// 环境变量缺失等极端情况下回退到当前目录下的 `.LumenGPUI`。
 pub fn get_app_root_dir() -> PathBuf {
-    directories::ProjectDirs::from("", "", "Lumen")
+    directories::ProjectDirs::from("", "", "LumenGPUI")
         .map(|dirs| dirs.config_dir().to_path_buf())
-        .unwrap_or_else(|| PathBuf::from(".Lumen"))
+        .unwrap_or_else(|| PathBuf::from(".LumenGPUI"))
 }
 
 /// 应用代理配置到当前进程的环境变量中

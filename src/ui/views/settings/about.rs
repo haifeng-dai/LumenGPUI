@@ -35,7 +35,7 @@ impl SettingsWindow {
                                 .child(gpui::img("icons/app_icon.png").size(rems(6.0))),
                         )
                         .child(
-                            Label::new("Lumen")
+                            Label::new("LumenGPUI")
                                 .text_2xl()
                                 .font_weight(gpui::FontWeight::BOLD),
                         )

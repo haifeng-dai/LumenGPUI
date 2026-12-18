@@ -17,6 +17,7 @@ pub use metadata::institutional_author_flags;
 pub use subscription::ElsevierSubscriptionParser;
 pub use subscription::IeeeSubscriptionParser;
 pub use subscription::NatureSubscriptionParser;
+pub use text::format_author_names;
 
 use anyhow::Result;
 use models::Literature;
@@ -25,6 +26,5 @@ pub const USER_AGENT: &str = "Lumen/0.1 (mailto:haifeng_dai@seu.edu.cn)";
 
 #[allow(async_fn_in_trait)]
 pub trait MetadataParser: Send + Sync {
-    fn source_id(&self) -> &str;
     async fn parse(&self, input: &str) -> Result<Vec<Literature>>;
 }

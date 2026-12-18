@@ -16,7 +16,6 @@ pub use types::*;
 #[derive(Clone)]
 pub struct AiService {
     backend: Arc<dyn AiBackend>,
-    backend_kind: BackendKind,
     model: String,
 }
 
@@ -40,17 +39,12 @@ impl AiService {
         };
         Self {
             backend,
-            backend_kind: kind,
             model: config.model.clone(),
         }
     }
 
     pub fn name(&self) -> &'static str {
         self.backend.name()
-    }
-
-    pub fn backend_kind(&self) -> BackendKind {
-        self.backend_kind
     }
 
     pub fn model(&self) -> &str {

@@ -76,3 +76,18 @@ pub struct PdfState {
     pub right_sidebar_width: f32,
     pub last_read_at: u64,
 }
+
+/// Per-file reading progress used by the current PDF tab viewer.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct PdfReadingState {
+    pub page_index: u16,
+    #[serde(default)]
+    pub fit_to_width: bool,
+    #[serde(default)]
+    pub offset_in_rems: bool,
+    pub zoom_level: f32,
+    #[serde(default)]
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub last_read_at: u64,
+}

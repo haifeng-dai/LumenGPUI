@@ -90,8 +90,9 @@ impl super::LiteratureDetailView {
                         .find(|e| e.name == active_name)
                         .ok_or_else(|| "未配置默认 AI 聊天模型，请在设置中配置".to_string())?;
 
-                    let kind = ai::BackendKind::from_str(&entry.kind);
-                    let config = entry.to_config();
+                    let kind = ai::BackendKind::from_str(&entry.kind)
+                        .ok_or_else(|| format!("不支持的 AI 后端类型: {}", entry.kind))?;
+                    let config = ai::AiConfig::from(entry);
                     let service = ai::AiService::new(kind, &config);
 
                     let mut prompt_content = format!(

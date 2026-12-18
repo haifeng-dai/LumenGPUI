@@ -1217,7 +1217,7 @@ impl gpui::Render for ChatSessionView {
                                     let sid = sid.clone();
                                     let size_val = size(px(480.0), px(400.0));
                                     let bounds = Bounds::centered(None, size_val, cx);
-                                    let _ = cx.open_window(
+                                    cx.open_window(
                                         WindowOptions {
                                             window_bounds: Some(WindowBounds::Windowed(bounds)),
                                             titlebar: Some(TitlebarOptions {
@@ -1289,7 +1289,8 @@ impl gpui::Render for ChatSessionView {
 
                                             cx.new(|cx| Root::new(dialog, window, cx))
                                         },
-                                    );
+                                    )
+                                    .detach_and_log_err(cx);
                                 })
                             }),
                     ),

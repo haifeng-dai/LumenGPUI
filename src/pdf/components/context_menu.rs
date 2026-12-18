@@ -8,7 +8,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme, Icon, h_flex, v_flex};
-use i18n::I18nKey;
+use i18n::{I18nKey, Language};
 use models::AnnotationColor;
 use services::pdf::annotation::ToolbarAnnotationKind;
 
@@ -161,6 +161,7 @@ impl PdfReaderView {
                     current_color,
                     current_kind: current_kind.clone(),
                 },
+                lang,
             );
             for item in picker_items {
                 menu = menu.item(item);
@@ -626,7 +627,11 @@ impl PdfReaderView {
     ) -> Option<(gpui::Point<gpui::Pixels>, gpui::Entity<PopupMenu>)> {
         let pos = self.compute_toolbar_screen_pos(window)?;
         let point = gpui::Point { x: pos.0, y: pos.1 };
-        let items = annotation_picker_items(cx.weak_entity(), AnnotationPickerMode::Create);
+        let items = annotation_picker_items(
+            cx.weak_entity(),
+            AnnotationPickerMode::Create,
+            self.language,
+        );
         let app: &mut App = cx;
         let menu = PopupMenu::build(window, app, |mut m, _, _| {
             for item in items {
@@ -750,6 +755,7 @@ impl PdfReaderView {
 fn annotation_picker_items(
     weak_self: WeakEntity<PdfReaderView>,
     mode: AnnotationPickerMode,
+    lang: Language,
 ) -> Vec<PopupMenuItem> {
     let is_text = match &mode {
         AnnotationPickerMode::Create => true,
@@ -778,7 +784,7 @@ fn annotation_picker_items(
                 .py_1()
                 .children(ALL_COLORS.iter().map(|&ac| {
                     let hsla = ac.to_hsla();
-                    let dot_hover = cx.theme().primary.opacity(0.08);
+                    let dot_hover = cx.theme().muted;
                     match mode_dots.clone() {
                         AnnotationPickerMode::Create => {
                             let weak = w.clone();
@@ -827,7 +833,7 @@ fn annotation_picker_items(
                             ..
                         } => {
                             let is_active = current_color == ac;
-                            let active_hover = cx.theme().primary.opacity(0.15);
+                            let active_hover = cx.theme().primary.opacity(0.22);
                             let weak = w.clone();
                             div()
                                 .size_5()
@@ -880,6 +886,7 @@ fn annotation_picker_items(
                         let w = w.clone();
                         let fg = cx.theme().foreground;
                         let active_bg = cx.theme().primary.opacity(0.15);
+                        let active_hover_bg = cx.theme().primary.opacity(0.24);
                         let accent_bg = cx.theme().tokens.accent;
                         let accent_fg = cx.theme().tokens.accent_foreground;
 
@@ -918,17 +925,12 @@ fn annotation_picker_items(
                                         .when(is_hl_active, |this| this.bg(active_bg))
                                         .hover(move |s| {
                                             if is_hl_active {
-                                                s.bg(active_bg)
+                                                s.bg(active_hover_bg)
                                             } else {
                                                 s.bg(accent_bg).text_color(accent_fg)
                                             }
                                         })
-                                        .child(
-                                            div().child(i18n::t(
-                                                I18nKey::Highlight,
-                                                Default::default(),
-                                            )),
-                                        )
+                                        .child(div().child(i18n::t(I18nKey::Highlight, lang)))
                                         .on_mouse_down(MouseButton::Left, {
                                             let w2 = w.clone();
                                             move |_, _, cx| {
@@ -958,17 +960,12 @@ fn annotation_picker_items(
                                         .when(is_ul_active, |this| this.bg(active_bg))
                                         .hover(move |s| {
                                             if is_ul_active {
-                                                s.bg(active_bg)
+                                                s.bg(active_hover_bg)
                                             } else {
                                                 s.bg(accent_bg).text_color(accent_fg)
                                             }
                                         })
-                                        .child(
-                                            div().child(i18n::t(
-                                                I18nKey::Underline,
-                                                Default::default(),
-                                            )),
-                                        )
+                                        .child(div().child(i18n::t(I18nKey::Underline, lang)))
                                         .on_mouse_down(MouseButton::Left, {
                                             let w2 = w.clone();
                                             move |_, _, cx| {
@@ -1003,6 +1000,7 @@ fn annotation_picker_items(
                         let kind = cur_kind.clone();
                         let fg = cx.theme().foreground;
                         let active_bg = cx.theme().primary.opacity(0.15);
+                        let active_hover_bg = cx.theme().primary.opacity(0.24);
                         let accent_bg = cx.theme().tokens.accent;
                         let accent_fg = cx.theme().tokens.accent_foreground;
 
@@ -1029,15 +1027,12 @@ fn annotation_picker_items(
                                     .when(is_hl_active, |this| this.bg(active_bg))
                                     .hover(move |s| {
                                         if is_hl_active {
-                                            s.bg(active_bg)
+                                            s.bg(active_hover_bg)
                                         } else {
                                             s.bg(accent_bg).text_color(accent_fg)
                                         }
                                     })
-                                    .child(
-                                        div()
-                                            .child(i18n::t(I18nKey::Highlight, Default::default())),
-                                    )
+                                    .child(div().child(i18n::t(I18nKey::Highlight, lang)))
                                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                         if let Some(this) = w.upgrade() {
                                             this.update(cx, |this, cx| {
@@ -1067,15 +1062,12 @@ fn annotation_picker_items(
                                     .when(is_ul_active, |this| this.bg(active_bg))
                                     .hover(move |s| {
                                         if is_ul_active {
-                                            s.bg(active_bg)
+                                            s.bg(active_hover_bg)
                                         } else {
                                             s.bg(accent_bg).text_color(accent_fg)
                                         }
                                     })
-                                    .child(
-                                        div()
-                                            .child(i18n::t(I18nKey::Underline, Default::default())),
-                                    )
+                                    .child(div().child(i18n::t(I18nKey::Underline, lang)))
                                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                         if let Some(this) = w.upgrade() {
                                             this.update(cx, |this, cx| {
@@ -1101,7 +1093,7 @@ fn annotation_picker_items(
         let weak_translate = weak_self.clone();
         let ann_id_for_translate = translate_ann_id.clone();
         items.push(
-            PopupMenuItem::new(i18n::t(I18nKey::Translate, Default::default())).on_click(
+            PopupMenuItem::new(i18n::t(I18nKey::Translate, lang)).on_click(
                 move |_, _window, cx| {
                     if let Some(this) = weak_translate.upgrade() {
                         this.update(cx, |this, cx| {

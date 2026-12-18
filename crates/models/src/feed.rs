@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Author, LiteratureType};
+use crate::{Author, Literature, LiteratureType, constructors};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FeedItem {
     pub id: String,
     pub title: String,
@@ -28,6 +28,37 @@ pub struct FeedItem {
     pub updated_at: i64,
 }
 
+impl FeedItem {
+    /// Convert a feed item to the literature model for shared
+    /// metadata formatting and detail rendering.
+    pub fn as_literature(&self) -> Literature {
+        let mut literature = constructors::create_literature(&self.id, &self.title);
+        literature.authors = self.authors.clone();
+        literature.year = self.year.or_else(|| {
+            self.published_at.as_deref().and_then(|value| {
+                value
+                    .split(|c: char| !c.is_ascii_digit())
+                    .find(|part| part.len() == 4)
+                    .and_then(|year| year.parse().ok())
+            })
+        });
+        literature.abstract_text = self.abstract_text.clone();
+        literature.doi = self.doi.clone();
+        literature.url = self.url.clone();
+        literature.volume = self.volume.clone();
+        literature.issue = self.issue.clone();
+        literature.pages = self.pages.clone();
+
+        if let Some(name) = self.journal.clone().or_else(|| self.publisher.clone()) {
+            let mut publication =
+                constructors::create_publication(name, self.literature_type.as_publication_type());
+            publication.publisher = self.publisher.clone();
+            literature.publication = Some(publication);
+        }
+        literature
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum FeedType {
     Journal,
@@ -35,7 +66,7 @@ pub enum FeedType {
     Rss,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Feed {
     pub id: String,
     pub name: String,
