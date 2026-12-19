@@ -403,6 +403,7 @@ fn main() {
                         let lsm_for_observe = local_state_manager.clone();
                         let app_ctrl_for_observe = app_controller.clone();
                         let quit_flag_for_observe = quit_triggered.clone();
+                        let main_window_for_observe = main_window.downgrade();
                         cx.observe_release(&main_window, move |_, cx| {
                             info!("主窗口实体已释放 (MainWindow observe_release)");
                             // 使用 compare_exchange 确保 quit() 只调用一次
@@ -410,6 +411,9 @@ fn main() {
                                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                                 .is_ok()
                             {
+                                if let Some(mw) = main_window_for_observe.upgrade() {
+                                    mw.update(cx, |mw, _| mw.flush_pdf_tab_session());
+                                }
                                 if let Ok(state) = app_ctrl_for_observe.local_state.read()
                                     && let Err(e) = lsm_for_observe.save_all(&state)
                                 {
@@ -426,6 +430,7 @@ fn main() {
                         let main_window_handle = window.window_handle();
                         let quit_flag_for_close = quit_triggered.clone();
 
+                        let main_window_for_close = main_window.downgrade();
                         let close_subscription = cx.on_window_closed(move |cx, _window| {
                             debug!("WINDOW_CLOSE: 窗口关闭事件触发");
 
@@ -457,6 +462,9 @@ fn main() {
                                     )
                                     .is_ok()
                                 {
+                                    if let Some(mw) = main_window_for_close.upgrade() {
+                                        mw.update(cx, |mw, _| mw.flush_pdf_tab_session());
+                                    }
                                     if let Ok(state) = app_ctrl.local_state.read()
                                         && let Err(e) = lsm.save_all(&state)
                                     {

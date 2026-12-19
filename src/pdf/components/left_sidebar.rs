@@ -11,7 +11,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::list::{List, ListEvent};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, h_flex, label::Label, v_flex};
+use gpui_component::{ActiveTheme, Disableable, Icon, h_flex, label::Label, v_flex};
 use i18n::I18nKey;
 use log::debug;
 use services::pdf::TextPageData;
@@ -99,85 +99,121 @@ impl PdfReaderView {
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
-                        div().flex_1().h_full().flex().items_center().justify_center().child(
-                            Button::new("tab-thumbnails")
-                                .ghost()
-                                .icon(IconName::Pages)
-                                .h(rems(1.5))
-                                .w(rems(1.5))
-                                .when(
-                                    self.active_left_sidebar_tab == LeftSidebarTab::Thumbnails,
-                                    |b| b.selected(true),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.active_left_sidebar_tab = LeftSidebarTab::Thumbnails;
-                                    this.search_text_storage = None;
-                                    this.thumbnail_layout_refresh_pending = true;
-                                    cx.notify();
-                                })),
-                        ),
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Button::new("tab-thumbnails")
+                                    .ghost()
+                                    .icon(IconName::Pages)
+                                    .h(rems(1.5))
+                                    .w(rems(1.5))
+                                    .text_color(
+                                        if self.active_left_sidebar_tab
+                                            == LeftSidebarTab::Thumbnails
+                                        {
+                                            theme.primary
+                                        } else {
+                                            theme.muted_foreground
+                                        },
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_left_sidebar_tab = LeftSidebarTab::Thumbnails;
+                                        this.search_text_storage = None;
+                                        this.thumbnail_layout_refresh_pending = true;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
-                        div().flex_1().h_full().flex().items_center().justify_center().child(
-                            Button::new("tab-outline")
-                                .ghost()
-                                .icon(IconName::Outline)
-                                .h(rems(1.5))
-                                .w(rems(1.5))
-                                .when(
-                                    self.active_left_sidebar_tab == LeftSidebarTab::Outline,
-                                    |b| b.selected(true),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.active_left_sidebar_tab = LeftSidebarTab::Outline;
-                                    this.search_text_storage = None;
-                                    cx.notify();
-                                })),
-                        ),
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Button::new("tab-outline")
+                                    .ghost()
+                                    .icon(IconName::Outline)
+                                    .h(rems(1.5))
+                                    .w(rems(1.5))
+                                    .text_color(
+                                        if self.active_left_sidebar_tab == LeftSidebarTab::Outline {
+                                            theme.primary
+                                        } else {
+                                            theme.muted_foreground
+                                        },
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_left_sidebar_tab = LeftSidebarTab::Outline;
+                                        this.search_text_storage = None;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
-                        div().flex_1().h_full().flex().items_center().justify_center().child(
-                            Button::new("tab-annotations")
-                                .ghost()
-                                .icon(IconName::Annotations)
-                                .h(rems(1.5))
-                                .w(rems(1.5))
-                                .when(
-                                    self.active_left_sidebar_tab == LeftSidebarTab::Annotations,
-                                    |b| b.selected(true),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.active_left_sidebar_tab = LeftSidebarTab::Annotations;
-                                    this.search_text_storage = None;
-                                    cx.notify();
-                                })),
-                        ),
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Button::new("tab-annotations")
+                                    .ghost()
+                                    .icon(IconName::Annotations)
+                                    .h(rems(1.5))
+                                    .w(rems(1.5))
+                                    .text_color(
+                                        if self.active_left_sidebar_tab
+                                            == LeftSidebarTab::Annotations
+                                        {
+                                            theme.primary
+                                        } else {
+                                            theme.muted_foreground
+                                        },
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_left_sidebar_tab = LeftSidebarTab::Annotations;
+                                        this.search_text_storage = None;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
-                        div().flex_1().h_full().flex().items_center().justify_center().child(
-                            Button::new("tab-search")
-                                .ghost()
-                                .icon(IconName::Search)
-                                .h(rems(1.5))
-                                .w(rems(1.5))
-                                .when(
-                                    self.active_left_sidebar_tab == LeftSidebarTab::Search,
-                                    |b| b.selected(true),
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_search(window, cx);
-                                })),
-                        ),
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Button::new("tab-search")
+                                    .ghost()
+                                    .icon(IconName::Search)
+                                    .h(rems(1.5))
+                                    .w(rems(1.5))
+                                    .text_color(
+                                        if self.active_left_sidebar_tab == LeftSidebarTab::Search {
+                                            theme.primary
+                                        } else {
+                                            theme.muted_foreground
+                                        },
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_search(window, cx);
+                                    })),
+                            ),
                     ),
             )
             .child(
                 // 侧边栏内容
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_hidden()
-                    .child(match self.active_left_sidebar_tab {
+                div().flex_1().min_h_0().w_full().overflow_hidden().child(
+                    match self.active_left_sidebar_tab {
                         LeftSidebarTab::Thumbnails => {
                             self.render_thumbnail_list(window, cx).into_any_element()
                         }
@@ -188,7 +224,8 @@ impl PdfReaderView {
                         LeftSidebarTab::Search => {
                             self.render_search_content(window, cx).into_any_element()
                         }
-                    }),
+                    },
+                ),
             )
             .child(self.render_left_sidebar_pager(cx))
     }
@@ -369,9 +406,8 @@ impl PdfReaderView {
                                         gpui::rems(TOOLBAR_HEIGHT_REMS)
                                             .to_pixels(_window.rem_size()),
                                     );
-                                    let mouse_y_rel = f32::from(event.position.y)
-                                        - tab_bar_h
-                                        - 2.0 * toolbar_h;
+                                    let mouse_y_rel =
+                                        f32::from(event.position.y) - tab_bar_h - 2.0 * toolbar_h;
                                     let thumb_top_px = sidebar_content_height_px * thumb_top_pct;
                                     this.thumbnail_drag_offset = mouse_y_rel - thumb_top_px;
                                 },

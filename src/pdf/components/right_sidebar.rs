@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::{ClipboardItem, Context, WeakEntity, Window, div, px, rems};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Icon, Selectable, h_flex, label::Label, v_flex};
+use gpui_component::{ActiveTheme, Icon, h_flex, label::Label, v_flex};
 use i18n::I18nKey;
 use log::{debug, error};
 
@@ -32,55 +32,85 @@ impl PdfReaderView {
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
-                        div().flex_1().h_full().flex().items_center().justify_center().child(
-                            Button::new("right-tab-translation")
-                                .ghost()
-                                .icon(IconName::Translate)
-                                .h(rems(1.5))
-                                .w(rems(1.5))
-                                .when(
-                                    self.active_right_sidebar_tab == RightSidebarTab::Translation,
-                                    |b| b.selected(true),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.active_right_sidebar_tab = RightSidebarTab::Translation;
-                                    cx.notify();
-                                })),
-                        ),
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Button::new("right-tab-translation")
+                                    .ghost()
+                                    .icon(IconName::Translate)
+                                    .h(rems(1.5))
+                                    .w(rems(1.5))
+                                    .text_color(
+                                        if self.active_right_sidebar_tab
+                                            == RightSidebarTab::Translation
+                                        {
+                                            theme.primary
+                                        } else {
+                                            theme.muted_foreground
+                                        },
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_right_sidebar_tab =
+                                            RightSidebarTab::Translation;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
-                        div().flex_1().h_full().flex().items_center().justify_center().child(
-                            Button::new("right-tab-notes")
-                                .ghost()
-                                .icon(IconName::FileText)
-                                .h(rems(1.5))
-                                .w(rems(1.5))
-                                .when(
-                                    self.active_right_sidebar_tab == RightSidebarTab::Notes,
-                                    |b| b.selected(true),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.active_right_sidebar_tab = RightSidebarTab::Notes;
-                                    cx.notify();
-                                })),
-                        ),
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Button::new("right-tab-notes")
+                                    .ghost()
+                                    .icon(IconName::FileText)
+                                    .h(rems(1.5))
+                                    .w(rems(1.5))
+                                    .text_color(
+                                        if self.active_right_sidebar_tab == RightSidebarTab::Notes {
+                                            theme.primary
+                                        } else {
+                                            theme.muted_foreground
+                                        },
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_right_sidebar_tab = RightSidebarTab::Notes;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
-                        div().flex_1().h_full().flex().items_center().justify_center().child(
-                            Button::new("right-tab-chat")
-                                .ghost()
-                                .icon(IconName::MessageSquare)
-                                .h(rems(1.5))
-                                .w(rems(1.5))
-                                .when(
-                                    self.active_right_sidebar_tab == RightSidebarTab::Chat,
-                                    |b| b.selected(true),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.active_right_sidebar_tab = RightSidebarTab::Chat;
-                                    cx.notify();
-                                })),
-                        ),
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Button::new("right-tab-chat")
+                                    .ghost()
+                                    .icon(IconName::MessageSquare)
+                                    .h(rems(1.5))
+                                    .w(rems(1.5))
+                                    .text_color(
+                                        if self.active_right_sidebar_tab == RightSidebarTab::Chat {
+                                            theme.primary
+                                        } else {
+                                            theme.muted_foreground
+                                        },
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_right_sidebar_tab = RightSidebarTab::Chat;
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
             .child(v_flex().flex_grow(1.0).h_0().w_full().child({

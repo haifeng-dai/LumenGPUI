@@ -316,6 +316,36 @@ impl LocalStateManager {
         Ok(())
     }
 
+    /// 从 state.db 加载本机 PDF 标签页会话；JSON 损坏时记录警告并返回 Ok(None)。
+    pub fn load_pdf_tab_session(&self) -> Result<Option<models::local_state::PdfTabSession>> {
+        let conn = Connection::open(&self.db_path)?;
+        let mut stmt = conn.prepare("SELECT value FROM ui_state WHERE key = ?1")?;
+        let mut rows = stmt.query(params!["open_pdf_tabs"])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let raw: String = row.get(0)?;
+        match serde_json::from_str::<models::local_state::PdfTabSession>(&raw) {
+            Ok(session) => Ok(Some(session)),
+            Err(err) => {
+                log::warn!("本地状态管理: open_pdf_tabs JSON 损坏，已忽略: {err}");
+                Ok(None)
+            }
+        }
+    }
+
+    /// 将本机 PDF 标签页会话保存到 state.db（独立键，不影响 save_all）。
+    pub fn save_pdf_tab_session(&self, session: &models::local_state::PdfTabSession) -> Result<()> {
+        let json = serde_json::to_string(session)?;
+        let conn = Connection::open(&self.db_path)?;
+        conn.execute(
+            "INSERT INTO ui_state (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params!["open_pdf_tabs", json],
+        )?;
+        Ok(())
+    }
+
     pub fn get_pdf_state(&self, id: &str) -> Result<Option<models::local_state::PdfState>> {
         debug!("本地状态管理: 正在加载 PDF 阅读器状态 (ID: {id})");
         let conn = Connection::open(&self.db_path)?;

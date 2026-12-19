@@ -292,6 +292,21 @@ impl super::MainWindow {
         // 处理工具栏事件
         main_window.handle_toolbar_events(&toolbar_view, window, cx);
 
+        // 启动恢复本机 PDF 标签页会话（仅懒加载上次激活的那一个）
+        match main_window.app.local_state_manager.load_pdf_tab_session() {
+            Ok(Some(session)) => {
+                let literatures = main_window.data_store.read(cx).literatures.clone();
+                main_window
+                    .pdf_tabs
+                    .restore_session(session, &literatures, cx);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                log::warn!("MainWindow: 读取 PDF 标签页会话失败，已暂停恢复与保存: {err}");
+                main_window.pdf_tabs.set_session_loaded(false);
+            }
+        }
+
         main_window
     }
 }

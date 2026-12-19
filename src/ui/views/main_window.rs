@@ -95,6 +95,13 @@ pub struct MainWindow {
     right_width: Pixels,
 }
 
+impl MainWindow {
+    /// 退出前同步刷新本机 PDF 标签页会话快照。
+    pub fn flush_pdf_tab_session(&mut self) {
+        self.pdf_tabs.flush_session();
+    }
+}
+
 #[derive(Clone)]
 pub struct DraggedSidebar(pub components::Side);
 

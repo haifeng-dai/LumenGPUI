@@ -116,6 +116,12 @@ impl PdfReaderView {
                     width: px(new_w),
                     height: px(new_h),
                 };
+                let max_x = (max_w - new_w).max(0.0);
+                let max_y = (max_h - new_h).max(0.0);
+                pin.position = Point {
+                    x: pin.position.x.clamp(px(0.0), px(max_x)),
+                    y: pin.position.y.clamp(px(0.0), px(max_y)),
+                };
                 cx.notify();
             }
         } else if let Some(ref drag) = self.dragging_pin.clone() {
@@ -123,7 +129,14 @@ impl PdfReaderView {
                 let rem_size = window.rem_size();
                 let toolbar_h = f32::from(gpui::rems(TOOLBAR_HEIGHT_REMS).to_pixels(rem_size));
                 let tab_bar_h = self.tab_bar_offset_px;
-                let max_x = f32::from(window.viewport_size().width) - f32::from(pin.size.width);
+                let mut available_w = f32::from(window.viewport_size().width);
+                if self.is_left_sidebar_open {
+                    available_w -= f32::from(self.left_sidebar_width);
+                }
+                if self.is_right_sidebar_open {
+                    available_w -= f32::from(self.right_sidebar_width);
+                }
+                let max_x = available_w - f32::from(pin.size.width);
                 let max_y = f32::from(window.viewport_size().height)
                     - tab_bar_h
                     - toolbar_h

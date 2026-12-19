@@ -91,3 +91,16 @@ pub struct PdfReadingState {
     pub offset_y: f32,
     pub last_read_at: u64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PdfTabEntry {
+    pub literature_id: String,
+    pub attachment_id: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PdfTabSession {
+    pub tabs: Vec<PdfTabEntry>,
+    pub active_tab_id: Option<String>,
+}

@@ -89,9 +89,9 @@ impl MainWindow {
                 let is_active = self.pdf_tabs.active_tab_id.as_deref() == Some(doc_id.as_str());
                 let title = self
                     .pdf_tabs
-                    .pdf_tab_titles
+                    .pdf_tab_info
                     .get(doc_id)
-                    .map(|s| s.as_str())
+                    .map(|m| m.literature.title.as_str())
                     .unwrap_or(doc_id);
                 let tab_id: SharedString = format!("top-tab-pdf-{doc_id}").into();
                 let doc_id_for_click = doc_id.clone();
@@ -481,6 +481,53 @@ impl Render for MainWindow {
                     .w_full()
                     .overflow_hidden()
                     .child(view)
+                    .into_any_element()
+            } else if let Some(active_id) = self.pdf_tabs.active_tab_id.clone() {
+                let lang = self.app.current_language();
+                let theme = cx.theme().clone();
+                let load_error = self.pdf_tabs.tab_load_error(&active_id).map(str::to_owned);
+                let retry_id = active_id.clone();
+                let close_id = active_id;
+                div()
+                    .flex_grow(1.0)
+                    .h_0()
+                    .w_full()
+                    .bg(theme.background)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .child(match load_error {
+                        Some(msg) => v_flex()
+                            .items_center()
+                            .gap_3()
+                            .child(div().text_sm().text_color(theme.danger).child(msg))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        gpui_component::button::Button::new("pdf-tab-retry")
+                                            .label(t(I18nKey::Retry, lang))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.pdf_tabs.retry_tab_load(retry_id.clone(), cx);
+                                            })),
+                                    )
+                                    .child(
+                                        gpui_component::button::Button::new("pdf-tab-close")
+                                            .label(t(I18nKey::Close, lang))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.pdf_tabs.close_pdf_tab(&close_id, cx);
+                                            })),
+                                    ),
+                            )
+                            .into_any_element(),
+                        None => div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(t(I18nKey::AttachmentDownloading, lang))
+                            .into_any_element(),
+                    })
                     .into_any_element()
             } else {
                 self.render_main_content(window, cx).into_any_element()

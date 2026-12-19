@@ -39,6 +39,8 @@ impl PdfReaderView {
             .px_4()
             .gap_2()
             .bg(background)
+            .border_b_1()
+            .border_color(t.border)
             .items_center()
             // ─── 1. 左侧组：侧栏开关 + 三个阅读背景色按钮 ───
             .child(
@@ -82,7 +84,7 @@ impl PdfReaderView {
                     .child(
                         Button::new("pdf-link-back")
                             .ghost()
-                            .icon(IconName::ChevronLeft)
+                            .icon(IconName::Undo)
                             .h(rems(1.4))
                             .w(rems(1.4))
                             .disabled(self.link_navigation_history.is_empty())
@@ -93,7 +95,7 @@ impl PdfReaderView {
                     .child(
                         Button::new("pdf-link-forward")
                             .ghost()
-                            .icon(IconName::ChevronRight)
+                            .icon(IconName::Redo)
                             .h(rems(1.4))
                             .w(rems(1.4))
                             .disabled(self.link_navigation_forward.is_empty())
@@ -239,30 +241,38 @@ impl PdfReaderView {
             )
     }
 
-    fn build_zoom_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Entity<PopupMenu> {
+    fn build_zoom_menu(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Entity<PopupMenu> {
         let weak_self = cx.weak_entity();
         let current_zoom = self.zoom_level;
         let (fit_w_label, fit_h_label) = fit_menu_labels(self.language);
         let app: &mut App = cx;
         PopupMenu::build(window, app, move |mut menu, _, _| {
             let w1 = weak_self.clone();
-            menu = menu.item(PopupMenuItem::new(fit_w_label).on_click(move |_, window, cx| {
-                if let Some(this) = w1.upgrade() {
-                    this.update(cx, |this, cx| {
-                        this.zoom_menu = None;
-                        this.reset_zoom(window, cx);
-                    });
-                }
-            }));
+            menu = menu.item(
+                PopupMenuItem::new(fit_w_label).on_click(move |_, window, cx| {
+                    if let Some(this) = w1.upgrade() {
+                        this.update(cx, |this, cx| {
+                            this.zoom_menu = None;
+                            this.reset_zoom(window, cx);
+                        });
+                    }
+                }),
+            );
             let w2 = weak_self.clone();
-            menu = menu.item(PopupMenuItem::new(fit_h_label).on_click(move |_, window, cx| {
-                if let Some(this) = w2.upgrade() {
-                    this.update(cx, |this, cx| {
-                        this.zoom_menu = None;
-                        this.fit_height(window, cx);
-                    });
-                }
-            }));
+            menu = menu.item(
+                PopupMenuItem::new(fit_h_label).on_click(move |_, window, cx| {
+                    if let Some(this) = w2.upgrade() {
+                        this.update(cx, |this, cx| {
+                            this.zoom_menu = None;
+                            this.fit_height(window, cx);
+                        });
+                    }
+                }),
+            );
             menu = menu.separator();
             for preset in ZOOM_PRESETS {
                 let w = weak_self.clone();
