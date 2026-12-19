@@ -1335,8 +1335,17 @@ impl PdfReaderView {
                         if start > end || end >= text_data.chars.len() {
                             return None;
                         }
+                        let scale = if text_data.display_w > 0.0 {
+                            display_w / text_data.display_w
+                        } else {
+                            1.0
+                        };
                         for (bx, by, b_max_x, b_max_y) in text_data.merge_char_blocks(start, end) {
-                            if x >= bx && x <= b_max_x && y >= by && y <= b_max_y {
+                            if x >= bx * scale
+                                && x <= b_max_x * scale
+                                && y >= by * scale
+                                && y <= b_max_y * scale
+                            {
                                 return Some(ann.id.clone());
                             }
                         }

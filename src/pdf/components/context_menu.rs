@@ -519,15 +519,27 @@ impl PdfReaderView {
         cx.notify();
     }
 
-    /// 获取选区在页面局部坐标系下的包围盒 (min_x, min_y, max_x, max_y)
+    /// 获取选区在页面局部坐标系（当前缩放下）的包围盒 (min_x, min_y, max_x, max_y)
     fn get_selection_bounds(
         &self,
         state: &services::pdf::AnnotationToolbarState,
+        window: &Window,
     ) -> Option<(f32, f32, f32, f32)> {
         let data = self
             .page_text_data
             .get(state.start_page as usize)?
             .as_ref()?;
+        let (display_w, _) = helpers::page_display_size(
+            &self.page_sizes,
+            state.start_page as usize,
+            self.zoom_level,
+            f32::from(window.rem_size()),
+        );
+        let scale = if data.display_w > 0.0 {
+            display_w / data.display_w
+        } else {
+            1.0
+        };
         let end_on_page = if state.start_page == state.end_page {
             state.end_char
         } else {
@@ -545,7 +557,7 @@ impl PdfReaderView {
             max_x = max_x.max(bx2);
             max_y = max_y.max(by2);
         }
-        Some((min_x, min_y, max_x, max_y))
+        Some((min_x * scale, min_y * scale, max_x * scale, max_y * scale))
     }
 
     /// 获取指定页面在视口（窗口）坐标系下的左上角原点 (origin_x, origin_y)
@@ -588,7 +600,7 @@ impl PdfReaderView {
         window: &Window,
     ) -> Option<(Pixels, Pixels)> {
         let state = self.annotation_state.toolbar.as_ref()?;
-        let (min_x, min_y, max_x, max_y) = self.get_selection_bounds(state)?;
+        let (min_x, min_y, max_x, max_y) = self.get_selection_bounds(state, window)?;
         let (page_x, page_y) = self.get_page_screen_origin(state.start_page as usize, window)?;
 
         let center_x = page_x + (min_x + max_x) / 2.0;
