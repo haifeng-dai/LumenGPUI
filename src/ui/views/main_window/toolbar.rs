@@ -85,6 +85,17 @@ impl super::MainWindow {
                                 });
                             });
                         }
+                        ToolbarEvent::FeedSortChanged(field, order) => {
+                            let _ = this_weak.update(&mut cx, |this, cx| {
+                                UiState::update(cx, |state| {
+                                    state.feed_sort_field = field;
+                                    state.feed_sort_order = order;
+                                });
+                                this.subscription_list.update(cx, |list, cx| {
+                                    list.refresh_visible_feed_items(cx);
+                                });
+                            });
+                        }
                         ToolbarEvent::OpenSettings => {
                             let _ = cx.update_window(window_handle, |_, _window, cx| {
                                 if let Some(this) = this_weak.upgrade() {

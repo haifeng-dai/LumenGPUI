@@ -159,6 +159,8 @@ pub fn translate(key: I18nKey) -> &'static str {
 
         // Context Menu
         I18nKey::NewFolder => "新建文件夹",
+        I18nKey::ExpandAllFolders => "全部展开",
+        I18nKey::CollapseAllFolders => "全部收起",
         I18nKey::EmptyTrash => "清空回收站",
         I18nKey::Rename => "重命名",
         I18nKey::Delete => "删除",
@@ -404,6 +406,8 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::SortByAuthor => "作者",
         I18nKey::SortByYear => "年份",
         I18nKey::SortByJournal => "期刊",
+        I18nKey::SortByDateAdded => "添加时间",
+        I18nKey::SortBySubscriptionSource => "订阅源",
         I18nKey::SortAscending => "升序",
         I18nKey::SortDescending => "降序",
 
@@ -521,6 +525,8 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::AiApiKey => "AI API 密钥",
         I18nKey::AiApiBase => "API 地址",
         I18nKey::AiModel => "模型",
+        I18nKey::AiTemperature => "温度",
+        I18nKey::AiMaxTokens => "最大生成 Token",
         I18nKey::AiContextWindow => "上下文窗口大小",
         I18nKey::AiCompressionStrategy => "压缩策略",
         I18nKey::SlidingWindow => "滑动窗口",

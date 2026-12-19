@@ -28,6 +28,15 @@ pub enum SortField {
     Journal,
 }
 
+/// 订阅文章排序字段
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum FeedSortField {
+    #[default]
+    DateAdded,
+    Title,
+    Source,
+}
+
 /// 排序顺序
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum SortOrder {
@@ -145,6 +154,50 @@ pub fn get_folder_literatures<'a>(
     results
 }
 
+/// 对订阅文章列表进行排序（纯内存派生，不修改原始数据）。
+#[must_use]
+pub fn sort_feed_items<'a>(
+    mut items: Vec<&'a Arc<FeedItem>>,
+    feeds: &[Arc<models::Feed>],
+    sort_field: FeedSortField,
+    sort_order: SortOrder,
+) -> Vec<&'a Arc<FeedItem>> {
+    let source_map: std::collections::HashMap<&str, String> = feeds
+        .iter()
+        .map(|f| {
+            let label = f
+                .title
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&f.name);
+            (f.id.as_str(), label.to_lowercase())
+        })
+        .collect();
+
+    items.sort_by(|a, b| {
+        let cmp = match sort_field {
+            FeedSortField::DateAdded => a.added_at.cmp(&b.added_at),
+            FeedSortField::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+            FeedSortField::Source => {
+                let a_src = source_map
+                    .get(a.feed_id.as_str())
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let b_src = source_map
+                    .get(b.feed_id.as_str())
+                    .map(String::as_str)
+                    .unwrap_or("");
+                a_src.cmp(b_src)
+            }
+        };
+        match sort_order {
+            SortOrder::Ascending => cmp,
+            SortOrder::Descending => cmp.reverse(),
+        }
+    });
+    items
+}
+
 /// 获取当前订阅源列表
 #[must_use]
 pub fn get_feed_items<'a>(
@@ -156,6 +209,8 @@ pub fn get_feed_items<'a>(
             feed_items.iter().collect()
         } else if feed_id == models::ids::FEED_UNREAD {
             feed_items.iter().filter(|s| !s.is_read).collect()
+        } else if feed_id == models::ids::FEED_READ {
+            feed_items.iter().filter(|s| s.is_read).collect()
         } else {
             feed_items
                 .iter()

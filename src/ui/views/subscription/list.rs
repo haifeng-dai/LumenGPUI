@@ -136,45 +136,51 @@ impl SubscriptionListView {
         let ds = self.data_store.read(cx);
         let ui = cx.global::<UiState>();
         let items = get_feed_items(&ds.feed_items, &ui.selected_feed_id);
-        let visible: Vec<FeedItemViewModel> =
-            SearchEngine::search_feed_items(&self.search_text, items)
-                .into_iter()
-                .map(|item| {
-                    let all_authors = item
-                        .authors
-                        .iter()
-                        .map(author_full_name)
-                        .collect::<Vec<_>>()
-                        .join(", ");
+        let searched = SearchEngine::search_feed_items(&self.search_text, items, &ds.feeds);
+        let sorted = services::query::data::sort_feed_items(
+            searched,
+            &ds.feeds,
+            ui.feed_sort_field,
+            ui.feed_sort_order,
+        );
+        let visible: Vec<FeedItemViewModel> = sorted
+            .into_iter()
+            .map(|item| {
+                let all_authors = item
+                    .authors
+                    .iter()
+                    .map(author_full_name)
+                    .collect::<Vec<_>>()
+                    .join(", ");
 
-                    let mut meta_parts = Vec::new();
-                    if let Some(ref journal) = item.journal
-                        && !journal.is_empty()
-                    {
-                        meta_parts.push(journal.clone());
-                    } else if let Some(ref publisher) = item.publisher
-                        && !publisher.is_empty()
-                    {
-                        meta_parts.push(publisher.clone());
-                    }
+                let mut meta_parts = Vec::new();
+                if let Some(ref journal) = item.journal
+                    && !journal.is_empty()
+                {
+                    meta_parts.push(journal.clone());
+                } else if let Some(ref publisher) = item.publisher
+                    && !publisher.is_empty()
+                {
+                    meta_parts.push(publisher.clone());
+                }
 
-                    if let Some(year) = item.year {
-                        meta_parts.push(year.to_string());
-                    } else if let Some(ref pub_at) = item.published_at
-                        && !pub_at.is_empty()
-                    {
-                        meta_parts.push(pub_at.clone());
-                    }
+                if let Some(year) = item.year {
+                    meta_parts.push(year.to_string());
+                } else if let Some(ref pub_at) = item.published_at
+                    && !pub_at.is_empty()
+                {
+                    meta_parts.push(pub_at.clone());
+                }
 
-                    let meta_line = meta_parts.join(" · ");
+                let meta_line = meta_parts.join(" · ");
 
-                    FeedItemViewModel {
-                        item: (*item).clone(),
-                        authors_text: SharedString::from(all_authors),
-                        meta_text: SharedString::from(meta_line),
-                    }
-                })
-                .collect();
+                FeedItemViewModel {
+                    item: (*item).clone(),
+                    authors_text: SharedString::from(all_authors),
+                    meta_text: SharedString::from(meta_line),
+                }
+            })
+            .collect();
         if self
             .visible_subscriptions
             .iter()

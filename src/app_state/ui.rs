@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use gpui::{App, Global};
 
 use models::AdvancedSearchQuery;
-use services::query::data::{AppViewMode, SortField, SortOrder};
+use services::query::data::{AppViewMode, FeedSortField, SortField, SortOrder};
 
 /// UI 状态 — 每窗口独立的选中/排序/视图状态。
 /// 以 GPUI Global 存储，MainWindow 写入并 `refresh_windows()`，
@@ -16,6 +16,8 @@ pub struct UiState {
     pub view_mode: AppViewMode,
     pub sort_field: SortField,
     pub sort_order: SortOrder,
+    pub feed_sort_field: FeedSortField,
+    pub feed_sort_order: SortOrder,
     pub selected_feed_id: Option<String>,
     pub selected_feed_item_ids: HashSet<String>,
     pub menu_folder_expanded: HashSet<String>,
@@ -32,6 +34,8 @@ impl UiState {
             view_mode: AppViewMode::Library,
             sort_field: SortField::default(),
             sort_order: SortOrder::default(),
+            feed_sort_field: FeedSortField::default(),
+            feed_sort_order: SortOrder::Descending,
             selected_feed_id: Some(models::ids::FEED_ALL.to_string()),
             selected_feed_item_ids: HashSet::new(),
             menu_folder_expanded: HashSet::new(),

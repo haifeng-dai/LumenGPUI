@@ -41,8 +41,24 @@ impl SearchEngine {
     pub fn search_feed_items<'a>(
         query: &str,
         items: impl IntoIterator<Item = &'a Arc<FeedItem>>,
+        feeds: &[Arc<models::Feed>],
     ) -> Vec<&'a Arc<FeedItem>> {
         let query = query.trim().to_lowercase();
+        let source_map: std::collections::HashMap<&str, String> = if query.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            feeds
+                .iter()
+                .map(|f| {
+                    let label = f
+                        .title
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&f.name);
+                    (f.id.as_str(), label.to_lowercase())
+                })
+                .collect()
+        };
         items
             .into_iter()
             .filter(|item| {
@@ -59,6 +75,13 @@ impl SearchEngine {
                         .publisher
                         .as_ref()
                         .is_some_and(|value| value.to_lowercase().contains(&query))
+                    || item
+                        .published_at
+                        .as_ref()
+                        .is_some_and(|value| value.to_lowercase().contains(&query))
+                    || source_map
+                        .get(item.feed_id.as_str())
+                        .is_some_and(|src| src.contains(&query))
             })
             .collect()
     }

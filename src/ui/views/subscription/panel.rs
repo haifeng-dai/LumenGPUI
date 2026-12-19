@@ -289,6 +289,7 @@ impl Render for SubscriptionPanel {
 
                 let all_total = all_subs_feed.map_or(0, |f| f.total_count);
                 let unread_total = unread_feed.map_or(0, |f| f.unread_count);
+                let read_total = all_total.saturating_sub(unread_total);
 
                 div()
                     .flex()
@@ -329,6 +330,23 @@ impl Render for SubscriptionPanel {
                         },
                         cx,
                     ))
+                    .child(self.render_static_item(
+                        StaticItemProps {
+                            icon_builder: Box::new(|color| {
+                                Icon::new(IconName::Check)
+                                    .small()
+                                    .text_color(color)
+                                    .into_any_element()
+                            }),
+                            text: t(I18nKey::StatusRead, lang).to_string(),
+                            count: read_total.to_string(),
+                            is_selected: selected_feed_id.as_ref()
+                                == Some(&models::ids::FEED_READ.to_string()),
+                            id: models::ids::FEED_READ.to_string(),
+                            theme: theme.clone(),
+                        },
+                        cx,
+                    ))
                     .child(div().h(rems(0.0625)).bg(theme.border).my_2().mx_4())
                     .child({
                         div()
@@ -344,6 +362,7 @@ impl Render for SubscriptionPanel {
                                     .filter(|f| {
                                         f.id != models::ids::FEED_ALL
                                             && f.id != models::ids::FEED_UNREAD
+                                            && f.id != models::ids::FEED_READ
                                     })
                                     .map(|feed| {
                                         self.render_feed_item(

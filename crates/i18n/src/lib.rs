@@ -223,6 +223,8 @@ pub enum I18nKey {
 
     // Context Menu
     NewFolder,
+    ExpandAllFolders,
+    CollapseAllFolders,
     EmptyTrash,
     Rename,
     Delete,
@@ -506,6 +508,8 @@ pub enum I18nKey {
     SortByAuthor,
     SortByYear,
     SortByJournal,
+    SortByDateAdded,
+    SortBySubscriptionSource,
     SortAscending,
     SortDescending,
 
@@ -628,6 +632,8 @@ pub enum I18nKey {
     AiApiKey,
     AiApiBase,
     AiModel,
+    AiTemperature,
+    AiMaxTokens,
     AiContextWindow,
     AiCompressionStrategy,
     SlidingWindow,

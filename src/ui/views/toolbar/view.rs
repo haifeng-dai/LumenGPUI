@@ -18,7 +18,7 @@ use gpui_component::{
 use i18n::{I18nKey, t};
 use services::{
     app::MainApp,
-    query::data::{AppViewMode, SortField, SortOrder},
+    query::data::{AppViewMode, FeedSortField, SortField, SortOrder},
 };
 use std::sync::Arc;
 
@@ -35,6 +35,8 @@ pub enum ToolbarEvent {
     RunDuplicateDetection,
     /// 排序方式改变
     SortChanged(SortField, SortOrder),
+    /// 订阅文章排序方式改变
+    FeedSortChanged(FeedSortField, SortOrder),
     /// 打开设置
     OpenSettings,
     /// 打开添加订阅对话框（订阅视图下的加号按钮，与右键菜单行为一致）
@@ -118,7 +120,9 @@ impl ToolbarView {
         let view_weak = cx.entity().downgrade();
 
         let ui = cx.global::<crate::app_state::ui::UiState>();
+        let view_mode = ui.view_mode;
         let (current_field, current_order) = (ui.sort_field, ui.sort_order);
+        let (current_feed_field, current_feed_order) = (ui.feed_sort_field, ui.feed_sort_order);
         let _ = ui;
 
         let menu = PopupMenu::build(window, cx, move |mut menu, window, _cx| {
@@ -126,6 +130,55 @@ impl ToolbarView {
             menu = menu.min_w(width);
 
             menu = menu.label(t(I18nKey::SortBy, lang));
+            if view_mode == AppViewMode::Subscription {
+                for (field, label_key) in [
+                    (FeedSortField::DateAdded, I18nKey::SortByDateAdded),
+                    (FeedSortField::Title, I18nKey::SortByTitle),
+                    (FeedSortField::Source, I18nKey::SortBySubscriptionSource),
+                ] {
+                    let view_weak = view_weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(t(label_key, lang))
+                            .checked(current_feed_field == field)
+                            .on_click(move |_, _, cx| {
+                                if let Some(view) = view_weak.upgrade() {
+                                    view.update(cx, |this, cx| {
+                                        cx.emit(ToolbarEvent::FeedSortChanged(
+                                            field,
+                                            current_feed_order,
+                                        ));
+                                        this.sort_menu = None;
+                                        cx.notify();
+                                    });
+                                }
+                            }),
+                    );
+                }
+                menu = menu.separator();
+                for (order, label_key) in [
+                    (SortOrder::Ascending, I18nKey::SortAscending),
+                    (SortOrder::Descending, I18nKey::SortDescending),
+                ] {
+                    let view_weak = view_weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(t(label_key, lang))
+                            .checked(current_feed_order == order)
+                            .on_click(move |_, _, cx| {
+                                if let Some(view) = view_weak.upgrade() {
+                                    view.update(cx, |this, cx| {
+                                        cx.emit(ToolbarEvent::FeedSortChanged(
+                                            current_feed_field,
+                                            order,
+                                        ));
+                                        this.sort_menu = None;
+                                        cx.notify();
+                                    });
+                                }
+                            }),
+                    );
+                }
+                return menu;
+            }
             menu = menu.item(
                 PopupMenuItem::new(t(I18nKey::SortByTitle, lang))
                     .checked(current_field == SortField::Title)
@@ -419,22 +472,22 @@ impl ToolbarView {
                         h_flex()
                             .gap_2()
                             .items_center()
+                            .child(
+                                Button::new("sort-trigger")
+                                    .icon(IconName::ArrowUpDown)
+                                    .ghost()
+                                    .h(rems(1.5))
+                                    .w(rems(1.5))
+                                    .selected(self.sort_menu.is_some())
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_sort_menu(window, cx);
+                                    })),
+                            )
                             .when(view_mode == AppViewMode::Library, |this| {
                                 this.child(
-                                    Button::new("sort-trigger")
-                                        .icon(IconName::ArrowUpDown)
-                                        .ghost()
-                                        .h(rems(1.5))
-                                        .w(rems(1.5))
-                                        .selected(self.sort_menu.is_some())
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.toggle_sort_menu(window, cx);
-                                        })),
-                                )
-                                .child(
                                     Button::new("find-duplicates-trigger")
                                         .icon(IconName::DuplicateSearch)
                                         .accessibility_label(t(
