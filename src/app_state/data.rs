@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Result;
-use database::Database;
+use services::Database;
 use gpui::{Context, Entity, EventEmitter};
 use log::{debug, error, info, warn};
 use models::{Feed, FeedItem, Folder, Literature, Tag};

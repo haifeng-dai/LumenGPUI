@@ -10,7 +10,7 @@ use gpui_component::{
 };
 use i18n::{I18nKey, t};
 use models::Literature;
-use parser::normalize::author_full_name;
+use services::normalize::author_full_name;
 use services::app::MainApp;
 use std::sync::Arc;
 

@@ -48,6 +48,13 @@ impl SubscriptionDomainService {
         Ok(res)
     }
 
+    /// 启动后台订阅定时刷新循环。
+    pub fn start_background_loop(&self) {
+        self.feed_service
+            .clone()
+            .start_background_loop(self.ctx.db().clone(), self.notify_data_changed.clone());
+    }
+
     pub fn add_feed(&self, name: String, url: String, interval: u32) -> Result<()> {
         let id = Uuid::new_v4().to_string();
         info!(

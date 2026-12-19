@@ -535,7 +535,7 @@ mod tests {
         let (app, _sync_rx) = MainApp::new(config, local_state_manager, AppUiState::default());
 
         let literature_id = uuid::Uuid::new_v4().to_string();
-        let file_path = app.file_manager.get_attachments_dir().join("old_ab12.pdf");
+        let file_path = app.ctx.file_manager().get_attachments_dir().join("old_ab12.pdf");
         fs::write(&file_path, b"temporary PDF fixture").unwrap();
         let mut literature = create_literature(literature_id.clone(), "Paper");
         let mut attachment = create_attachment(
@@ -556,7 +556,7 @@ mod tests {
         assert!(summary.failures.is_empty());
         assert!(!file_path.exists());
         let renamed_path = app
-            .file_manager
+            .ctx.file_manager()
             .get_attachments_dir()
             .join("Draft-Paper_ab12.pdf");
         assert!(renamed_path.is_file());

@@ -17,7 +17,7 @@ use i18n::{I18nKey, t};
 use log::{debug, info};
 use models::constructors::*;
 use models::{Literature, PublicationType};
-use parser::normalize::*;
+use services::normalize::*;
 use services::app::MainApp;
 use std::sync::Arc;
 

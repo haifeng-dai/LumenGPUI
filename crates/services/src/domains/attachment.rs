@@ -240,6 +240,12 @@ impl AttachmentDomainService {
         self.ctx.db().get_attachment(id).unwrap_or(None)
     }
 
+    #[must_use]
+    pub fn literature_attachments(&self, literature_id: &str) -> Vec<Attachment> {
+        self.attachment_service
+            .literature_attachments(self.ctx.db(), literature_id)
+    }
+
     /// 判断文件是否应使用外部程序打开（非 PDF 或启用了外置阅读器时为 true）。
     #[must_use]
     pub fn should_use_external_viewer(&self, path: &str) -> bool {

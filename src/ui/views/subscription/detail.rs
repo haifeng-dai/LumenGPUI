@@ -8,7 +8,7 @@ use gpui::{
 use gpui_component::{ActiveTheme, Icon, h_flex, label::Label, v_flex};
 use i18n::{I18nKey, t, tf};
 use models::FeedItem;
-use parser::normalize::author_full_name;
+use services::normalize::author_full_name;
 use services::app::MainApp;
 use std::sync::Arc;
 

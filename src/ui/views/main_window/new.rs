@@ -198,7 +198,7 @@ impl super::MainWindow {
         // 广播通道（桥接 MainApp 非 GPUI 上下文 → 所有窗口）
         let (tx, _) = tokio::sync::broadcast::channel::<RefreshMsg>(32);
         let mut rx = tx.subscribe();
-        *app.refresh_tx.lock().unwrap() = Some(tx);
+        *app.ctx.refresh_tx().lock().unwrap() = Some(tx);
         let data_store_for_spawn = data_store.clone();
         let this_weak: gpui::WeakEntity<Self> = cx.entity().downgrade();
         cx.spawn(move |_: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {

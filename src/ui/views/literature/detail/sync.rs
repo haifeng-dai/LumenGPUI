@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui_component::ActiveTheme;
 use log::debug;
-use parser::normalize::author_full_name;
+use services::normalize::author_full_name;
 
 use super::{DetailMode, SingleDetailBuffer};
 

@@ -25,3 +25,7 @@ pub mod sync;
 pub mod theme;
 pub mod translation;
 pub mod utils;
+
+pub use database::Database;
+pub use database::state::LocalStateManager;
+pub use parser::normalize;

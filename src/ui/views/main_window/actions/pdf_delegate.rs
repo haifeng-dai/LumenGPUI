@@ -239,8 +239,8 @@ impl PdfReaderDelegate for AppPdfDelegate {
 
     fn current_literature_attachments(&self) -> Vec<models::Attachment> {
         self.app
-            .attachment_service
-            .literature_attachments(&self.app.db, &self.literature_id)
+            .attachment_domain
+            .literature_attachments(&self.literature_id)
     }
 
     fn add_chat_message(

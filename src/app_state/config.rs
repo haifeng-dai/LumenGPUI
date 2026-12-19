@@ -1,7 +1,7 @@
 use gpui::{App, Global};
 use i18n::Language;
 
-use database::state::LocalStateManager;
+use services::LocalStateManager;
 use models::config::AppConfig;
 
 pub struct ConfigStore {

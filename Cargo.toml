@@ -42,12 +42,8 @@ uuid = "1.0"
 
 [dependencies]
 models = { workspace = true }
-database = { workspace = true }
 services = { workspace = true }
-parser = { workspace = true }
 i18n = { workspace = true, features = ["gpui"] }
-pdf_translation = { workspace = true }
-ai = { workspace = true }
 components = { workspace = true }
 latex = { workspace = true }
 anyhow = { workspace = true }
@@ -71,6 +67,10 @@ sha2 = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 unicode-normalization = { workspace = true }
 uuid = { workspace = true, features = ["serde", "v4"] }
+
+[dev-dependencies]
+database = { workspace = true }
+parser = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2"

@@ -193,14 +193,7 @@ fn main() {
                 .start_auto_sync_loop(sync_rx);
 
             // 启动订阅后台更新循环
-            let notify = Arc::new({
-                let app = app_controller.clone();
-                move || app.notify_data_changed()
-            });
-            app_controller
-                .feed_service
-                .clone()
-                .start_background_loop(app_controller.db.clone(), notify);
+            app_controller.subscription_domain.start_background_loop();
 
             // 3. 绑定退出快捷键
             cx.bind_keys([KeyBinding::new(

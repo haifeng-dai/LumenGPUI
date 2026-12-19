@@ -14,7 +14,7 @@ use log::{debug, info, warn};
 // ── 3. 工作区依赖库导入 (Workspace Crates) ──
 use i18n::{I18nKey, Language, t};
 use models::{Literature, ReadingStatus, Tag};
-use parser::normalize::author_full_name;
+use services::normalize::author_full_name;
 
 // ── 4. 本地模块导入 (Crate Internals) ──
 use crate::app_state::data::DataStore;
