@@ -18,9 +18,9 @@ impl MainApp {
         let mut feed = create_feed(id.clone(), name, FeedType::Rss);
         feed.url = Some(url);
         feed.update_interval = interval;
-        self.op_notify(|| self.feed_service.add_feed(&self.db, feed))?;
+        self.op_notify(|| self.feed_service.add_feed(self.ctx.db(), feed))?;
         let feed_mgr = self.feed_service.clone();
-        let db = self.db.clone();
+        let db = self.ctx.db().clone();
         RUNTIME.spawn(async move {
             info!("MainApp: 启动新订阅的首次刷新 (id={id})");
             let _ = feed_mgr.refresh_feed(db, id).await;
@@ -31,14 +31,14 @@ impl MainApp {
 
     pub fn update_feed(&self, id: String, name: String, url: String, interval: u32) -> Result<()> {
         info!("MainApp: 更新订阅 (id={id})");
-        let mut feed = self.db.get_feed(&id)?.ok_or_else(|| {
+        let mut feed = self.ctx.db().get_feed(&id)?.ok_or_else(|| {
             warn!("MainApp: 更新订阅失败，未找到 (id={id})");
             anyhow!("订阅不存在")
         })?;
         feed.name = name;
         feed.url = Some(url);
         feed.update_interval = interval;
-        self.op_notify(|| self.feed_service.update_feed(&self.db, &feed))
+        self.op_notify(|| self.feed_service.update_feed(self.ctx.db(), &feed))
     }
 
     /// 立即刷新单个订阅（手动触发，不等待后台轮询周期）。
@@ -46,12 +46,12 @@ impl MainApp {
     /// 异步执行；发起后立即返回，UI 无需等待抓取完成。
     pub fn refresh_feed(&self, id: &str) -> Result<()> {
         info!("MainApp: 手动刷新订阅 (id={id})");
-        if self.db.get_feed(id)?.is_none() {
+        if self.ctx.db().get_feed(id)?.is_none() {
             warn!("MainApp: 刷新订阅失败，未找到 (id={id})");
             return Err(anyhow!("订阅不存在"));
         }
         let feed_mgr = self.feed_service.clone();
-        let db = self.db.clone();
+        let db = self.ctx.db().clone();
         let id_owned = id.to_string();
         RUNTIME.spawn(async move {
             if let Err(e) = feed_mgr.refresh_feed(db, id_owned).await {
@@ -76,26 +76,24 @@ impl MainApp {
             let _ = tx.try_send(r);
         });
         let feed_mgr = self.feed_service.clone();
-        let db = self.db.clone();
-        let refresh_tx = self.refresh_tx.clone();
+        let db = self.ctx.db().clone();
+        let notify = self.ctx.data_changed_notify();
         RUNTIME.spawn(async move {
             let _ = feed_mgr.refresh_all(db, on_result).await;
             // 整轮结束 → 触发 UI 重绘（仅 DataChanged，不触发同步请求）
-            if let Some(tx) = &*refresh_tx.lock().unwrap() {
-                let _ = tx.send(crate::notify::RefreshMsg::DataChanged);
-            }
+            notify();
         });
         Ok(rx)
     }
 
     pub fn delete_feed(&self, id: &str) -> Result<()> {
         info!("MainApp: 删除订阅 (id={id})");
-        self.op_notify(|| self.feed_service.delete_feed(&self.db, id))
+        self.op_notify(|| self.feed_service.delete_feed(self.ctx.db(), id))
     }
 
     pub fn set_feed_item_read_status(&self, id: &str, is_read: bool) -> Result<()> {
         self.feed_service
-            .update_feed_item_read_status(&self.db, id, is_read)?;
+            .update_feed_item_read_status(self.ctx.db(), id, is_read)?;
         self.sync_service.request_sync();
         Ok(())
     }
@@ -104,21 +102,22 @@ impl MainApp {
     pub fn delete_selected_feed_items(&self, ids: Vec<String>) -> Result<()> {
         debug!("MainApp: 批量删除订阅项 ({} 条)", ids.len());
         for id in ids {
-            self.feed_service.delete_feed_item(&self.db, &id)?;
+            self.feed_service.delete_feed_item(self.ctx.db(), &id)?;
         }
         self.notify_data_changed();
         Ok(())
     }
 
     pub fn add_feed_item_to_library(&self, id: &str) -> Result<String> {
-        let item = self.db.get_feed_item(id)?.ok_or_else(|| {
+        let item = self.ctx.db().get_feed_item(id)?.ok_or_else(|| {
             warn!("MainApp: 添加订阅项到文献库失败，未找到 (id={id})");
             anyhow!("订阅项不存在")
         })?;
         if item.is_added_to_library {
             debug!("MainApp: 订阅项已添加过 (id={id}), 尝试查找已有文献");
             if let Some(lit) = self
-                .db
+                .ctx
+                .db()
                 .get_all_literatures()?
                 .iter()
                 .find(|l| l.title == item.title)
@@ -165,12 +164,12 @@ impl MainApp {
         lit.publication = Some(publication);
         self.op_notify(|| {
             self.literature_service.save_literature(
-                self.db.clone(),
+                self.ctx.db().clone(),
                 self.data_changed_notify(),
                 lit,
             )?;
             self.feed_service
-                .update_feed_item_added_status(&self.db, id, true)
+                .update_feed_item_added_status(self.ctx.db(), id, true)
         })?;
         Ok(lit_id)
     }

@@ -26,7 +26,7 @@ impl MainApp {
         self.op_notify(|| {
             for aid in Self::resolve_smart_targets(id, selected_ids) {
                 self.literature_service
-                    .add_literature_to_folder(&self.db, &aid, f)?;
+                    .add_literature_to_folder(self.ctx.db(), &aid, f)?;
             }
             Ok(())
         })
@@ -40,7 +40,7 @@ impl MainApp {
         self.op_notify(|| {
             for aid in Self::resolve_smart_targets(id, selected_ids) {
                 self.literature_service
-                    .remove_literature_from_folder(&self.db, &aid, f)?;
+                    .remove_literature_from_folder(self.ctx.db(), &aid, f)?;
             }
             Ok(())
         })
@@ -65,7 +65,7 @@ impl MainApp {
         self.op_notify(|| {
             for aid in Self::resolve_smart_targets(id, selected_ids) {
                 self.feed_service
-                    .update_feed_item_read_status(&self.db, &aid, read)?;
+                    .update_feed_item_read_status(self.ctx.db(), &aid, read)?;
             }
             Ok(())
         })

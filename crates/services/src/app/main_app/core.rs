@@ -1,4 +1,5 @@
 use crate::analysis::CCFService;
+use crate::context::AppContext;
 use crate::database_sync::{DatabaseSetupDirection, DatabaseSyncTarget};
 use crate::feed::FeedService;
 use crate::feed::FetcherService;
@@ -107,34 +108,50 @@ impl MainApp {
         if let Err(e) = sync_service.restore_file_status_from_persistent_conflicts() {
             debug!("MainApp: 恢复文件冲突状态失败: {e}");
         }
+        let translation_service = Arc::new(Mutex::new(TranslationService::new(
+            &config.translation.engine,
+            &initial_state.translation_keys,
+        )));
+        let ctx = Arc::new(AppContext::new(
+            db,
+            Arc::new(std::sync::RwLock::new(initial_state)),
+            local_state_manager,
+            file_manager,
+            config,
+            refresh_tx,
+        ));
         (
             Self {
                 sync_state,
                 dangerous_op_confirm: Mutex::new(None),
                 duplicate_merge_lock: Mutex::new(()),
-                refresh_tx,
+                refresh_tx: ctx.refresh_tx().clone(),
                 literature_service: Arc::new(LiteratureService::new()),
                 attachment_service: Arc::new(AttachmentService::new()),
                 folder_service: Arc::new(FolderService::new()),
                 tag_service: Arc::new(TagService::new()),
                 feed_service: Arc::new(FeedService::new()),
-                db,
-                file_manager,
+                db: ctx.db().clone(),
+                file_manager: ctx.file_manager().clone(),
                 sync_service,
                 fetcher_service: Arc::new(FetcherService::new()),
                 export_manager: Arc::new(ExportManager::new()),
                 ccf_service: Arc::new(CCFService::new()),
-                local_state: Arc::new(std::sync::RwLock::new(initial_state.clone())),
-                local_state_manager,
-                translation_service: Arc::new(Mutex::new(TranslationService::new(
-                    &config.translation.engine,
-                    &initial_state.translation_keys,
-                ))),
-                config: Mutex::new(config),
+                local_state: ctx.local_state().clone(),
+                local_state_manager: ctx.local_state_manager().clone(),
+                translation_service,
+                config: ctx.config().clone(),
                 language_preview: Mutex::new(None),
+                ctx,
             },
             sync_rx,
         )
+    }
+
+    /// 获取共享基础设施组合根。
+    #[must_use]
+    pub fn ctx(&self) -> &Arc<AppContext> {
+        &self.ctx
     }
 
     /// OPS-001: 危险维护操作二次确认。
@@ -165,8 +182,8 @@ impl MainApp {
         if self.webdav_setup_for_settings(&new_config)? {
             return Err(anyhow!(SyncError::SetupRequired));
         }
-        crate::config::save_config(&self.local_state_manager, &new_config)?;
-        let local_state = self.local_state.read().unwrap().clone();
+        crate::config::save_config(self.ctx.local_state_manager(), &new_config)?;
+        let local_state = self.ctx.local_state().read().unwrap().clone();
         self.apply_committed_config(new_config, local_state, false, None, None)
             .map(|_| ())
     }
@@ -176,7 +193,7 @@ impl MainApp {
         if !new_config.webdav.enabled {
             return Ok(false);
         }
-        let current = self.config.lock().unwrap();
+        let current = self.ctx.config_snapshot();
         let fingerprint = |config: &AppConfig| {
             file::WebDavConfig {
                 enabled: config.webdav.enabled,
@@ -205,12 +222,12 @@ impl MainApp {
         if !new_config.database.use_remote {
             return Ok(None);
         }
-        let current = self.config.lock().unwrap().clone();
+        let current = self.ctx.config_snapshot();
         let target = DatabaseSyncTarget::for_config(&new_config.database);
         let target_changed =
             target.fingerprint != DatabaseSyncTarget::for_config(&current.database).fingerprint;
         let activating = !current.database.use_remote && new_config.database.use_remote;
-        let state = self.db.get_local_sync_state()?;
+        let state = self.ctx.db().get_local_sync_state()?;
         // 未完成的切换在重新启用远程数据库时要求再次确认。
         if target_changed
             || (activating
@@ -249,27 +266,28 @@ impl MainApp {
         if webdav_setup.is_some() && new_local_state.webdav_password.is_empty() {
             return Err(anyhow!(SyncError::SetupRequired));
         }
-        let old_local_state = self.local_state.read().unwrap().clone();
-        let was_pending = self.db.webdav_setup_pending()?;
-        self.local_state_manager.save_all(&new_local_state)?;
+        let old_local_state = self.ctx.local_state().read().unwrap().clone();
+        let was_pending = self.ctx.db().webdav_setup_pending()?;
+        self.ctx.local_state_manager().save_all(&new_local_state)?;
         if webdav_setup.is_some() {
             // 在新配置落盘前留下中断标记；重启或失败后必须重新确认，不能自动覆盖。
-            if let Err(error) = self.db.set_webdav_setup_pending(true) {
-                let _ = self.local_state_manager.save_all(&old_local_state);
+            if let Err(error) = self.ctx.db().set_webdav_setup_pending(true) {
+                let _ = self.ctx.local_state_manager().save_all(&old_local_state);
                 return Err(error.into());
             }
         }
-        if let Err(error) = crate::config::save_config(&self.local_state_manager, &new_config) {
-            let _ = self.local_state_manager.save_all(&old_local_state);
+        if let Err(error) = crate::config::save_config(self.ctx.local_state_manager(), &new_config)
+        {
+            let _ = self.ctx.local_state_manager().save_all(&old_local_state);
             if webdav_setup.is_some() {
-                let _ = self.db.set_webdav_setup_pending(was_pending);
+                let _ = self.ctx.db().set_webdav_setup_pending(was_pending);
             }
             return Err(error);
         }
         let secrets_changed = old_local_state.webdav_password != new_local_state.webdav_password
             || old_local_state.google_drive_refresh_token
                 != new_local_state.google_drive_refresh_token;
-        *self.local_state.write().unwrap() = new_local_state.clone();
+        *self.ctx.local_state().write().unwrap() = new_local_state.clone();
         self.apply_committed_config(
             new_config,
             new_local_state,
@@ -287,7 +305,7 @@ impl MainApp {
         database_setup: Option<(DatabaseSyncTarget, DatabaseSetupDirection)>,
         webdav_setup: Option<WebDavSetupDirection>,
     ) -> Result<Option<tokio::sync::oneshot::Receiver<Result<(), SyncError>>>> {
-        let old_config = self.config.lock().unwrap().clone();
+        let old_config = self.ctx.config_snapshot();
         let (backend_name, backend_config_json) =
             if new_config.webdav.enabled && !local_state.webdav_password.is_empty() {
                 let cfg = serde_json::to_string(&file::WebDavConfig {
@@ -331,19 +349,19 @@ impl MainApp {
             } else {
                 None
             };
-        let keys = self.local_state.read().unwrap().translation_keys.clone();
+        let keys = self.ctx.local_state().read().unwrap().translation_keys.clone();
         self.translation_service
             .lock()
             .unwrap()
             .switch_engine(&new_config.translation.engine, &keys);
-        *self.config.lock().unwrap() = new_config;
+        self.ctx.set_config(new_config);
         self.notify_ui_changed();
         Ok(completion)
     }
 
     /// 设置窗口中的可撤销局部预览；不持久化，也不触碰同步配置。
     pub fn preview_translation_engine(&self, engine: &str) {
-        let keys = self.local_state.read().unwrap().translation_keys.clone();
+        let keys = self.ctx.local_state().read().unwrap().translation_keys.clone();
         self.translation_service
             .lock()
             .unwrap()
@@ -366,9 +384,8 @@ impl MainApp {
         if let Some(language) = self.language_preview.lock().unwrap().as_deref() {
             return language.parse().unwrap_or_default();
         }
-        self.config
-            .lock()
-            .unwrap()
+        self.ctx
+            .config_snapshot()
             .ui
             .language
             .parse()
@@ -377,9 +394,7 @@ impl MainApp {
 
     pub fn notify_data_changed(&self) {
         self.sync_service.request_sync();
-        if let Some(ref tx) = *self.refresh_tx.lock().unwrap() {
-            let _ = tx.send(crate::notify::RefreshMsg::DataChanged);
-        }
+        self.ctx.notify_data_changed();
     }
 
     /// 构造一个后台刷新通知闭包，供服务层异步任务回调使用。
@@ -387,18 +402,11 @@ impl MainApp {
     /// 仅发送 `RefreshMsg::DataChanged`（等价于 `notify_data_changed` 的刷新半部分）；
     /// 同步请求由调用方在需要时显式触发。闭包是 `'static + Send + Sync`，可移入 Tokio 任务。
     pub(super) fn data_changed_notify(&self) -> Arc<dyn Fn() + Send + Sync> {
-        let refresh_tx = self.refresh_tx.lock().unwrap().clone();
-        Arc::new(move || {
-            if let Some(tx) = &refresh_tx {
-                let _ = tx.send(crate::notify::RefreshMsg::DataChanged);
-            }
-        })
+        self.ctx.data_changed_notify()
     }
 
     pub fn notify_ui_changed(&self) {
-        if let Some(ref tx) = *self.refresh_tx.lock().unwrap() {
-            let _ = tx.send(crate::notify::RefreshMsg::UiChanged);
-        }
+        self.ctx.notify_ui_changed();
     }
 
     /// 只读接口：最近一次文件同步摘要（UI 不得直接访问 database）。

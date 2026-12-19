@@ -26,7 +26,7 @@ impl MainApp {
             "MainApp: 导入文件到文献 lit={lit_id}, path='{}', is_main={is_main}",
             path.display()
         );
-        let lit = self.db.get_literature(lit_id)?.ok_or_else(|| {
+        let lit = self.ctx.db().get_literature(lit_id)?.ok_or_else(|| {
             warn!("MainApp: 导入失败，找不到文献 (id={lit_id})");
             anyhow!("找不到文献")
         })?;
@@ -48,7 +48,7 @@ impl MainApp {
         );
         let name = filename::generate_literature_filename(
             &opts,
-            Some(&self.config.lock().unwrap().filename_template.clone()),
+            Some(&self.ctx.config_snapshot().filename_template),
         );
         let mut new_lit = lit.clone();
         let old_main_paths: Vec<String> = if is_main {
@@ -64,7 +64,7 @@ impl MainApp {
         if is_main {
             new_lit.attachments.retain(|a| !a.is_main);
         }
-        let result = self.file_manager.upload_file_with_name(path, &name)?;
+        let result = self.ctx.file_manager().upload_file_with_name(path, &name)?;
         let mut att = models::constructors::create_attachment(
             Uuid::new_v4().to_string(),
             lit_id.to_string(),
@@ -77,7 +77,7 @@ impl MainApp {
         new_lit.updated_at = chrono::Local::now().timestamp();
         if let Err(error) = self.op_notify(|| {
             self.literature_service.save_literature(
-                self.db.clone(),
+                self.ctx.db().clone(),
                 self.data_changed_notify(),
                 new_lit,
             )
@@ -89,7 +89,7 @@ impl MainApp {
             return Err(error);
         }
         for old_path in old_main_paths {
-            if let Err(error) = self.file_manager.trash_file(&old_path) {
+            if let Err(error) = self.ctx.file_manager().trash_file(&old_path) {
                 warn!("文件系统: 移入回收站失败 [{old_path}]: {error}");
             }
         }
@@ -102,11 +102,11 @@ impl MainApp {
             return Err(anyhow!("未找到附件"));
         }
 
-        let config = self.config.lock().unwrap().clone();
+        let config = self.ctx.config_snapshot();
         let att_id = id.to_string();
         info!("MainApp: 触发附件打开准备流程");
         let sync = self.sync_service.clone();
-        let refresh_tx = self.refresh_tx.lock().unwrap().clone();
+        let refresh_tx = self.ctx.refresh_tx().lock().unwrap().clone();
 
         RUNTIME.spawn(async move {
             // 同步外壳：返回 Ok(()) 仅表示异步任务已成功提交，
@@ -173,7 +173,7 @@ impl MainApp {
 
     pub fn open_literature_main_file(&self, id: &str) -> Result<()> {
         debug!("MainApp: 打开文献主文件 (lit_id={id})");
-        let att_id = self.db.get_literature(id)?.and_then(|l| {
+        let att_id = self.ctx.db().get_literature(id)?.and_then(|l| {
             l.attachments
                 .iter()
                 .find(|a| a.is_main)
@@ -188,7 +188,7 @@ impl MainApp {
     }
 
     pub fn delete_attachment_file(&self, id: &str) -> Result<()> {
-        let att = self.db.get_attachment(id)?.ok_or_else(|| {
+        let att = self.ctx.db().get_attachment(id)?.ok_or_else(|| {
             warn!("MainApp: 删除附件失败，未找到 (id={id})");
             anyhow!("找不到附件")
         })?;
@@ -196,15 +196,15 @@ impl MainApp {
         let path = att.file_path;
         self.op_notify(|| {
             if Path::new(&path).try_exists()? {
-                self.file_manager.trash_file(&path)?;
+                self.ctx.file_manager().trash_file(&path)?;
             }
-            self.db.delete_attachment(id)?;
+            self.ctx.db().delete_attachment(id)?;
             Ok(())
         })
     }
 
     pub fn get_attachment_by_id(&self, id: &str) -> Option<Attachment> {
-        self.db.get_attachment(id).unwrap_or(None)
+        self.ctx.db().get_attachment(id).unwrap_or(None)
     }
 
     /// 判断文件是否应使用外部程序打开（非PDF或启用了外置阅读器时为true）
@@ -213,8 +213,7 @@ impl MainApp {
         if !is_pdf {
             return true;
         }
-        let config = self.config.lock().unwrap();
-        config.pdf_viewer.use_custom
+        self.ctx.config_snapshot().pdf_viewer.use_custom
     }
 
     fn open_file_with_config(path: &Path, config: &AppConfig) -> Result<()> {
@@ -272,7 +271,7 @@ impl MainApp {
     }
 
     pub fn find_duplicates(&self) -> Vec<Vec<Literature>> {
-        let result = self.literature_service.find_duplicates(&self.db);
+        let result = self.literature_service.find_duplicates(self.ctx.db());
         let total_dup: usize = result.iter().map(|g| g.len()).sum();
         debug!(
             "MainApp: 查重完成, 发现 {} 组共 {} 篇重复文献",
@@ -285,16 +284,20 @@ impl MainApp {
     pub fn merge_literature_relations(&self, source_id: &str, target_id: &str) -> Result<()> {
         info!("MainApp: 合并文献关系 source={source_id} -> target={target_id}");
         self.op_notify(|| {
-            self.db.merge_literature_relations(source_id, target_id)?;
+            self.ctx
+                .db()
+                .merge_literature_relations(source_id, target_id)?;
             Ok(())
         })
     }
 
     pub fn cleanup_orphaned_files(&self) -> Result<()> {
         info!("MainApp: 清理孤立文件...");
-        let att_dir = self.file_manager.get_attachments_dir();
+        let att_dir = self.ctx.file_manager().get_attachments_dir();
         self.attachment_service
-            .cleanup_orphaned_files(&self.db, &att_dir, |p| self.file_manager.trash_file(p))
+            .cleanup_orphaned_files(self.ctx.db(), &att_dir, |p| {
+                self.ctx.file_manager().trash_file(p)
+            })
     }
 }
 

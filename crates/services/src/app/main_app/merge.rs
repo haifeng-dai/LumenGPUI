@@ -24,7 +24,7 @@ pub struct LiteratureMergeFailure {
 
 impl MainApp {
     pub fn literature_for_review(&self, id: &str) -> Result<Literature> {
-        review_record(&self.db, id)
+        review_record(self.ctx.db(), id)
     }
 
     /// Called only after explicit pair/attachment confirmation. Reuses the existing domain operations.
@@ -51,7 +51,7 @@ impl MainApp {
         let mut stage = LiteratureMergeStage::Check;
         let mut may_have_changes = false;
         let result = (|| -> Result<Literature> {
-            validate_pair(&self.db, expected_master, expected_source, &merged, keep)?;
+            validate_pair(self.ctx.db(), expected_master, expected_source, &merged, keep)?;
             let attachments = expected_master
                 .attachments
                 .iter()
@@ -71,7 +71,7 @@ impl MainApp {
             // persistence service without update_literature's automatic file renaming side effect.
             merged.updated_at = chrono::Local::now().timestamp();
             self.literature_service.save_literature(
-                self.db.clone(),
+                self.ctx.db().clone(),
                 self.data_changed_notify(),
                 merged,
             )?;
@@ -81,11 +81,11 @@ impl MainApp {
             // The confirmation authorizes moving the duplicate to trash, never a smart-delete
             // operation that would escalate to permanent deletion if it was already moved there.
             ensure!(
-                self.db.get_literature(&expected_source.id)?.is_some(),
+                self.ctx.db().get_literature(&expected_source.id)?.is_some(),
                 "Merge source disappeared"
             );
             self.literature_service.set_literature_folders(
-                &self.db,
+                self.ctx.db(),
                 &expected_source.id,
                 vec![models::ids::FOLDER_TRASH.to_string()],
             )?;

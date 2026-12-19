@@ -38,7 +38,7 @@ impl MainApp {
         );
         self.op_notify(|| {
             self.literature_service.save_literature(
-                self.db.clone(),
+                self.ctx.db().clone(),
                 self.data_changed_notify(),
                 lit,
             )
@@ -52,10 +52,10 @@ impl MainApp {
             lit.title.chars().take(40).collect::<String>(),
             lit.id
         );
-        let template = self.config.lock().unwrap().filename_template.clone();
-        let attachments_root = self.file_manager.get_attachments_dir();
+        let template = self.ctx.config_snapshot().filename_template;
+        let attachments_root = self.ctx.file_manager().get_attachments_dir();
         let _renamed = self.literature_service.update_literature_details(
-            self.db.clone(),
+            self.ctx.db().clone(),
             self.data_changed_notify(),
             &template,
             &attachments_root,
@@ -67,22 +67,22 @@ impl MainApp {
 
     /// 内部删除实现，不触发 notify（供批量方法复用）
     fn delete_literature_inner(&self, id: &str) -> Result<()> {
-        let in_trash = self.db.get_literature(id)?.is_some_and(|lit| {
+        let in_trash = self.ctx.db().get_literature(id)?.is_some_and(|lit| {
             lit.folder_ids
                 .contains(&models::ids::FOLDER_TRASH.to_string())
         });
         if in_trash {
             info!("MainApp: 物理删除文献 (id={id})");
             self.literature_service.delete_literature(
-                &self.db,
-                &self.local_state_manager,
-                |p| self.file_manager.trash_file(p),
+                self.ctx.db(),
+                self.ctx.local_state_manager(),
+                |p| self.ctx.file_manager().trash_file(p),
                 id,
             )?;
         } else {
             info!("MainApp: 移动文献到回收站 (id={id})");
             self.literature_service.set_literature_folders(
-                &self.db,
+                self.ctx.db(),
                 id,
                 vec![models::ids::FOLDER_TRASH.to_string()],
             )?;
@@ -110,7 +110,8 @@ impl MainApp {
 
     pub fn empty_trash(&self) -> Result<()> {
         let ids: Vec<String> = self
-            .db
+            .ctx
+            .db()
             .get_literatures_by_folder(models::ids::FOLDER_TRASH)?
             .iter()
             .map(|l| l.id.clone())
@@ -132,29 +133,32 @@ impl MainApp {
         );
         let mut folder = folder;
         folder.parent_id = parent_id;
-        self.op_notify(|| self.folder_service.save_folder(&self.db, folder))
+        self.op_notify(|| self.folder_service.save_folder(self.ctx.db(), folder))
     }
 
     pub fn delete_folder(&self, id: &str) -> Result<()> {
         info!("MainApp: 删除文件夹 (id={id})");
         self.op_notify(|| {
             self.folder_service
-                .delete_folder(&self.db, || self.notify_data_changed(), id, true)
+                .delete_folder(self.ctx.db(), || self.notify_data_changed(), id, true)
         })
     }
     pub fn rename_folder(&self, id: &str, name: String) -> Result<()> {
         debug!("MainApp: 重命名文件夹 (id={id}) -> '{name}'");
-        self.op_notify(|| self.folder_service.update_folder_name(&self.db, id, name))
+        self.op_notify(|| {
+            self.folder_service
+                .update_folder_name(self.ctx.db(), id, name)
+        })
     }
     pub fn move_folder(&self, id: &str, parent_id: Option<String>) -> Result<()> {
         info!("MainApp: 移动文件夹 (id={id}) -> parent={parent_id:?}");
-        self.op_notify(|| self.folder_service.move_folder(&self.db, id, parent_id))
+        self.op_notify(|| self.folder_service.move_folder(self.ctx.db(), id, parent_id))
     }
     pub fn add_literature_to_folder(&self, lit_id: &str, f_id: &str) -> Result<()> {
         debug!("MainApp: 添加文献到文件夹 lit={lit_id}, folder={f_id}");
         self.op_notify(|| {
             self.literature_service
-                .add_literature_to_folder(&self.db, lit_id, f_id)
+                .add_literature_to_folder(self.ctx.db(), lit_id, f_id)
         })
     }
 
@@ -162,20 +166,20 @@ impl MainApp {
         debug!("MainApp: 从文件夹移除文献 lit={lit_id}, folder={f_id}");
         self.op_notify(|| {
             self.literature_service
-                .remove_literature_from_folder(&self.db, lit_id, f_id)
+                .remove_literature_from_folder(self.ctx.db(), lit_id, f_id)
         })
     }
     pub fn restore_literature(&self, lit_id: &str, target: Option<&str>) -> Result<()> {
         debug!("MainApp: 恢复文献 lit={lit_id}, target={target:?}");
         self.op_notify(|| {
             self.literature_service.remove_literature_from_folder(
-                &self.db,
+                self.ctx.db(),
                 lit_id,
                 models::ids::FOLDER_TRASH,
             )?;
             if let Some(f) = target {
                 self.literature_service
-                    .add_literature_to_folder(&self.db, lit_id, f)?;
+                    .add_literature_to_folder(self.ctx.db(), lit_id, f)?;
             }
             Ok(())
         })
@@ -183,8 +187,8 @@ impl MainApp {
 
     /// 批量重命名所有未删除文献的本地附件。
     pub fn batch_rename_files(&self, template: &str) -> Result<BatchRenameSummary> {
-        let attachments_root = self.file_manager.get_attachments_dir();
-        let literatures = self.db.get_all_literatures()?;
+        let attachments_root = self.ctx.file_manager().get_attachments_dir();
+        let literatures = self.ctx.db().get_all_literatures()?;
         let mut summary = BatchRenameSummary::default();
         let mut persisted_changes = false;
 
@@ -218,7 +222,7 @@ impl MainApp {
                     })
                     .collect::<Vec<_>>();
                 match self.literature_service.save_literature(
-                    self.db.clone(),
+                    self.ctx.db().clone(),
                     self.data_changed_notify(),
                     literature,
                 ) {

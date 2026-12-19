@@ -4,7 +4,7 @@ use super::MainApp;
 
 impl MainApp {
     pub fn check_local_files(&self) -> Result<(usize, Vec<String>)> {
-        self.attachment_service.check_local_files(&self.db)
+        self.attachment_service.check_local_files(self.ctx.db())
     }
 
     /// 开发维护入口；UI 完成二次确认后调用。

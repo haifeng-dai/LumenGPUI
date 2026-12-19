@@ -1,7 +1,6 @@
 // Windows GUI 应用配置：不显示控制台窗口
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-use database::state::LocalStateManager;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use gpui::AsyncApp;
 use gpui::{
@@ -22,10 +21,10 @@ use lumen_gpui::{
     },
     ui::views::main_window::{MainWindow, build_app_menus},
 };
-use models::config::AppConfig;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+use services::config::get_app_root_dir;
 use services::{
     app::MainApp,
-    config::get_app_root_dir,
     query::data::{AppViewMode, SortField, SortOrder},
 };
 use std::sync::{Arc, LazyLock, atomic::Ordering};
@@ -55,32 +54,12 @@ fn main() {
         return;
     }
 
-    // 1. 初始化本地状态管理器 (state.db) — 提前到配置加载之前
-    let config_dir = get_app_root_dir();
-    let local_state_manager = Arc::new(LocalStateManager::new(config_dir));
-
-    if let Err(e) = local_state_manager.init() {
-        eprintln!("[FATAL] 本地状态数据库初始化失败: {e:?}");
-        error!("无法初始化本地状态数据库: {e}");
-    }
-
-    // 2. 从 state.db 加载配置，不存在则创建默认配置并写入
-    //    加载/解析/默认值回落逻辑委托给服务层 services::config::load_config
-    let config: AppConfig = services::config::load_config(&local_state_manager);
-
-    // 应用代理环境变量
-    services::config::apply_proxy_config(&config.proxy);
-
-    // 确保数据目录存在
-    if let Err(e) = services::config::ensure_dirs(&config) {
-        eprintln!("无法创建应用目录: {e}");
-    }
-
-    // 4. 加载初始 UI 状态
-    let initial_state = local_state_manager.load_all().unwrap_or_else(|e| {
-        error!("加载本地状态失败: {e}, 将使用默认状态");
-        Default::default()
-    });
+    // 1-4. 通过服务层 AppContext 引导本地状态库、配置加载、代理应用、目录确保与初始 UI 状态
+    let services::context::BootstrapContext {
+        local_state_manager,
+        config,
+        initial_state,
+    } = bootstrap::init_bootstrap();
 
     // 5. 记录主题目录，稍后在 GPUI App 上下文中加载主题缓存（Global）
     let themes_dir = config.themes_dir();

@@ -16,7 +16,7 @@ impl MainApp {
         literature_ids: &[String],
         attachment_ids: &[String],
     ) -> Result<SyncConflictReferences> {
-        let result = read_references(&self.db, literature_ids, attachment_ids);
+        let result = read_references(self.ctx.db(), literature_ids, attachment_ids);
         if let Err(error) = &result {
             log::error!(
                 "Conflict reference read failed: {}",

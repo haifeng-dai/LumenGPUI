@@ -48,6 +48,14 @@ pub(crate) fn start_socket_listener(tx: std::sync::mpsc::Sender<()>) {
     }
 }
 
+use services::context::{AppContext, BootstrapContext};
+
+/// 通过服务层 `AppContext` 执行启动期配置与本地状态初始化，
+/// 避免主 crate 直接耦合 `database::state::LocalStateManager` 的构造细节。
+pub(crate) fn init_bootstrap() -> BootstrapContext {
+    AppContext::bootstrap()
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn set_mac_app_name() {
     use objc::{class, msg_send, runtime::Object, sel, sel_impl};
