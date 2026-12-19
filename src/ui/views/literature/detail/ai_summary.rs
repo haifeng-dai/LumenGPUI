@@ -37,11 +37,8 @@ impl super::LiteratureDetailView {
         cx.notify();
 
         let app = self.app.clone();
-        let mut rx = crate::actions::start_literature_summary(
-            &app,
-            lit_id,
-            previous_note_id.as_deref(),
-        );
+        let mut rx =
+            crate::actions::start_literature_summary(&app, lit_id, previous_note_id.as_deref());
 
         let task = cx.spawn(|this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
@@ -58,9 +55,8 @@ impl super::LiteratureDetailView {
                                     .iter_mut()
                                     .find(|n| n.id == "ai_generating_note")
                                 {
-                                    n.content =
-                                        "正在提取 PDF 纯文本，这可能需要一点时间...\n\n"
-                                            .to_string();
+                                    n.content = "正在提取 PDF 纯文本，这可能需要一点时间...\n\n"
+                                        .to_string();
                                 }
                                 cx.notify();
                             });

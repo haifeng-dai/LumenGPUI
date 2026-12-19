@@ -58,7 +58,7 @@ impl super::PdfReaderView {
 
                                             // 初始化页面数据 Vec
                                             this.page_images = vec![None; page_count];
-                                            this.raw_page_images = vec![None; page_count];
+                                            this.page_parsed_svgs = vec![None; page_count];
                                             this.page_text_data = vec![None; page_count];
                                             this.page_link_data = vec![None; page_count];
                                             this.thumbnail_images = vec![None; page_count];
@@ -106,16 +106,22 @@ impl super::PdfReaderView {
                                         PdfResponse::PageRendered {
                                             page,
                                             generation: _,
-                                            image,
+                                            svg,
+                                            width_pt,
+                                            height_pt,
                                         } => {
-                                            this.on_page_rendered(page, image, cx);
+                                            this.on_page_rendered(page, svg, width_pt, height_pt, cx);
                                         }
                                         PdfResponse::ThumbnailRendered {
                                             page,
                                             generation: _,
-                                            image,
+                                            svg,
+                                            width_pt,
+                                            height_pt,
                                         } => {
-                                            this.on_thumbnail_rendered(page, image, cx);
+                                            this.on_thumbnail_rendered(
+                                                page, svg, width_pt, height_pt, cx,
+                                            );
                                         }
                                         PdfResponse::LinksExtracted {
                                             page,
@@ -147,28 +153,53 @@ impl super::PdfReaderView {
                                                 this.on_text_extracted(page, data, cx);
                                             }
                                         }
-                                        PdfResponse::PinRendered { pin_id, image } => {
+                                        PdfResponse::PinRendered {
+                                            pin_id,
+                                            svg,
+                                            width_pt,
+                                            height_pt,
+                                        } => {
                                             debug!(
-                                                "mod: 收到 Pin 渲染结果 pin_id={}, 分辨率 {}x{}",
-                                                pin_id,
-                                                image.width(),
-                                                image.height()
+                                                "mod: 收到 Pin SVG 渲染结果 pin_id={}, {:.1}x{:.1} pt",
+                                                pin_id, width_pt, height_pt
                                             );
-                                            if let Some(pin) =
-                                                this.pins.iter_mut().find(|p| p.id == pin_id)
+                                            if let Some(pending_scale) = this
+                                                .pins
+                                                .iter()
+                                                .find(|p| p.id == pin_id)
+                                                .map(|p| p.pending_scale)
                                             {
-                                                // 使用 pending_scale 而非当前显示宽度，
-                                                // 避免响应到达时用户已继续拖拽导致 rendered_scale 偏差
-                                                pin.rendered_scale = pin.pending_scale;
-                                                pin.render_pending = false;
-                                                pin.raw_image = Some(Arc::new(image.clone()));
-                                                pin.image_source =
-                                                    Some(helpers::make_image_source(image));
-                                                cx.notify();
-                                            } else {
-                                                debug!(
-                                                    "mod: PinRendered 但 pin_id={} 已不存在",
-                                                    pin_id
+                                                let target_px = crate::pdf::helpers::svg_bucket_px(
+                                                    width_pt * pending_scale,
+                                                );
+                                                this.spawn_svg_raster(
+                                                    Some(svg),
+                                                    None,
+                                                    target_px,
+                                                    cx,
+                                                    move |this, res, cx| {
+                                                        if let Some(pin) = this
+                                                            .pins
+                                                            .iter_mut()
+                                                            .find(|p| p.id == pin_id)
+                                                        {
+                                                            pin.rendered_scale = pending_scale;
+                                                            pin.render_pending = false;
+                                                            match res {
+                                                                Ok((_, img)) => {
+                                                                    pin.image_source = Some(
+                                                                        gpui::ImageSource::Render(
+                                                                            img,
+                                                                        ),
+                                                                    );
+                                                                }
+                                                                Err(e) => error!(
+                                                                    "Pin SVG 光栅化失败 pin_id={pin_id}: {e}"
+                                                                ),
+                                                            }
+                                                            cx.notify();
+                                                        }
+                                                    },
                                                 );
                                             }
                                         }
@@ -196,19 +227,11 @@ impl super::PdfReaderView {
                                             for deleted_page in &deleted_pages {
                                                 let deleted_idx = *deleted_page as usize;
                                                 if deleted_idx < this.page_images.len() {
-                                                    if let Some(gpui::ImageSource::Render(image)) =
-                                                        this.page_images.remove(deleted_idx)
-                                                    {
-                                                        this.pending_drop_images.push(image);
-                                                    }
-                                                    this.raw_page_images.remove(deleted_idx);
+                                                    this.page_images.remove(deleted_idx);
+                                                    this.page_parsed_svgs.remove(deleted_idx);
                                                     this.page_text_data.remove(deleted_idx);
                                                     this.page_link_data.remove(deleted_idx);
-                                                    if let Some(gpui::ImageSource::Render(image)) =
-                                                        this.thumbnail_images.remove(deleted_idx)
-                                                    {
-                                                        this.pending_drop_images.push(image);
-                                                    }
+                                                    this.thumbnail_images.remove(deleted_idx);
                                                     this.thumbnail_text_data.remove(deleted_idx);
                                                 }
                                             }

@@ -445,11 +445,7 @@ impl SettingsWindow {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         crate::actions::settings::apply_committed_ui_state(&self.app, new_config, cx);
         if let Some(completion) = completion {
-            crate::actions::settings::watch_sync_setup_completion(
-                self.app.clone(),
-                completion,
-                cx,
-            );
+            crate::actions::settings::watch_sync_setup_completion(self.app.clone(), completion, cx);
         }
         self.pending_sync_setup = None;
         info!("设置窗口: 配置已保存");

@@ -151,7 +151,10 @@ impl SubscriptionDomainService {
     }
 
     pub fn delete_selected_feed_items(&self, ids: Vec<String>) -> Result<()> {
-        debug!("SubscriptionDomainService: 批量删除订阅项 ({} 条)", ids.len());
+        debug!(
+            "SubscriptionDomainService: 批量删除订阅项 ({} 条)",
+            ids.len()
+        );
         for id in ids {
             self.feed_service.delete_feed_item(self.ctx.db(), &id)?;
         }
@@ -217,8 +220,11 @@ impl SubscriptionDomainService {
             {
                 debug!("SubscriptionDomainService: 找到已有文献 id={}", lit.id);
                 if let Some(fid) = folder_id {
-                    self.literature_service
-                        .add_literature_to_folder(self.ctx.db(), &lit.id, fid)?;
+                    self.literature_service.add_literature_to_folder(
+                        self.ctx.db(),
+                        &lit.id,
+                        fid,
+                    )?;
                     *changed = true;
                 }
                 return Ok(lit.id);
@@ -292,9 +298,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("lumen-sub-domain-{}", Uuid::new_v4()));
         std::fs::create_dir_all(root.join("attachments")).unwrap();
         let db = Arc::new(database::Database::new(":memory:").unwrap());
-        let local_state_manager = Arc::new(database::state::LocalStateManager::new(
-            root.join("state"),
-        ));
+        let local_state_manager =
+            Arc::new(database::state::LocalStateManager::new(root.join("state")));
         local_state_manager.init().unwrap();
         let mut config = crate::config::default_app_config();
         config.base_dir = root.join("config");

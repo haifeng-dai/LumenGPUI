@@ -1,8 +1,8 @@
 use gpui::{App, Global};
 use i18n::Language;
 
-use services::LocalStateManager;
 use models::config::AppConfig;
+use services::LocalStateManager;
 
 pub struct ConfigStore {
     pub inner: AppConfig,

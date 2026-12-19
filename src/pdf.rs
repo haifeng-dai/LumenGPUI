@@ -56,11 +56,11 @@ pub struct PdfReaderView {
 
     // 页面数据（一次性加载所有页面）
     pub(crate) page_images: Vec<Option<gpui::ImageSource>>,
-    pub(crate) raw_page_images: Vec<Option<Arc<image::RgbaImage>>>,
+    /// 已解析的页面 SVG（缩放无关，用于缩放时免重解析直接按新分桶光栅化）
+    pub(crate) page_parsed_svgs: Vec<Option<Arc<gpui::ParsedSvg>>>,
     pub(crate) page_text_data: Vec<Option<Arc<services::pdf::TextPageData>>>,
     pub(crate) page_link_data: Vec<Option<Arc<services::pdf::LinkPageData>>>,
     pub(crate) thumbnail_images: Vec<Option<gpui::ImageSource>>,
-    pub(crate) pending_drop_images: Vec<Arc<gpui::RenderImage>>,
     /// 缩略图专用的文字数据（250px 分辨率下），延迟加载
     pub(crate) thumbnail_text_data: Vec<Option<Arc<services::pdf::TextPageData>>>,
     /// 已发出缩略图文字请求的页面集合，用于去重

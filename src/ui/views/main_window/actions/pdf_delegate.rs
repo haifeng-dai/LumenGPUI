@@ -166,7 +166,10 @@ impl PdfReaderDelegate for AppPdfDelegate {
     }
 
     fn create_note(&self, literature_id: &str, title: &str) -> Option<String> {
-        let id = self.app.literature_domain.create_note(literature_id, title)?;
+        let id = self
+            .app
+            .literature_domain
+            .create_note(literature_id, title)?;
         self.app.notify_data_changed();
         Some(id)
     }

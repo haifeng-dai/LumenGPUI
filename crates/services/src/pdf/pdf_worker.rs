@@ -1,4 +1,3 @@
-use image::{ImageBuffer, RgbaImage};
 use log::{debug, error, info};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -282,17 +281,21 @@ pub enum PdfResponse {
         page_count: usize,
         page_sizes: Vec<(f32, f32)>,
     },
-    /// 页面渲染完成
+    /// 页面渲染完成（缩放无关 SVG）
     PageRendered {
         page: u16,
         generation: u64,
-        image: RgbaImage,
+        svg: Arc<String>,
+        width_pt: f32,
+        height_pt: f32,
     },
-    /// 缩略图渲染完成
+    /// 缩略图渲染完成（缩放无关 SVG）
     ThumbnailRendered {
         page: u16,
         generation: u64,
-        image: RgbaImage,
+        svg: Arc<String>,
+        width_pt: f32,
+        height_pt: f32,
     },
     /// 文本提取完成
     TextExtracted {
@@ -306,8 +309,13 @@ pub enum PdfResponse {
         generation: u64,
         data: LinkPageData,
     },
-    /// Pin 子区域渲染完成
-    PinRendered { pin_id: String, image: RgbaImage },
+    /// Pin 子区域渲染完成（裁剪后的 SVG）
+    PinRendered {
+        pin_id: String,
+        svg: Arc<String>,
+        width_pt: f32,
+        height_pt: f32,
+    },
     /// 提取出文档的大纲结构
     OutlineExtracted {
         doc_id: u32,
@@ -355,33 +363,112 @@ pub fn get_global_pdf_queue() -> Arc<PdfTaskQueue> {
         .clone()
 }
 
-fn render_page_to_image_internal(
-    pdf_page: &mupdf::Page,
-    scale: f32,
-) -> Result<image::RgbaImage, String> {
-    let bounds = pdf_page
-        .bounds()
-        .map_err(|e| format!("Failed to get page bounds: {:?}", e))?;
+const MAX_CACHED_SVG_PAGES: usize = 24;
 
-    let matrix = mupdf::Matrix::new(
-        scale,
-        0.0,
-        0.0,
-        scale,
-        -bounds.x0 * scale,
-        -bounds.y0 * scale,
+#[derive(Clone)]
+struct CachedPageSvg {
+    svg: Arc<String>,
+    width_pt: f32,
+    height_pt: f32,
+    origin_x: f32,
+    origin_y: f32,
+}
+
+fn render_page_to_svg_internal(
+    hayro_pdf: &hayro_syntax::Pdf,
+    mupdf_doc: &mupdf::Document,
+    page: u16,
+) -> Result<CachedPageSvg, String> {
+    let hayro_page = hayro_pdf
+        .pages()
+        .iter()
+        .nth(page as usize)
+        .ok_or_else(|| format!("page {page} is out of range"))?;
+    let (width_pt, height_pt) = hayro_page.render_dimensions();
+    let (origin_x, origin_y) = mupdf_doc
+        .load_page(page as i32)
+        .and_then(|p| p.bounds())
+        .map(|b| (b.x0, b.y0))
+        .unwrap_or((0.0, 0.0));
+    let cache = hayro_svg::RenderCache::new();
+    let svg = hayro_svg::convert(
+        hayro_page,
+        &cache,
+        &hayro_interpret::InterpreterSettings::default(),
+        &hayro_svg::SvgRenderSettings::default(),
     );
+    Ok(CachedPageSvg {
+        svg: Arc::new(svg),
+        width_pt,
+        height_pt,
+        origin_x,
+        origin_y,
+    })
+}
 
-    let pixmap = pdf_page
-        .to_pixmap(&matrix, &mupdf::Colorspace::device_bgr(), true, true)
-        .map_err(|e| format!("Render error: {:?}", e))?;
+fn get_or_render_page_svg(
+    mupdf_doc: &mupdf::Document,
+    path: &PathBuf,
+    hayro_docs: &mut HashMap<u32, hayro_syntax::Pdf>,
+    doc_id: u32,
+    page: u16,
+    cache: &mut HashMap<(u32, u16), CachedPageSvg>,
+    order: &mut VecDeque<(u32, u16)>,
+) -> Result<CachedPageSvg, String> {
+    let key = (doc_id, page);
+    if let Some(hit) = cache.get(&key).cloned() {
+        order.retain(|entry| entry != &key);
+        order.push_back(key);
+        return Ok(hit);
+    }
+    if !hayro_docs.contains_key(&doc_id) {
+        let data = std::fs::read(path)
+            .map_err(|e| format!("failed to read PDF {}: {e}", path.display()))?;
+        let pdf = hayro_syntax::Pdf::new(data)
+            .map_err(|e| format!("failed to parse PDF with hayro: {e:?}"))?;
+        hayro_docs.insert(doc_id, pdf);
+    }
+    let hayro_pdf = hayro_docs.get(&doc_id).expect("hayro pdf inserted");
+    let entry = render_page_to_svg_internal(hayro_pdf, mupdf_doc, page)?;
+    if !cache.contains_key(&key) {
+        order.push_back(key);
+    }
+    cache.insert(key, entry.clone());
+    while order.len() > MAX_CACHED_SVG_PAGES {
+        if let Some(oldest) = order.pop_front() {
+            cache.remove(&oldest);
+        }
+    }
+    Ok(entry)
+}
 
-    let width = pixmap.width();
-    let height = pixmap.height();
-    let rgba_bytes = pixmap.samples().to_vec();
-
-    image::ImageBuffer::from_raw(width, height, rgba_bytes)
-        .ok_or_else(|| "ImageBuffer creation failed".to_string())
+/// 通过外层 `<svg viewBox>` 包装实现裁剪，避免解析/重写原始根标签属性。
+pub fn crop_svg(
+    page_svg: &str,
+    crop_x: f32,
+    crop_y: f32,
+    crop_w: f32,
+    crop_h: f32,
+) -> Result<String, String> {
+    if ![crop_x, crop_y, crop_w, crop_h]
+        .iter()
+        .all(|v| v.is_finite())
+        || crop_w <= 0.0
+        || crop_h <= 0.0
+    {
+        return Err("Invalid SVG crop geometry".into());
+    }
+    let inner_start = page_svg
+        .find("<svg")
+        .ok_or_else(|| "SVG missing root <svg> element".to_string())?;
+    let mut out = String::with_capacity(page_svg.len() + 128);
+    out.push_str(&format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
+         width=\"{crop_w:.3}\" height=\"{crop_h:.3}\" viewBox=\"{crop_x:.3} {crop_y:.3} {crop_w:.3} {crop_h:.3}\">"
+    ));
+    out.push_str(&page_svg[inner_start..]);
+    out.push_str("</svg>");
+    Ok(out)
 }
 
 fn start_global_worker(queue: Arc<PdfTaskQueue>) {
@@ -390,12 +477,18 @@ fn start_global_worker(queue: Arc<PdfTaskQueue>) {
 
         let mut documents: HashMap<u32, (mupdf::Document, SyncSender<PdfResponse>, PathBuf)> =
             HashMap::new();
+        let mut hayro_docs: HashMap<u32, hayro_syntax::Pdf> = HashMap::new();
+        let mut svg_cache: HashMap<(u32, u16), CachedPageSvg> = HashMap::new();
+        let mut svg_order: VecDeque<(u32, u16)> = VecDeque::new();
         loop {
             let request = queue.pop();
             match request {
                 PdfRequest::Shutdown => {
                     let mut open_paths = super::OPEN_PDF_PATHS.lock().unwrap();
                     documents.clear();
+                    hayro_docs.clear();
+                    svg_cache.clear();
+                    svg_order.clear();
                     open_paths.clear();
                     info!("PDF Global Worker: 收到全局关闭信号");
                     break;
@@ -480,6 +573,9 @@ fn start_global_worker(queue: Arc<PdfTaskQueue>) {
                     }
                 }
                 PdfRequest::CloseDocument { doc_id } => {
+                    hayro_docs.remove(&doc_id);
+                    svg_cache.retain(|(id, _), _| *id != doc_id);
+                    svg_order.retain(|(id, _)| *id != doc_id);
                     let mut open_paths = super::OPEN_PDF_PATHS.lock().unwrap();
                     if let Some((document, _tx, _path)) = documents.remove(&doc_id) {
                         info!("PDF Global Worker: 文档 {} 已关闭", doc_id);
@@ -594,8 +690,11 @@ fn start_global_worker(queue: Arc<PdfTaskQueue>) {
                                                 page_sizes.push((612.0, 792.0));
                                             }
                                         }
-                                        // 页面结构已变化，丢弃尚未执行的旧页码任务。
+                                        // 页面结构已变化，丢弃尚未执行的旧页码任务和 SVG 缓存。
                                         queue.discard_page_requests(doc_id);
+                                        hayro_docs.remove(&doc_id);
+                                        svg_cache.retain(|(id, _), _| *id != doc_id);
+                                        svg_order.retain(|(id, _)| *id != doc_id);
                                         documents
                                             .insert(doc_id, (new_doc, tx.clone(), path.clone()));
                                         let _ = tx.send(PdfResponse::DocumentModified {
@@ -705,42 +804,39 @@ fn start_global_worker(queue: Arc<PdfTaskQueue>) {
                 PdfRequest::RenderPage {
                     doc_id,
                     page,
-                    scale,
+                    scale: _,
                     generation,
                 } => {
-                    if let Some((document, tx, _)) = documents.get(&doc_id) {
+                    if let Some((document, tx, path)) = documents.get(&doc_id) {
                         let start_time = std::time::Instant::now();
-                        debug!("PDF Worker: 开始渲染页面 {}, 代数 {}", page, generation);
-                        let pdf_page = match document.load_page(page as i32) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                // 致命错误策略：发送 FatalError
-                                let _ = tx.send(PdfResponse::FatalError(format!(
-                                    "Failed to get page: {e:?}"
-                                )));
-                                continue;
-                            }
-                        };
-
-                        match render_page_to_image_internal(&pdf_page, scale) {
-                            Ok(img) => {
+                        debug!("PDF Worker: 开始渲染页面 SVG {}, 代数 {}", page, generation);
+                        match get_or_render_page_svg(
+                            document,
+                            path,
+                            &mut hayro_docs,
+                            doc_id,
+                            page,
+                            &mut svg_cache,
+                            &mut svg_order,
+                        ) {
+                            Ok(entry) => {
                                 info!(
-                                    "PDF Worker: 页面渲染成功 - 页面 {}, 分辨率 {}x{}, 耗时 {:?}",
+                                    "PDF Worker: 页面 SVG 渲染成功 - 页面 {}, 体积 {} KB, 耗时 {:?}",
                                     page,
-                                    img.width(),
-                                    img.height(),
+                                    entry.svg.len() / 1024,
                                     start_time.elapsed()
                                 );
                                 let _ = tx.send(PdfResponse::PageRendered {
                                     page,
                                     generation,
-                                    image: img,
+                                    svg: entry.svg,
+                                    width_pt: entry.width_pt,
+                                    height_pt: entry.height_pt,
                                 });
                             }
                             Err(err_msg) => {
-                                // 致命错误策略：发送 FatalError
                                 error!(
-                                    "PDF Worker: 页面渲染失败 - 页面 {}, 错误: {}",
+                                    "PDF Worker: 页面 SVG 渲染失败 - 页面 {}, 错误: {}",
                                     page, err_msg
                                 );
                                 let _ = tx.send(PdfResponse::FatalError(err_msg));
@@ -751,56 +847,42 @@ fn start_global_worker(queue: Arc<PdfTaskQueue>) {
                 PdfRequest::RenderThumbnail {
                     doc_id,
                     page,
-                    max_size,
+                    max_size: _,
                     generation,
                 } => {
-                    if let Some((document, tx, _)) = documents.get(&doc_id) {
+                    if let Some((document, tx, path)) = documents.get(&doc_id) {
                         let start_time = std::time::Instant::now();
-                        debug!("PDF Worker: 开始渲染缩略图 {}, 代数 {}", page, generation);
-                        let pdf_page = match document.load_page(page as i32) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                // 非致命错误策略：仅打印日志，不发 FatalError
-                                error!("PDF Worker: 缩略图加载失败 - 页面 {}, 错误: {:?}", page, e);
-                                continue;
-                            }
-                        };
-
-                        let bounds = match pdf_page.bounds() {
-                            Ok(b) => b,
-                            Err(e) => {
-                                // 非致命错误策略
-                                error!(
-                                    "PDF Worker: 缩略图获取 bounds 失败 - 页面 {}, 错误: {:?}",
-                                    page, e
-                                );
-                                continue;
-                            }
-                        };
-
-                        let base_w = bounds.x1 - bounds.x0;
-                        let base_h = bounds.y1 - bounds.y0;
-                        let scale = max_size / base_w.max(base_h);
-
-                        match render_page_to_image_internal(&pdf_page, scale) {
-                            Ok(img) => {
+                        debug!(
+                            "PDF Worker: 开始渲染缩略图 SVG {}, 代数 {}",
+                            page, generation
+                        );
+                        match get_or_render_page_svg(
+                            document,
+                            path,
+                            &mut hayro_docs,
+                            doc_id,
+                            page,
+                            &mut svg_cache,
+                            &mut svg_order,
+                        ) {
+                            Ok(entry) => {
                                 info!(
-                                    "PDF Worker: 缩略图渲染成功 - 页面 {}, 分辨率 {}x{}, 耗时 {:?}",
+                                    "PDF Worker: 缩略图 SVG 复用/渲染成功 - 页面 {}, 体积 {} KB, 耗时 {:?}",
                                     page,
-                                    img.width(),
-                                    img.height(),
+                                    entry.svg.len() / 1024,
                                     start_time.elapsed()
                                 );
                                 let _ = tx.send(PdfResponse::ThumbnailRendered {
                                     page,
                                     generation,
-                                    image: img,
+                                    svg: entry.svg,
+                                    width_pt: entry.width_pt,
+                                    height_pt: entry.height_pt,
                                 });
                             }
                             Err(err_msg) => {
-                                // 非致命错误策略：仅在日志记录警告
                                 error!(
-                                    "PDF Worker: 缩略图渲染失败 - 页面 {}, 错误: {}",
+                                    "PDF Worker: 缩略图 SVG 渲染失败 - 页面 {}, 错误: {}",
                                     page, err_msg
                                 );
                             }
@@ -812,71 +894,45 @@ fn start_global_worker(queue: Arc<PdfTaskQueue>) {
                     page,
                     pin_id,
                     bbox,
-                    zoom,
+                    zoom: _,
                 } => {
-                    if let Some((document, tx, _)) = documents.get(&doc_id) {
-                        let pdf_page = match document.load_page(page as i32) {
-                            Ok(p) => p,
+                    if let Some((document, tx, path)) = documents.get(&doc_id) {
+                        let entry = match get_or_render_page_svg(
+                            document,
+                            path,
+                            &mut hayro_docs,
+                            doc_id,
+                            page,
+                            &mut svg_cache,
+                            &mut svg_order,
+                        ) {
+                            Ok(e) => e,
                             Err(e) => {
-                                error!("PDF Worker: RenderPin 加载页面失败: {e:?}");
+                                error!("PDF Worker: RenderPin 获取页面 SVG 失败: {e}");
                                 continue;
                             }
                         };
-                        let dl = match pdf_page.to_display_list(false) {
-                            Ok(d) => d,
-                            Err(e) => {
-                                error!("PDF Worker: RenderPin 创建 DisplayList 失败: {e:?}");
-                                continue;
-                            }
-                        };
-
                         let (x0, y0, x1, y1) = bbox;
-                        let pw = (x1 - x0) * zoom;
-                        let ph = (y1 - y0) * zoom;
-                        if pw < 1.0 || ph < 1.0 {
-                            continue;
-                        }
-
-                        let cs = mupdf::Colorspace::device_bgr();
-                        let irect = mupdf::IRect::new(0, 0, pw as i32, ph as i32);
-                        let mut pixmap = match mupdf::Pixmap::new_with_rect(&cs, irect, true) {
-                            Ok(p) => p,
-                            Err(e) => {
-                                error!("PDF Worker: RenderPin 创建 Pixmap 失败: {e:?}");
-                                continue;
+                        let crop_x = (x0 - entry.origin_x).max(0.0);
+                        let crop_y = (y0 - entry.origin_y).max(0.0);
+                        let crop_w = (x1 - x0).max(0.0);
+                        let crop_h = (y1 - y0).max(0.0);
+                        match crop_svg(&entry.svg, crop_x, crop_y, crop_w, crop_h) {
+                            Ok(cropped) => {
+                                debug!(
+                                    "PDF Worker: RenderPin SVG 裁剪成功 - page {}, pin {}, {:.1}x{:.1} pt",
+                                    page, pin_id, crop_w, crop_h
+                                );
+                                let _ = tx.send(PdfResponse::PinRendered {
+                                    pin_id,
+                                    svg: Arc::new(cropped),
+                                    width_pt: crop_w,
+                                    height_pt: crop_h,
+                                });
                             }
-                        };
-                        let _ = pixmap.clear();
-
-                        let device = match mupdf::Device::from_pixmap(&pixmap) {
-                            Ok(d) => d,
                             Err(e) => {
-                                error!("PDF Worker: RenderPin 创建 Device 失败: {e:?}");
-                                continue;
+                                error!("PDF Worker: RenderPin SVG 裁剪失败: {e}");
                             }
-                        };
-
-                        let matrix =
-                            mupdf::Matrix::new(zoom, 0.0, 0.0, zoom, -x0 * zoom, -y0 * zoom);
-                        let clip_rect = mupdf::Rect::new(0.0, 0.0, pw, ph);
-
-                        if let Err(e) = dl.run(&device, &matrix, clip_rect) {
-                            error!("PDF Worker: RenderPin 渲染 DisplayList 失败: {e:?}");
-                            continue;
-                        }
-
-                        std::mem::drop(device);
-
-                        let width = pixmap.width();
-                        let height = pixmap.height();
-                        let rgba_bytes = pixmap.samples().to_vec();
-
-                        if let Some(img) = ImageBuffer::from_raw(width, height, rgba_bytes) {
-                            debug!(
-                                "PDF Worker: RenderPin 成功 - page {}, pin {}, 分辨率 {}x{}",
-                                page, pin_id, width, height
-                            );
-                            let _ = tx.send(PdfResponse::PinRendered { pin_id, image: img });
                         }
                     }
                 }

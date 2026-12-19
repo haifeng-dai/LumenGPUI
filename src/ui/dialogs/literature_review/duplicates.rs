@@ -215,10 +215,9 @@ impl DuplicateReview {
             // Domain work completes independently of whether this view stays open.
             let source_id = source.id.clone();
             let source_title = source.title.clone();
-            let result = crate::actions::literature::merge_duplicate(
-                app, master, source, merged, keep,
-            )
-            .await;
+            let result =
+                crate::actions::literature::merge_duplicate(app, master, source, merged, keep)
+                    .await;
             let message = match &result {
                 Ok(_) => (
                     gpui_component::notification::NotificationType::Success,

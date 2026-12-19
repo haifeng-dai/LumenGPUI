@@ -10,32 +10,6 @@ use std::sync::Arc;
 use super::*;
 
 impl super::PdfReaderView {
-    pub fn drain_images_to_drop(&mut self) -> Vec<Arc<gpui::RenderImage>> {
-        let mut images = std::mem::take(&mut self.pending_drop_images);
-        // 收集并清除主页面纹理
-        for opt in self.page_images.drain(..) {
-            if let Some(gpui::ImageSource::Render(r)) = opt {
-                images.push(r);
-            }
-        }
-        self.raw_page_images.clear();
-
-        // 收集并清除缩略图纹理
-        for opt in self.thumbnail_images.drain(..) {
-            if let Some(gpui::ImageSource::Render(r)) = opt {
-                images.push(r);
-            }
-        }
-
-        // 收集并清除 Pin 裁剪图纹理
-        for mut pin in std::mem::take(&mut self.pins) {
-            if let Some(gpui::ImageSource::Render(r)) = pin.image_source.take() {
-                images.push(r);
-            }
-        }
-        images
-    }
-
     pub fn new(
         service: Arc<PdfService>,
         delegate: Option<Arc<dyn PdfReaderDelegate>>,
@@ -134,11 +108,10 @@ impl super::PdfReaderView {
 
             // 页面数据初始化（文档加载后会重置）
             page_images: Vec::new(),
-            raw_page_images: Vec::new(),
+            page_parsed_svgs: Vec::new(),
             page_text_data: Vec::new(),
             page_link_data: Vec::new(),
             thumbnail_images: Vec::new(),
-            pending_drop_images: Vec::new(),
             thumbnail_text_data: Vec::new(),
             thumbnail_text_requests_pending: HashSet::new(),
 

@@ -170,21 +170,6 @@ impl PdfWindowController {
     }
 
     pub fn close_pdf_tab(&mut self, doc_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_pdf_tab_order.len() > 1
-            && let Some(Some(view)) = self.open_pdf_tabs.get(doc_id)
-        {
-            let images_to_drop = view.update(cx, |this, _cx| this.drain_images_to_drop());
-            let mut failed = 0;
-            let count = images_to_drop.len();
-            for img in images_to_drop {
-                if let Err(e) = window.drop_image(img) {
-                    log::error!("drop_image failed: {e}");
-                    failed += 1;
-                }
-            }
-            info!("PdfWindowController: 标签关闭，移除图片 {count} 张，失败 {failed} 张");
-        }
-
         self.open_pdf_tabs.remove(doc_id);
         self.pdf_tab_titles.remove(doc_id);
         self.pdf_tab_paths.remove(doc_id);

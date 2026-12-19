@@ -13,6 +13,59 @@ pub fn make_image_source(raw: image::RgbaImage) -> gpui::ImageSource {
     gpui::ImageSource::Render(Arc::new(render_img))
 }
 
+/// 将目标像素宽度向上对齐到 128px 分桶（上限 8192px），避免细微缩放反复触发 resvg。
+pub(crate) fn svg_bucket_px(px: f32) -> i32 {
+    if !px.is_finite() || px <= 0.0 {
+        return 128;
+    }
+    let v = px.ceil() as i32;
+    let rounded = ((v + 127) / 128) * 128;
+    rounded.clamp(128, 8192)
+}
+
+/// 从 `gpui::RenderImage` 的第 0 帧按需拷贝出完整的 BGRA 图像（仅在复制/保存 Pin 时调用）。
+pub(crate) fn render_image_to_bgra(img: &gpui::RenderImage) -> Option<image::RgbaImage> {
+    let size = img.size(0);
+    let w = u32::try_from(size.width.0).ok()?;
+    let h = u32::try_from(size.height.0).ok()?;
+    let bytes = img.as_bytes(0)?;
+    image::RgbaImage::from_raw(w, h, bytes.to_vec())
+}
+
+/// 从 `gpui::RenderImage` 的第 0 帧直接按行拷贝子矩形区域，避免整页 clone。
+pub(crate) fn crop_render_image(
+    img: &gpui::RenderImage,
+    crop_x: u32,
+    crop_y: u32,
+    crop_w: u32,
+    crop_h: u32,
+) -> Option<image::RgbaImage> {
+    let size = img.size(0);
+    let img_w = u32::try_from(size.width.0).ok()?;
+    let img_h = u32::try_from(size.height.0).ok()?;
+    let bytes = img.as_bytes(0)?;
+    if crop_x >= img_w || crop_y >= img_h {
+        return None;
+    }
+    let w = crop_w.min(img_w - crop_x);
+    let h = crop_h.min(img_h - crop_y);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let src_stride = (img_w as usize) * 4;
+    let dst_row_bytes = (w as usize) * 4;
+    let mut out = Vec::with_capacity(dst_row_bytes * (h as usize));
+    for y in 0..h as usize {
+        let src_start = (crop_y as usize + y) * src_stride + (crop_x as usize) * 4;
+        let src_end = src_start + dst_row_bytes;
+        if src_end > bytes.len() {
+            return None;
+        }
+        out.extend_from_slice(&bytes[src_start..src_end]);
+    }
+    image::RgbaImage::from_raw(w, h, out)
+}
+
 /// 将 PDF 渲染缓存中的 BGRA 图片转换为标准 RGBA 图片。
 ///
 /// `RgbaImage` 是现有缓存使用的类型名，但 MuPDF 的 `device_bgr()` 输出

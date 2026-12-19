@@ -18,7 +18,10 @@ impl SettingsWindow {
         let l = lang(cx);
         let (ai_sel_opts, ai_sel_active): (Vec<(SharedString, SharedString)>, SharedString) = {
             let entries = app.ai_service.list_backends();
-            let active = app.ai_service.active_chat_backend_name().unwrap_or_default();
+            let active = app
+                .ai_service
+                .active_chat_backend_name()
+                .unwrap_or_default();
             let opts = entries
                 .into_iter()
                 .map(|e| (e.name.clone().into(), e.name.into()))

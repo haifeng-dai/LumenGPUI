@@ -2,10 +2,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::Result;
-use services::Database;
 use gpui::{Context, Entity, EventEmitter};
 use log::{debug, error, info, warn};
 use models::{Feed, FeedItem, Folder, Literature, Tag};
+use services::Database;
 
 /// 领域事件 —— DataStore 的数据变更通知
 #[derive(Clone, Debug)]

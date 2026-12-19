@@ -72,9 +72,9 @@ mod tests {
     use database::Database;
     use database::state::LocalStateManager;
     use file::LocalFileManager;
+    use models::PublicationType;
     use models::constructors::{create_author, create_literature, create_publication};
     use models::local_state::AppUiState;
-    use models::PublicationType;
     use std::sync::{Mutex, RwLock};
 
     #[test]
@@ -129,9 +129,15 @@ mod tests {
             "expected abbreviated journal name, got: {abbr_out}"
         );
 
-        let bib_out = svc.export_literatures(&ids, CitationFormat::BibTeX).unwrap();
+        let bib_out = svc
+            .export_literatures(&ids, CitationFormat::BibTeX)
+            .unwrap();
         assert!(bib_out.contains("Deep Learning"));
-        assert!(svc.export_literatures(&[], CitationFormat::BibTeX).unwrap().is_empty());
+        assert!(
+            svc.export_literatures(&[], CitationFormat::BibTeX)
+                .unwrap()
+                .is_empty()
+        );
 
         drop(svc);
         drop(ctx);

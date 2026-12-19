@@ -63,7 +63,8 @@ pub fn save_feed(
 ) {
     let is_edit = feed_id.is_some();
     let res = if let Some(fid) = feed_id {
-        app.subscription_domain.update_feed(fid, name, url, interval)
+        app.subscription_domain
+            .update_feed(fid, name, url, interval)
     } else {
         app.subscription_domain.add_feed(name, url, interval)
     };

@@ -364,29 +364,31 @@ impl super::super::MainWindow {
             },
         );
 
-        cx.spawn(move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-            let mut cx = cx.clone();
-            async move {
-                match open_task.await {
-                    Ok(handle) => {
-                        let weak_controller = controller_weak
-                            .lock()
-                            .unwrap()
-                            .take()
-                            .expect("Controller should be initialized");
+        cx.spawn(
+            move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                let mut cx = cx.clone();
+                async move {
+                    match open_task.await {
+                        Ok(handle) => {
+                            let weak_controller = controller_weak
+                                .lock()
+                                .unwrap()
+                                .take()
+                                .expect("Controller should be initialized");
 
-                        // 将窗口句柄和控制器弱引用保存到 MainWindow 中
-                        let _ = this.update(&mut cx, |this, _| {
-                            this.pdf_window_handle = Some(handle);
-                            this.pdf_window_controller = Some(weak_controller);
-                        });
-                    }
-                    Err(e) => {
-                        error!("MainWindow: 无法开启独立 PDF 窗口: {:?}", e);
+                            // 将窗口句柄和控制器弱引用保存到 MainWindow 中
+                            let _ = this.update(&mut cx, |this, _| {
+                                this.pdf_window_handle = Some(handle);
+                                this.pdf_window_controller = Some(weak_controller);
+                            });
+                        }
+                        Err(e) => {
+                            error!("MainWindow: 无法开启独立 PDF 窗口: {:?}", e);
+                        }
                     }
                 }
-            }
-        })
+            },
+        )
         .detach();
     }
 }

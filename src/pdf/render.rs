@@ -13,17 +13,6 @@ use super::*;
 
 impl Render for PdfReaderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // 在绘图帧开头移除因图片覆盖等操作延迟处理的图集图片
-        if !self.pending_drop_images.is_empty() {
-            let count = self.pending_drop_images.len();
-            for img in self.pending_drop_images.drain(..) {
-                if let Err(e) = window.drop_image(img) {
-                    log::error!("drop_image failed: {e}");
-                }
-            }
-            debug!("PdfReaderView: 延迟图片清理完成，处理 {} 张图片", count);
-        }
-
         let viewport_width = window.viewport_size().width;
         if viewport_width > px(0.0) {
             self.left_sidebar_width = px(self.preferred_left_sidebar_width).clamp(
@@ -259,15 +248,8 @@ impl Render for PdfReaderView {
                 "mod: 窗口 scale_factor 变更为 {}, 等待 refresh_page_visibility 重新调度",
                 scale_factor
             );
-            // 清空页面缓存，触发重新渲染
+            // 清空页面缓存，触发按新 DPI 重新光栅化
             for img in self.page_images.iter_mut() {
-                if let Some(gpui::ImageSource::Render(render_img)) = img.take()
-                    && let Err(e) = window.drop_image(render_img)
-                {
-                    log::error!("drop_image failed after scale factor change: {e}");
-                }
-            }
-            for img in self.raw_page_images.iter_mut() {
                 *img = None;
             }
             self.page_render_requests_pending.clear();

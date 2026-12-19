@@ -986,7 +986,8 @@ mod tests {
         let mut source = parser::BibTeXParser::parse(r#"@inproceedings{source,title={Paper},author={Doe, Jane},editor={{Test Society}},booktitle={Proceedings of the 42nd Test Conference},year={2025},note={Selected note},custom={Extra}}"#).unwrap().remove(0);
         for (index, item) in [&mut master, &mut source].into_iter().enumerate() {
             let path = app
-                .ctx.file_manager()
+                .ctx
+                .file_manager()
                 .get_attachments_dir()
                 .join(format!("file-{index}.pdf"));
             std::fs::write(&path, format!("pdf-{index}")).unwrap();
@@ -1012,7 +1013,8 @@ mod tests {
         let mut merged = master.clone();
         merged.bibtex_data = source.bibtex_data.clone();
         let result = app
-            .duplicate_review_domain.merge_duplicate_literature(&master, &source, merged, &keep)
+            .duplicate_review_domain
+            .merge_duplicate_literature(&master, &source, merged, &keep)
             .unwrap();
         let data = result.bibtex_data.as_ref().unwrap();
         assert_eq!(data.fields["note"], "Selected note");
@@ -1377,7 +1379,8 @@ mod tests {
             rows.iter_mut().find(|row| row.key == key).unwrap().choice = Some(true);
         }
         let merged = apply_comparison_fields(&master, &source, &rows);
-        app.duplicate_review_domain.merge_duplicate_literature(&master, &source, merged, &HashSet::new())
+        app.duplicate_review_domain
+            .merge_duplicate_literature(&master, &source, merged, &HashSet::new())
             .unwrap();
         drop(app);
         let app = open();

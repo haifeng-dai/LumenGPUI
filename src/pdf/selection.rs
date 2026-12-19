@@ -652,30 +652,27 @@ impl PdfReaderView {
                     let bx1 = (bounds.origin.x + bounds.size.width) * scale_to_pdf;
                     let by1 = (bounds.origin.y + bounds.size.height) * scale_to_pdf;
 
-                    // 从原始图像裁剪作为初始占位 (使用原始 bounds，保证裁剪完整)
-                    let img_src =
-                        if let Some(Some(raw_img)) = self.raw_page_images.get(page as usize) {
-                            let scale_x = raw_img.width() as f32 / display_w;
-                            let crop_x = (bounds.origin.x * scale_x).max(0.0) as u32;
-                            let crop_y = (bounds.origin.y * scale_x).max(0.0) as u32;
-                            let crop_w = (bounds.size.width * scale_x).max(1.0) as u32;
-                            let crop_h = (bounds.size.height * scale_x).max(1.0) as u32;
-                            let crop_w = crop_w.min(raw_img.width() - crop_x);
-                            let crop_h = crop_h.min(raw_img.height() - crop_y);
-                            if crop_w > 0 && crop_h > 0 {
-                                let dynamic_img = image::DynamicImage::from((**raw_img).clone());
-                                let cropped = dynamic_img
-                                    .crop_imm(crop_x, crop_y, crop_w, crop_h)
-                                    .to_rgba8();
-                                let frame = image::Frame::new(cropped);
-                                let render_img = gpui::RenderImage::new(smallvec::smallvec![frame]);
-                                Some(gpui::ImageSource::Render(std::sync::Arc::new(render_img)))
-                            } else {
-                                None
-                            }
+                    // 从当前页面纹理直接按矩形裁剪作为初始占位（避免整页 clone）
+                    let img_src = if let Some(Some(gpui::ImageSource::Render(render_img))) =
+                        self.page_images.get(page as usize)
+                    {
+                        let sz = render_img.size(0);
+                        let img_w = sz.width.0.max(0) as u32;
+                        let img_h = sz.height.0.max(0) as u32;
+                        let scale_x = img_w as f32 / display_w;
+                        let crop_x = (bounds.origin.x * scale_x).max(0.0) as u32;
+                        let crop_y = (bounds.origin.y * scale_x).max(0.0) as u32;
+                        let crop_w = (bounds.size.width * scale_x).max(1.0) as u32;
+                        let crop_h = (bounds.size.height * scale_x).max(1.0) as u32;
+                        if crop_x < img_w && crop_y < img_h {
+                            helpers::crop_render_image(render_img, crop_x, crop_y, crop_w, crop_h)
+                                .map(helpers::make_image_source)
                         } else {
                             None
-                        };
+                        }
+                    } else {
+                        None
+                    };
 
                     // 计算当前内容可见区域的最大宽和高
                     let toolbar_h =
@@ -753,7 +750,6 @@ impl PdfReaderView {
                             height: gpui::px(final_h),
                         },
                         image_source: img_src,
-                        raw_image: None,
                         rendered_scale: render_scale,
                         pending_scale: render_scale,
                         render_pending: true,
@@ -1381,22 +1377,20 @@ impl PdfReaderView {
         let init_w = rw * display_w;
         let init_h = rh * display_h;
 
-        let img_src = if let Some(Some(raw_img)) = self.raw_page_images.get(page as usize) {
-            let scale_x = raw_img.width() as f32 / display_w;
+        let img_src = if let Some(Some(gpui::ImageSource::Render(render_img))) =
+            self.page_images.get(page as usize)
+        {
+            let sz = render_img.size(0);
+            let img_w = sz.width.0.max(0) as u32;
+            let img_h = sz.height.0.max(0) as u32;
+            let scale_x = img_w as f32 / display_w;
             let crop_x = (rx * display_w * scale_x).max(0.0) as u32;
             let crop_y = (ry * display_h * scale_x).max(0.0) as u32;
             let crop_w = (init_w * scale_x).max(1.0) as u32;
             let crop_h = (init_h * scale_x).max(1.0) as u32;
-            let crop_w = crop_w.min(raw_img.width() - crop_x);
-            let crop_h = crop_h.min(raw_img.height() - crop_y);
-            if crop_w > 0 && crop_h > 0 {
-                let dynamic_img = image::DynamicImage::from((**raw_img).clone());
-                let cropped = dynamic_img
-                    .crop_imm(crop_x, crop_y, crop_w, crop_h)
-                    .to_rgba8();
-                let frame = image::Frame::new(cropped);
-                let render_img = gpui::RenderImage::new(smallvec::smallvec![frame]);
-                Some(gpui::ImageSource::Render(std::sync::Arc::new(render_img)))
+            if crop_x < img_w && crop_y < img_h {
+                helpers::crop_render_image(render_img, crop_x, crop_y, crop_w, crop_h)
+                    .map(helpers::make_image_source)
             } else {
                 None
             }
@@ -1479,7 +1473,6 @@ impl PdfReaderView {
                 height: gpui::px(final_h),
             },
             image_source: img_src,
-            raw_image: None,
             rendered_scale: render_scale,
             pending_scale: render_scale,
             render_pending: true,

@@ -191,7 +191,11 @@ pub(super) fn build_subscription_item_menu(
             .on_click(move |_, _window, cx| {
                 if let Some(this) = this_weak_clone.upgrade() {
                     let app = this.read(cx).app.clone();
-                    crate::actions::subscription::toggle_feed_item_read(&app, &sub_id_read, is_read);
+                    crate::actions::subscription::toggle_feed_item_read(
+                        &app,
+                        &sub_id_read,
+                        is_read,
+                    );
                     this.update(cx, |this, cx| this.close_menus(cx));
                 }
             }),

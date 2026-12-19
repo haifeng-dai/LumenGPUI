@@ -17,8 +17,8 @@ use i18n::{I18nKey, t};
 use log::{debug, info};
 use models::constructors::*;
 use models::{Literature, PublicationType};
-use services::normalize::*;
 use services::app::MainApp;
+use services::normalize::*;
 use std::sync::Arc;
 
 pub type LiteratureEditorCallback =

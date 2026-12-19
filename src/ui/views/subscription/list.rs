@@ -10,8 +10,8 @@ use gpui::{
 use gpui_component::{ActiveTheme, Icon, Theme};
 use i18n::{I18nKey, t};
 use models::FeedItem;
-use services::normalize::author_full_name;
 use services::app::MainApp;
+use services::normalize::author_full_name;
 use services::query::SearchEngine;
 use services::query::data::get_feed_items;
 use std::{cell::RefCell, rc::Rc, sync::Arc};

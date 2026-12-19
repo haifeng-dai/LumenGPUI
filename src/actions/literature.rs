@@ -120,9 +120,9 @@ pub fn smart_remove_literatures_from_folder(
     folder_id: &str,
     selected_ids: &HashSet<String>,
 ) {
-    if let Err(e) = app
-        .literature_domain
-        .smart_remove_literatures_from_folder(id, folder_id, selected_ids)
+    if let Err(e) =
+        app.literature_domain
+            .smart_remove_literatures_from_folder(id, folder_id, selected_ids)
     {
         error!("从文件夹移除文献失败: {e}");
     }
@@ -134,9 +134,9 @@ pub fn smart_restore_literatures(
     folder_id: Option<&str>,
     selected_ids: &HashSet<String>,
 ) {
-    if let Err(e) =
-        app.literature_domain
-            .smart_restore_literatures(id, folder_id, selected_ids)
+    if let Err(e) = app
+        .literature_domain
+        .smart_restore_literatures(id, folder_id, selected_ids)
     {
         error!("恢复文献失败: {e}");
     }

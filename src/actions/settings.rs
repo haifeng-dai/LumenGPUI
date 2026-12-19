@@ -42,9 +42,7 @@ pub fn watch_sync_setup_completion(
         cx,
     );
     cx.spawn(async move |cx| {
-        let result = completion
-            .await
-            .unwrap_or(Err(SyncError::SetupInterrupted));
+        let result = completion.await.unwrap_or(Err(SyncError::SetupInterrupted));
         cx.update(|cx| match result {
             Ok(()) => show_notification(
                 NotificationType::Success,

@@ -106,11 +106,8 @@ pub fn export_annotated_pdf(
         let cx = cx.clone();
         async move {
             if let Ok(Ok(Some(dest_path))) = receiver.await {
-                let res = services::pdf::export_annotated_pdf(
-                    &src_path,
-                    &dest_path,
-                    &valid_annotations,
-                );
+                let res =
+                    services::pdf::export_annotated_pdf(&src_path, &dest_path, &valid_annotations);
                 let (notif_type, text) = match res {
                     Ok(()) => (
                         NotificationType::Success,

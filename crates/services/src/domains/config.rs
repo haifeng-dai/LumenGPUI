@@ -82,9 +82,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("lumen-cfg-domain-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let db = Arc::new(database::Database::new(":memory:").unwrap());
-        let local_state_manager = Arc::new(database::state::LocalStateManager::new(
-            root.join("state"),
-        ));
+        let local_state_manager =
+            Arc::new(database::state::LocalStateManager::new(root.join("state")));
         local_state_manager.init().unwrap();
         let mut config = crate::config::default_app_config();
         config.ui.language = "en".to_string();

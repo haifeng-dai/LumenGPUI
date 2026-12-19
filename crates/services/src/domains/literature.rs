@@ -157,7 +157,10 @@ impl LiteratureDomainService {
     }
 
     pub fn delete_selected_literatures(&self, ids: Vec<String>) -> Result<()> {
-        debug!("LiteratureDomainService: 删除选中文献集合 ({} 篇)", ids.len());
+        debug!(
+            "LiteratureDomainService: 删除选中文献集合 ({} 篇)",
+            ids.len()
+        );
         self.batch_delete_literatures(&ids)
     }
 
@@ -173,7 +176,10 @@ impl LiteratureDomainService {
             debug!("LiteratureDomainService: 清空回收站，但回收站为空");
             return Ok(());
         }
-        info!("LiteratureDomainService: 清空回收站，共 {} 篇文献", ids.len());
+        info!(
+            "LiteratureDomainService: 清空回收站，共 {} 篇文献",
+            ids.len()
+        );
         self.batch_delete_literatures(&ids)
     }
 
@@ -191,8 +197,12 @@ impl LiteratureDomainService {
     pub fn delete_folder(&self, id: &str) -> Result<()> {
         info!("LiteratureDomainService: 删除文件夹 (id={id})");
         self.op_notify(|| {
-            self.folder_service
-                .delete_folder(self.ctx.db(), || (self.notify_data_changed)(), id, true)
+            self.folder_service.delete_folder(
+                self.ctx.db(),
+                || (self.notify_data_changed)(),
+                id,
+                true,
+            )
         })
     }
 
@@ -206,7 +216,10 @@ impl LiteratureDomainService {
 
     pub fn move_folder(&self, id: &str, parent_id: Option<String>) -> Result<()> {
         info!("LiteratureDomainService: 移动文件夹 (id={id}) -> parent={parent_id:?}");
-        self.op_notify(|| self.folder_service.move_folder(self.ctx.db(), id, parent_id))
+        self.op_notify(|| {
+            self.folder_service
+                .move_folder(self.ctx.db(), id, parent_id)
+        })
     }
 
     pub fn add_literature_to_folder(&self, lit_id: &str, folder_id: &str) -> Result<()> {
@@ -251,11 +264,7 @@ impl LiteratureDomainService {
         })
     }
 
-    pub fn smart_delete_literature(
-        &self,
-        id: &str,
-        selected_ids: &HashSet<String>,
-    ) -> Result<()> {
+    pub fn smart_delete_literature(&self, id: &str, selected_ids: &HashSet<String>) -> Result<()> {
         let targets = resolve_smart_targets(id, selected_ids);
         self.batch_delete_literatures(&targets)
     }
@@ -283,8 +292,11 @@ impl LiteratureDomainService {
     ) -> Result<()> {
         self.op_notify(|| {
             for aid in resolve_smart_targets(id, selected_ids) {
-                self.literature_service
-                    .remove_literature_from_folder(self.ctx.db(), &aid, folder_id)?;
+                self.literature_service.remove_literature_from_folder(
+                    self.ctx.db(),
+                    &aid,
+                    folder_id,
+                )?;
             }
             Ok(())
         })
@@ -317,12 +329,7 @@ impl LiteratureDomainService {
     }
 
     #[must_use]
-    pub fn update_note(
-        &self,
-        note_id: &str,
-        title: Option<&str>,
-        content: Option<&str>,
-    ) -> bool {
+    pub fn update_note(&self, note_id: &str, title: Option<&str>, content: Option<&str>) -> bool {
         self.literature_service
             .update_note(self.ctx.db(), note_id, title, content)
     }
@@ -464,9 +471,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("lumen-lit-domain-{}", Uuid::new_v4()));
         fs::create_dir_all(root.join("attachments")).unwrap();
         let db = Arc::new(database::Database::new(":memory:").unwrap());
-        let local_state_manager = Arc::new(database::state::LocalStateManager::new(
-            root.join("state"),
-        ));
+        let local_state_manager =
+            Arc::new(database::state::LocalStateManager::new(root.join("state")));
         local_state_manager.init().unwrap();
         let mut config = crate::config::default_app_config();
         config.base_dir = root.join("config");
@@ -535,7 +541,11 @@ mod tests {
         let (app, _sync_rx) = MainApp::new(config, local_state_manager, AppUiState::default());
 
         let literature_id = uuid::Uuid::new_v4().to_string();
-        let file_path = app.ctx.file_manager().get_attachments_dir().join("old_ab12.pdf");
+        let file_path = app
+            .ctx
+            .file_manager()
+            .get_attachments_dir()
+            .join("old_ab12.pdf");
         fs::write(&file_path, b"temporary PDF fixture").unwrap();
         let mut literature = create_literature(literature_id.clone(), "Paper");
         let mut attachment = create_attachment(
@@ -556,7 +566,8 @@ mod tests {
         assert!(summary.failures.is_empty());
         assert!(!file_path.exists());
         let renamed_path = app
-            .ctx.file_manager()
+            .ctx
+            .file_manager()
             .get_attachments_dir()
             .join("Draft-Paper_ab12.pdf");
         assert!(renamed_path.is_file());

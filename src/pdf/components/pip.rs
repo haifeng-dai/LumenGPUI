@@ -9,7 +9,6 @@ use gpui_component::{
     menu::{PopupMenu, PopupMenuItem},
 };
 use i18n::I18nKey;
-use std::sync::Arc;
 
 /// 画中画图钉
 pub struct PiPPin {
@@ -24,8 +23,6 @@ pub struct PiPPin {
     pub size: Size<Pixels>,
     /// 当前渲染的图像（None 表示正在加载）
     pub image_source: Option<ImageSource>,
-    /// 原始 RGBA 像素缓存（供剪贴板复制用）
-    pub raw_image: Option<Arc<image::RgbaImage>>,
     /// 当前 image_source 对应的实际渲染 scale
     pub rendered_scale: f32,
     /// 当前正在进行的渲染请求发出时的 scale（用于响应到达后正确更新 rendered_scale）
@@ -113,13 +110,16 @@ impl super::super::PdfReaderView {
                                 MouseButton::Right,
                                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                                     cx.stop_propagation();
-                                    let has_raw = this
-                                        .pins
-                                        .iter()
-                                        .find(|p| p.id == pin_id_ctx)
-                                        .map(|p| p.raw_image.is_some())
-                                        .unwrap_or(false);
-                                    if !has_raw {
+                                    let has_img =
+                                        this.pins.iter().find(|p| p.id == pin_id_ctx).is_some_and(
+                                            |p| {
+                                                matches!(
+                                                    p.image_source,
+                                                    Some(gpui::ImageSource::Render(_))
+                                                )
+                                            },
+                                        );
+                                    if !has_img {
                                         cx.notify();
                                         return;
                                     }
@@ -151,22 +151,8 @@ impl super::super::PdfReaderView {
                                     .on_mouse_up(
                                         MouseButton::Left,
                                         cx.listener(
-                                            move |this, _event: &MouseUpEvent, window, cx| {
-                                                this.pins.retain_mut(|p| {
-                                                    if p.id == pin_id_close {
-                                                        if let Some(gpui::ImageSource::Render(
-                                                            render_img,
-                                                        )) = p.image_source.take()
-                                                            && let Err(e) =
-                                                                window.drop_image(render_img)
-                                                        {
-                                                            log::error!("drop_image failed: {e}");
-                                                        }
-                                                        false
-                                                    } else {
-                                                        true
-                                                    }
-                                                });
+                                            move |this, _event: &MouseUpEvent, _window, cx| {
+                                                this.pins.retain(|p| p.id != pin_id_close);
                                                 this.dragging_pin = None;
                                                 this.resizing_pin = None;
                                                 cx.notify();
@@ -277,26 +263,36 @@ impl super::super::PdfReaderView {
         })
     }
 
-    /// 将指定 Pin 的原始渲染图复制到系统剪贴板。
+    /// 将指定 Pin 的渲染图按需提取并复制到系统剪贴板。
     fn copy_pin_image(&mut self, pin_id: &str) {
-        let raw = self
-            .pins
-            .iter()
-            .find(|p| p.id == pin_id)
-            .and_then(|p| p.raw_image.clone());
-        if let Some(img) = raw {
+        let img =
+            self.pins
+                .iter()
+                .find(|p| p.id == pin_id)
+                .and_then(|p| match p.image_source.as_ref() {
+                    Some(gpui::ImageSource::Render(r)) => {
+                        crate::pdf::helpers::render_image_to_bgra(r)
+                    }
+                    _ => None,
+                });
+        if let Some(img) = img {
             crate::pdf::helpers::copy_bgra_to_clipboard(&img);
         }
     }
 
-    /// 将指定 Pin 的原始渲染图另存为 PNG 文件。
+    /// 将指定 Pin 的渲染图按需提取并另存为 PNG 文件。
     fn save_pin_image(&mut self, pin_id: &str, cx: &mut Context<Self>) {
-        let raw = self
-            .pins
-            .iter()
-            .find(|p| p.id == pin_id)
-            .and_then(|p| p.raw_image.clone());
-        let Some(img) = raw else { return };
+        let img =
+            self.pins
+                .iter()
+                .find(|p| p.id == pin_id)
+                .and_then(|p| match p.image_source.as_ref() {
+                    Some(gpui::ImageSource::Render(r)) => {
+                        crate::pdf::helpers::render_image_to_bgra(r)
+                    }
+                    _ => None,
+                });
+        let Some(img) = img else { return };
         let img = crate::pdf::helpers::bgra_to_rgba(&img);
         let name = self.document_title.clone();
 

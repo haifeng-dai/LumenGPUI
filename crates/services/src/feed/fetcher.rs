@@ -33,10 +33,7 @@ impl FetcherService {
             .await?;
 
         if !response.status().is_success() {
-            error!(
-                "解析器: [Crossref] 解析失败，状态码: {}",
-                response.status()
-            );
+            error!("解析器: [Crossref] 解析失败，状态码: {}", response.status());
             return Err(anyhow!("DOI 解析失败，状态码: {}", response.status()));
         }
 
@@ -130,10 +127,7 @@ impl FetcherService {
             .await?;
 
         if !response.status().is_success() {
-            error!(
-                "解析器: [OpenAlex] 搜索失败，状态码: {}",
-                response.status()
-            );
+            error!("解析器: [OpenAlex] 搜索失败，状态码: {}", response.status());
             return Err(anyhow!(
                 "OpenAlex search failed with status: {}",
                 response.status()

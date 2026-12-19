@@ -110,10 +110,8 @@ pub async fn fetch_batch_metadata_item(
                 .await
         } else {
             let source = match source_type {
-                BatchSource::ArXiv => {
-                    crate::ui::views::main_window::utils::extract_arxiv_id(&lit)
-                        .map(FetchSource::ArXiv)
-                }
+                BatchSource::ArXiv => crate::ui::views::main_window::utils::extract_arxiv_id(&lit)
+                    .map(FetchSource::ArXiv),
                 BatchSource::Doi => lit
                     .doi
                     .as_ref()

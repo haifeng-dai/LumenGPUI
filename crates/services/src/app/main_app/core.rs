@@ -160,9 +160,8 @@ impl MainApp {
             notify_data_changed.clone(),
             request_sync,
         ));
-        let metadata_fetch_domain = Arc::new(MetadataFetchDomainService::new(
-            fetcher_service.clone(),
-        ));
+        let metadata_fetch_domain =
+            Arc::new(MetadataFetchDomainService::new(fetcher_service.clone()));
         let duplicate_review_domain = Arc::new(DuplicateReviewDomainService::new(
             ctx.clone(),
             literature_service.clone(),

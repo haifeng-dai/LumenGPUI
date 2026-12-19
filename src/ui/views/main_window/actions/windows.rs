@@ -87,18 +87,20 @@ impl super::super::MainWindow {
             },
         );
 
-        cx.spawn(move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-            let mut cx = cx.clone();
-            async move {
-                if let Err(e) = open_task.await {
-                    error!("MODAL: 窗口创建失败分支 (重复): {e}");
-                    let _ = this.update(&mut cx, |this, cx| {
-                        this.active_popup_count = this.active_popup_count.saturating_sub(1);
-                        cx.notify();
-                    });
+        cx.spawn(
+            move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                let mut cx = cx.clone();
+                async move {
+                    if let Err(e) = open_task.await {
+                        error!("MODAL: 窗口创建失败分支 (重复): {e}");
+                        let _ = this.update(&mut cx, |this, cx| {
+                            this.active_popup_count = this.active_popup_count.saturating_sub(1);
+                            cx.notify();
+                        });
+                    }
                 }
-            }
-        })
+            },
+        )
         .detach();
     }
 

@@ -1,7 +1,7 @@
 use super::super::MainWindow;
 use components::IconName;
-use gpui::prelude::*;
 use gpui::WeakEntity;
+use gpui::prelude::*;
 use gpui_component::{
     ActiveTheme, Icon,
     menu::{PopupMenu, PopupMenuItem},

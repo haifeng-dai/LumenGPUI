@@ -692,19 +692,21 @@ impl PdfReaderView {
         cx.notify();
     }
 
-    /// 将矩形标注区域从原始页面图中裁剪并复制到剪贴板。
+    /// 将矩形标注区域从页面渲染图中裁剪并复制到剪贴板。
     fn copy_rect_image(&mut self, page: u16, x: f32, y: f32, w: f32, h: f32) {
-        let img = match self.raw_page_images.get(page as usize) {
-            Some(Some(raw)) => &**raw,
-            _ => return,
+        let Some(Some(gpui::ImageSource::Render(render_img))) = self.page_images.get(page as usize)
+        else {
+            return;
         };
-        let (iw, ih) = (img.width() as f32, img.height() as f32);
-        let cx = (x * iw) as u32;
-        let cy = (y * ih) as u32;
-        let cw = (w * iw) as u32;
-        let ch = (h * ih) as u32;
-        let cropped = image::imageops::crop_imm(img, cx, cy, cw, ch).to_image();
-        helpers::copy_bgra_to_clipboard(&cropped);
+        let sz = render_img.size(0);
+        let (iw, ih) = (sz.width.0 as f32, sz.height.0 as f32);
+        let cx = (x * iw).max(0.0) as u32;
+        let cy = (y * ih).max(0.0) as u32;
+        let cw = (w * iw).max(0.0) as u32;
+        let ch = (h * ih).max(0.0) as u32;
+        if let Some(cropped) = helpers::crop_render_image(render_img, cx, cy, cw, ch) {
+            helpers::copy_bgra_to_clipboard(&cropped);
+        }
     }
 
     /// 将矩形标注区域裁剪并另存为 PNG 文件。
@@ -717,16 +719,20 @@ impl PdfReaderView {
         h: f32,
         cx: &mut Context<Self>,
     ) {
-        let img = match self.raw_page_images.get(page as usize) {
-            Some(Some(raw)) => &**raw,
-            _ => return,
+        let Some(Some(gpui::ImageSource::Render(render_img))) = self.page_images.get(page as usize)
+        else {
+            return;
         };
-        let (iw, ih) = (img.width() as f32, img.height() as f32);
-        let crop_x = (x * iw) as u32;
-        let crop_y = (y * ih) as u32;
-        let crop_w = (w * iw) as u32;
-        let crop_h = (h * ih) as u32;
-        let cropped = image::imageops::crop_imm(img, crop_x, crop_y, crop_w, crop_h).to_image();
+        let sz = render_img.size(0);
+        let (iw, ih) = (sz.width.0 as f32, sz.height.0 as f32);
+        let crop_x = (x * iw).max(0.0) as u32;
+        let crop_y = (y * ih).max(0.0) as u32;
+        let crop_w = (w * iw).max(0.0) as u32;
+        let crop_h = (h * ih).max(0.0) as u32;
+        let Some(cropped) = helpers::crop_render_image(render_img, crop_x, crop_y, crop_w, crop_h)
+        else {
+            return;
+        };
         let cropped = helpers::bgra_to_rgba(&cropped);
         let name = self.document_title.clone();
 

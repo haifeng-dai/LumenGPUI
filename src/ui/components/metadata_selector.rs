@@ -10,8 +10,8 @@ use gpui_component::{
 };
 use i18n::{I18nKey, t};
 use models::Literature;
-use services::normalize::author_full_name;
 use services::app::MainApp;
+use services::normalize::author_full_name;
 use std::sync::Arc;
 
 pub type MetadataSelectorCallback =

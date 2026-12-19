@@ -113,7 +113,8 @@ impl TranslationAppService {
             force
         );
 
-        let handle = RUNTIME.spawn(async move { service.translate(&text, &target_lang, force).await });
+        let handle =
+            RUNTIME.spawn(async move { service.translate(&text, &target_lang, force).await });
         match handle.await {
             Ok(res) => res,
             Err(e) => Err(anyhow::anyhow!("Tokio translation task failed: {e}")),
@@ -157,8 +158,14 @@ mod tests {
         let engines = TranslationAppService::list_engines();
         assert!(!engines.is_empty());
         assert!(engines.iter().any(|e| e.id == "google_free" && e.is_free));
-        assert!(TranslationAppService::engine_requires_key("deepl_pro", "deepl"));
-        assert!(!TranslationAppService::engine_requires_key("google_free", "deepl"));
+        assert!(TranslationAppService::engine_requires_key(
+            "deepl_pro",
+            "deepl"
+        ));
+        assert!(!TranslationAppService::engine_requires_key(
+            "google_free",
+            "deepl"
+        ));
         assert_eq!(engines.len(), TranslationAppService::engine_ids().len());
     }
 

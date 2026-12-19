@@ -332,7 +332,8 @@ impl PdfReaderView {
 
         let toolbar_height = rems(TOOLBAR_HEIGHT_REMS).to_pixels(window.rem_size());
         let tab_bar_h = self.tab_bar_offset_px;
-        let view_height = f32::from(window.viewport_size().height) - tab_bar_h - f32::from(toolbar_height);
+        let view_height =
+            f32::from(window.viewport_size().height) - tab_bar_h - f32::from(toolbar_height);
         if view_height <= 0.0 {
             return;
         }
@@ -344,11 +345,13 @@ impl PdfReaderView {
 
         let scroll_top = self.list_state.logical_scroll_top();
         let mut target_ix = scroll_top.item_ix;
-        let mut target_offset = f32::from(scroll_top.offset_in_item) + if forward { delta } else { -delta };
+        let mut target_offset =
+            f32::from(scroll_top.offset_in_item) + if forward { delta } else { -delta };
 
         while target_offset < 0.0 && target_ix > 0 {
             target_ix -= 1;
-            let page_h = helpers::page_height(&self.page_sizes, target_ix, self.zoom_level, rem_size_px);
+            let page_h =
+                helpers::page_height(&self.page_sizes, target_ix, self.zoom_level, rem_size_px);
             target_offset += page_h;
         }
         if target_ix == 0 {
@@ -356,7 +359,8 @@ impl PdfReaderView {
         }
 
         while target_ix < self.total_pages.saturating_sub(1) {
-            let page_h = helpers::page_height(&self.page_sizes, target_ix, self.zoom_level, rem_size_px);
+            let page_h =
+                helpers::page_height(&self.page_sizes, target_ix, self.zoom_level, rem_size_px);
             if target_offset > page_h {
                 target_offset -= page_h;
                 target_ix += 1;
@@ -365,7 +369,8 @@ impl PdfReaderView {
             }
         }
         if target_ix == self.total_pages.saturating_sub(1) {
-            let page_h = helpers::page_height(&self.page_sizes, target_ix, self.zoom_level, rem_size_px);
+            let page_h =
+                helpers::page_height(&self.page_sizes, target_ix, self.zoom_level, rem_size_px);
             target_offset = target_offset.min(page_h);
         }
 

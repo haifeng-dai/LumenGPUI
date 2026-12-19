@@ -362,7 +362,7 @@ impl PdfReaderView {
         &mut self,
         keep_first: usize,
         keep_last: usize,
-        window: &mut Window,
+        _window: &mut Window,
     ) {
         let range_start = keep_first.saturating_sub(1);
         let range_end = (keep_last + 1).min(self.total_pages.saturating_sub(1));
@@ -371,14 +371,8 @@ impl PdfReaderView {
             if i >= range_start && i <= range_end {
                 continue;
             }
-            if self.thumbnail_images[i].is_some() || self.thumbnail_text_data[i].is_some() {
-                if let Some(gpui::ImageSource::Render(render_img)) = self.thumbnail_images[i].take()
-                    && let Err(e) = window.drop_image(render_img)
-                {
-                    log::error!("drop_image failed: {e}");
-                }
-                self.thumbnail_text_data[i] = None;
-            }
+            self.thumbnail_images[i] = None;
+            self.thumbnail_text_data[i] = None;
         }
     }
 

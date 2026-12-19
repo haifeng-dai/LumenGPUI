@@ -612,10 +612,7 @@ mod tests {
         assert_eq!(svc.list_backend_items().len(), 2);
         // No active backend set yet -> strict resolve errors, default falls back to first
         assert!(svc.resolve_chat_backend().is_err());
-        assert_eq!(
-            svc.resolve_default_backend().unwrap().name,
-            entry_a.name
-        );
+        assert_eq!(svc.resolve_default_backend().unwrap().name, entry_a.name);
 
         svc.set_active_chat_backend("Backup").unwrap();
         assert_eq!(svc.active_chat_backend_name().as_deref(), Some("Backup"));
