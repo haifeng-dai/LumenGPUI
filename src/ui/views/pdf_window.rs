@@ -5,6 +5,7 @@ use services::app::MainApp;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use crate::pdf::PdfReaderView;
@@ -36,6 +37,7 @@ fn tabs_to_evict(
 pub struct PdfWindowController {
     app: Arc<MainApp>,
     pub(crate) active_tab_id: Option<String>,
+    focus_generation: Arc<AtomicU64>,
     open_pdf_tabs: HashMap<String, Option<Entity<PdfReaderView>>>,
     tab_last_used: HashMap<String, Instant>,
     pub(crate) open_pdf_tab_order: Vec<String>,
@@ -49,6 +51,7 @@ impl PdfWindowController {
         Self {
             app,
             active_tab_id: None,
+            focus_generation: Arc::new(AtomicU64::new(0)),
             open_pdf_tabs: HashMap::new(),
             tab_last_used: HashMap::new(),
             open_pdf_tab_order: Vec::new(),
@@ -89,11 +92,13 @@ impl PdfWindowController {
     }
 
     pub fn activate_library(&mut self, cx: &mut Context<MainWindow>) {
+        self.focus_generation.fetch_add(1, Ordering::Relaxed);
         self.active_tab_id = None;
         cx.notify();
     }
 
     pub fn activate_pdf_tab(&mut self, doc_id: String, cx: &mut Context<MainWindow>) {
+        let changed = self.active_tab_id.as_deref() != Some(doc_id.as_str());
         self.active_tab_id = Some(doc_id.clone());
         self.tab_last_used.insert(doc_id.clone(), Instant::now());
 
@@ -103,6 +108,15 @@ impl PdfWindowController {
 
         if self.open_pdf_tabs.get(&doc_id).is_none_or(|v| v.is_none()) {
             self.reload_pdf_tab(doc_id, cx);
+        }
+        if changed {
+            let seq = self.focus_generation.fetch_add(1, Ordering::Relaxed) + 1;
+            let guard = Some((seq, self.focus_generation.clone()));
+            if let Some(view) = self.active_pdf_view() {
+                view.update(cx, |view, _| {
+                    view.request_reader_focus(guard);
+                });
+            }
         }
         self.evict_excess_tabs();
         cx.notify();
@@ -192,18 +206,28 @@ impl PdfWindowController {
     }
 
     pub fn close_pdf_tab(&mut self, doc_id: &str, cx: &mut Context<MainWindow>) {
+        let Some(index) = self.open_pdf_tab_order.iter().position(|id| id == doc_id) else {
+            return;
+        };
+        let was_active = self.active_tab_id.as_deref() == Some(doc_id);
+
         self.open_pdf_tabs.remove(doc_id);
         self.tab_last_used.remove(doc_id);
         self.pdf_tab_titles.remove(doc_id);
         self.pdf_tab_paths.remove(doc_id);
-        self.open_pdf_tab_order.retain(|id| id != doc_id);
+        self.open_pdf_tab_order.remove(index);
 
-        if Some(doc_id.to_string()) == self.active_tab_id {
-            self.active_tab_id = self.open_pdf_tab_order.last().cloned();
-            if let Some(ref active_id) = self.active_tab_id {
-                self.activate_pdf_tab(active_id.clone(), cx);
-                return;
+        if was_active {
+            let next_id = self
+                .open_pdf_tab_order
+                .get(index)
+                .or_else(|| self.open_pdf_tab_order.last())
+                .cloned();
+            match next_id {
+                Some(id) => self.activate_pdf_tab(id, cx),
+                None => self.activate_library(cx),
             }
+            return;
         }
 
         cx.notify();

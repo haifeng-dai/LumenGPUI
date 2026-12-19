@@ -230,10 +230,20 @@ impl Render for PdfReaderView {
                 .into_any_element();
         }
 
-        if !self.has_focused && self.worker_state == WorkerState::Running {
-            self.has_focused = true;
+        if self.focus_pending && self.worker_state == WorkerState::Running {
+            self.focus_pending = false;
             let handle = self.focus_handle.clone();
+            let guard = self.focus_guard.clone();
+            let focused_at_request = window.focused(cx);
             window.on_next_frame(move |window, cx| {
+                if let Some((seq, ref active_seq)) = guard
+                    && active_seq.load(std::sync::atomic::Ordering::Relaxed) != seq
+                {
+                    return;
+                }
+                if window.focused(cx) != focused_at_request {
+                    return;
+                }
                 window.focus(&handle, cx);
             });
         }

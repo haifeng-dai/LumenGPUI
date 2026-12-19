@@ -186,7 +186,8 @@ impl super::PdfReaderView {
             last_composited_version: 0,
 
             focus_handle: _cx.focus_handle(),
-            has_focused: false,
+            focus_pending: true,
+            focus_guard: None,
 
             outlines: None,
             expanded_outlines: std::collections::HashSet::new(),
@@ -302,6 +303,14 @@ impl super::PdfReaderView {
         .detach();
 
         view_instance
+    }
+
+    pub(crate) fn request_reader_focus(
+        &mut self,
+        guard: Option<(u64, Arc<std::sync::atomic::AtomicU64>)>,
+    ) {
+        self.focus_pending = true;
+        self.focus_guard = guard;
     }
 
     pub fn set_tab_bar_offset_px(&mut self, px: f32) {

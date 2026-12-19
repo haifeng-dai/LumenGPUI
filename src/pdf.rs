@@ -124,7 +124,8 @@ pub struct PdfReaderView {
     pub(crate) last_composited_version: u64,
 
     pub(crate) focus_handle: FocusHandle,
-    pub(crate) has_focused: bool,
+    pub(crate) focus_pending: bool,
+    pub(crate) focus_guard: Option<(u64, Arc<std::sync::atomic::AtomicU64>)>,
 
     // 大纲状态
     pub(crate) outlines: Option<Vec<services::pdf::navigation::OutlineEntry>>,
