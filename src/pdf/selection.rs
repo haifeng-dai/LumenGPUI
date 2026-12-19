@@ -42,9 +42,7 @@ impl PdfReaderView {
         }
 
         if self.is_dragging_thumbnail_scrollbar {
-            let view_height_px = f32::from(window.viewport_size().height);
-            let toolbar_h = f32::from(gpui::rems(TOOLBAR_HEIGHT_REMS).to_pixels(window.rem_size()));
-            let sidebar_content_height_px = view_height_px - toolbar_h;
+            let (_, sidebar_content_height_px) = self.thumbnail_layout_metrics(window);
             self.scroll_thumbnails_to_position(event.position.y, sidebar_content_height_px, cx);
         }
     }
@@ -1275,6 +1273,7 @@ impl PdfReaderView {
             debug!("PDF 内部链接来源位置无效: scale={scale}");
             return;
         };
+        self.link_navigation_forward.clear();
         super::actions::push_navigation_location(
             &mut self.link_navigation_history,
             super::PdfNavigationLocation {

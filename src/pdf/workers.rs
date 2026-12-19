@@ -50,6 +50,7 @@ impl super::PdfReaderView {
                                     this.page_sizes = sizes;
                                     this.worker_state = WorkerState::Running;
                                     this.link_navigation_history.clear();
+                                    this.link_navigation_forward.clear();
                                     this.list_state.reset(page_count);
                                     this.thumbnail_list_state.reset(page_count);
                                     this.is_restoring = true;
@@ -214,6 +215,7 @@ impl super::PdfReaderView {
                                     let page_count = this.page_sizes.len();
                                     this.total_pages = page_count;
                                     this.link_navigation_history.clear();
+                                    this.link_navigation_forward.clear();
                                     this.list_state.reset(page_count);
                                     this.thumbnail_list_state.reset(page_count);
                                     this.thumbnail_text_requests_pending.clear();

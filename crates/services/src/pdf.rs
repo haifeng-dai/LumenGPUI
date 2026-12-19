@@ -637,6 +637,13 @@ impl PdfService {
         self.epoch.load(Ordering::SeqCst)
     }
 
+    /// 复用当前服务与路由通道重新请求文档尺寸（用于失败重试，避免同路径新建实例触发 Drop 移除路由）。
+    pub fn send_sizes(&self) {
+        self.epoch
+            .store(NEXT_DOC_EPOCH.fetch_add(1, Ordering::SeqCst), Ordering::SeqCst);
+        self.send(worker::JobKind::Sizes);
+    }
+
     fn send(&self, kind: worker::JobKind) {
         let _ = self.worker_tx.send(worker::RenderJob {
             path: self.path.clone(),

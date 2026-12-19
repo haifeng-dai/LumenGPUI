@@ -44,6 +44,7 @@ pub struct PdfReaderView {
     pub(crate) current_page: u16,
     pub(crate) current_offset_y: f32,
     link_navigation_history: Vec<PdfNavigationLocation>,
+    link_navigation_forward: Vec<PdfNavigationLocation>,
     pub(crate) total_pages: usize,
     pub(crate) page_sizes: Vec<(f32, f32)>,
 
@@ -215,6 +216,8 @@ pub struct PdfReaderView {
     /// 浮动工具栏（选中文本后出现的颜色/类型选择菜单）
     pub(crate) annotation_toolbar_menu:
         Option<(gpui::Point<gpui::Pixels>, gpui::Entity<PopupMenu>)>,
+    /// 缩放百分比下拉菜单：(菜单位置, PopupMenu 实体)
+    pub(crate) zoom_menu: Option<(gpui::Point<gpui::Pixels>, gpui::Entity<PopupMenu>)>,
     pub(crate) annotation_drag: Option<AnnotationDragState>,
     /// 当前文档标题（论文名），供保存图片等场景使用
     pub(crate) document_title: String,

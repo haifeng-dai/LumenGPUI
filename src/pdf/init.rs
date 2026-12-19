@@ -85,6 +85,7 @@ impl super::PdfReaderView {
             current_page: initial_state.page_index,
             current_offset_y: initial_state.offset_y,
             link_navigation_history: Vec::new(),
+            link_navigation_forward: Vec::new(),
             total_pages: 0,
             page_sizes: Vec::new(),
 
@@ -230,6 +231,7 @@ impl super::PdfReaderView {
             annotation_context_menu: None,
             thumbnail_context_menu: None,
             annotation_toolbar_menu: None,
+            zoom_menu: None,
             annotation_drag: None,
             page_color_mode: initial_page_color_mode,
             zoom_changed: false,
@@ -311,6 +313,12 @@ impl super::PdfReaderView {
     ) {
         self.focus_pending = true;
         self.focus_guard = guard;
+    }
+
+    pub(crate) fn retry_document(&mut self, cx: &mut Context<Self>) {
+        self.worker_state = WorkerState::Loading;
+        self.pdf_service.send_sizes();
+        cx.notify();
     }
 
     pub fn set_tab_bar_offset_px(&mut self, px: f32) {

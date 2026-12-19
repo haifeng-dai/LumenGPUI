@@ -110,6 +110,33 @@ impl PdfReaderView {
         }
     }
 
+    /// 计算 fit-to-height 模式下的目标缩放值。
+    fn compute_fit_to_height_zoom(&self, window: &Window) -> Option<f32> {
+        let rem_size = f32::from(window.rem_size());
+        let viewport_h = f32::from(window.viewport_size().height)
+            - self.tab_bar_offset_px
+            - f32::from(rems(TOOLBAR_HEIGHT_REMS).to_pixels(window.rem_size()))
+            - AUTO_FIT_PADDING_PX;
+        let &(pdf_w, pdf_h) = self
+            .page_sizes
+            .get(self.current_page as usize)
+            .or_else(|| self.page_sizes.first())?;
+        if viewport_h > 0.0 && pdf_w > 0.0 && pdf_h > 0.0 {
+            let base_h = PAGE_BASE_WIDTH_REMS * rem_size * (pdf_h / pdf_w);
+            Some(viewport_h / base_h)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn fit_height(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.fit_to_width_mode = false;
+        self.offset_x = 0.0;
+        if let Some(zoom) = self.compute_fit_to_height_zoom(window) {
+            self.set_zoom(zoom, cx);
+        }
+    }
+
     pub(crate) fn apply_auto_fit(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !self.fit_to_width_mode {
             return;
@@ -151,6 +178,20 @@ impl PdfReaderView {
         cx.notify();
     }
 
+    fn current_navigation_location(&self) -> Option<PdfNavigationLocation> {
+        let top = self.list_state.logical_scroll_top();
+        let page_index = top.item_ix as u16;
+        if top.item_ix >= self.total_pages {
+            return None;
+        }
+        let scale = self.zoom_level * self.last_rem_size;
+        let offset_y = Self::navigation_offset_y(f32::from(top.offset_in_item), scale)?;
+        Some(PdfNavigationLocation {
+            page_index,
+            offset_y,
+        })
+    }
+
     pub(crate) fn go_back_from_internal_link(&mut self, cx: &mut Context<Self>) {
         let scale = self.zoom_level * self.last_rem_size;
         while let Some(location) = super::actions::pop_valid_navigation_location(
@@ -160,6 +201,27 @@ impl PdfReaderView {
             let Some(offset) = Self::navigation_offset_px(location.offset_y, scale) else {
                 continue;
             };
+            if let Some(cur) = self.current_navigation_location() {
+                push_navigation_location(&mut self.link_navigation_forward, cur);
+            }
+            self.scroll_to_page(location.page_index, offset, cx);
+            return;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn go_forward_from_internal_link(&mut self, cx: &mut Context<Self>) {
+        let scale = self.zoom_level * self.last_rem_size;
+        while let Some(location) = super::actions::pop_valid_navigation_location(
+            &mut self.link_navigation_forward,
+            self.total_pages,
+        ) {
+            let Some(offset) = Self::navigation_offset_px(location.offset_y, scale) else {
+                continue;
+            };
+            if let Some(cur) = self.current_navigation_location() {
+                push_navigation_location(&mut self.link_navigation_history, cur);
+            }
             self.scroll_to_page(location.page_index, offset, cx);
             return;
         }
@@ -402,7 +464,8 @@ impl PdfReaderView {
         let thumb_height_px = sidebar_height * thumb_height_pct;
         let track_height_px = sidebar_height - thumb_height_px;
 
-        let mouse_y_px = f32::from(mouse_y) - self.tab_bar_offset_px; // 减去 Tab 栏高度
+        let toolbar_h = rems(TOOLBAR_HEIGHT_REMS).to_pixels(px(self.last_rem_size));
+        let mouse_y_px = f32::from(mouse_y) - self.tab_bar_offset_px - 2.0 * f32::from(toolbar_h); // 减去 Tab 栏 + 工具栏 + 缩略图标签栏高度
         let target_thumb_top =
             (mouse_y_px - self.thumbnail_drag_offset).clamp(0.0, track_height_px);
 

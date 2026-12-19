@@ -178,58 +178,6 @@ impl Render for PdfReaderView {
             }
         }
 
-        if let WorkerState::Failed(ref msg) = self.worker_state {
-            let msg = msg.clone();
-            return div()
-                .size_full()
-                .bg(cx.theme().background)
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .child(
-                    v_flex()
-                        .gap_4()
-                        .items_center()
-                        .child(
-                            Icon::new(IconName::Close)
-                                .size(px(48.0))
-                                .text_color(gpui::red()),
-                        )
-                        .child(
-                            Label::new(i18n::t(I18nKey::PdfEngineError, self.language))
-                                .text_color(gpui::red()),
-                        )
-                        .child(
-                            Label::new(msg)
-                                .text_sm()
-                                .text_color(gpui::red().opacity(0.7)),
-                        )
-                        .child(
-                            Button::new("close_error")
-                                .label(i18n::t(I18nKey::Close, self.language))
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(super::PdfReaderEvent::CloseRequested);
-                                })),
-                        ),
-                )
-                .into_any_element();
-        }
-
-        if self.worker_state == WorkerState::Loading {
-            return div()
-                .size_full()
-                .bg(cx.theme().background)
-                .child(
-                    h_flex()
-                        .size_full()
-                        .items_center()
-                        .justify_center()
-                        .child("Loading Document..."),
-                )
-                .into_any_element();
-        }
-
         if self.focus_pending && self.worker_state == WorkerState::Running {
             self.focus_pending = false;
             let handle = self.focus_handle.clone();
@@ -380,6 +328,9 @@ impl Render for PdfReaderView {
                     this.handle_global_mouse_up(event, window, cx);
                 }),
             )
+            .when(!self.hide_toolbar, |this| {
+                this.child(self.render_toolbar(window, cx))
+            })
             .child(
                 h_flex()
                     .flex_grow(1.0)
@@ -389,34 +340,107 @@ impl Render for PdfReaderView {
                         this.child(self.render_left_sidebar(window, cx))
                     })
                     .child(
-                        v_flex()
+                        div()
                             .flex_grow(1.0)
                             .h_full()
-                            .when(!self.hide_toolbar, |this| {
-                                this.child(self.render_toolbar(window, cx))
-                            })
-                            .child(
-                                div()
-                                    .flex_grow(1.0)
-                                    .h_0()
-                                    .w_full()
-                                    // Capture 阶段只清理菜单/工具栏。
-                                    // 笔记编辑器叠在阅读区上方，几何 hitbox 重叠，
-                                    // 不能在这里清 note_editor，否则点输入框会被误关。
-                                    // 点击外部关闭走 handle_content_mouse_up（overlay_button_clicked 保护）。
-                                    .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-                                        this.annotation_context_menu = None;
-                                        this.pin_context_menu = None;
-                                        this.close_thumbnail_context_menu(cx);
-                                        this.annotation_toolbar_menu = None;
-                                        this.annotation_state.toolbar = None;
-                                        this.selection_start = None;
-                                        this.selection_end = None;
-                                        this.selected_text = None;
-                                        cx.notify();
-                                    }))
-                                    .child(self.render_main_content(window, cx)),
-                            ),
+                            .min_w_0()
+                            .relative()
+                            // Capture 阶段只清理菜单/工具栏。
+                            // 笔记编辑器叠在阅读区上方，几何 hitbox 重叠，
+                            // 不能在这里清 note_editor，否则点输入框会被误关。
+                            // 点击外部关闭走 handle_content_mouse_up（overlay_button_clicked 保护）。
+                            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                                this.annotation_context_menu = None;
+                                this.pin_context_menu = None;
+                                this.close_thumbnail_context_menu(cx);
+                                this.annotation_toolbar_menu = None;
+                                this.zoom_menu = None;
+                                this.annotation_state.toolbar = None;
+                                this.selection_start = None;
+                                this.selection_end = None;
+                                this.selected_text = None;
+                                cx.notify();
+                            }))
+                            .child(match &self.worker_state {
+                                WorkerState::Failed(msg) => {
+                                    let msg = msg.clone();
+                                    let theme = cx.theme();
+                                    div()
+                                        .size_full()
+                                        .bg(theme.background)
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            v_flex()
+                                                .gap_4()
+                                                .items_center()
+                                                .child(
+                                                    Icon::new(IconName::Close)
+                                                        .size(px(48.0))
+                                                        .text_color(gpui::red()),
+                                                )
+                                                .child(
+                                                    Label::new(i18n::t(
+                                                        I18nKey::PdfEngineError,
+                                                        self.language,
+                                                    ))
+                                                    .text_color(gpui::red()),
+                                                )
+                                                .child(
+                                                    Label::new(msg)
+                                                        .text_sm()
+                                                        .text_color(gpui::red().opacity(0.7)),
+                                                )
+                                                .child(
+                                                    h_flex()
+                                                        .gap_2()
+                                                        .child(
+                                                            Button::new("retry_error")
+                                                                .label(i18n::t(
+                                                                    I18nKey::Retry,
+                                                                    self.language,
+                                                                ))
+                                                                .on_click(cx.listener(
+                                                                    |this, _, _, cx| {
+                                                                        this.retry_document(cx);
+                                                                    },
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            Button::new("close_error")
+                                                                .label(i18n::t(
+                                                                    I18nKey::Close,
+                                                                    self.language,
+                                                                ))
+                                                                .on_click(cx.listener(
+                                                                    |_, _, _, cx| {
+                                                                        cx.emit(
+                                                                            super::PdfReaderEvent::CloseRequested,
+                                                                        );
+                                                                    },
+                                                                )),
+                                                        ),
+                                                ),
+                                        )
+                                        .into_any_element()
+                                }
+                                WorkerState::Loading => div()
+                                    .size_full()
+                                    .bg(cx.theme().background)
+                                    .child(
+                                        h_flex()
+                                            .size_full()
+                                            .items_center()
+                                            .justify_center()
+                                            .child("Loading Document..."),
+                                    )
+                                    .into_any_element(),
+                                WorkerState::Running => {
+                                    self.render_main_content(window, cx).into_any_element()
+                                }
+                            }),
                     )
                     .when(self.is_right_sidebar_open && !self.hide_sidebars, |this| {
                         this.child(self.render_right_sidebar(window, cx))
@@ -426,54 +450,33 @@ impl Render for PdfReaderView {
                     })
                     .when(self.is_right_sidebar_open && !self.hide_sidebars, |this| {
                         this.child(self.render_sidebar_resizer(false, cx))
-                    })
-                    // 不再使用遮罩层：改为在阅读区容器上挂 capture_any_mouse_down 捕获阶段 handler
-                    .when_some(
-                        self.annotation_toolbar_menu.as_ref(),
-                        |this, (pos, menu)| {
-                            this.child(self.render_menu_overlay(
-                                *pos,
-                                menu.clone(),
-                                window,
-                                200.0,
-                                80.0,
-                            ))
-                        },
-                    )
-                    .when_some(
-                        self.annotation_context_menu.as_ref(),
-                        |this, (pos, menu)| {
-                            this.child(self.render_menu_overlay(
-                                *pos,
-                                menu.clone(),
-                                window,
-                                180.0,
-                                220.0,
-                            ))
-                        },
-                    )
-                    .when_some(self.pin_context_menu.as_ref(), |this, (pos, menu)| {
-                        this.child(self.render_menu_overlay(
-                            *pos,
-                            menu.clone(),
-                            window,
-                            180.0,
-                            160.0,
-                        ))
-                    })
-                    .when_some(self.thumbnail_context_menu.as_ref(), |this, (pos, menu)| {
-                        this.child(self.render_menu_overlay(
-                            *pos,
-                            menu.clone(),
-                            window,
-                            180.0,
-                            40.0,
-                        ))
-                    })
-                    .when_some(self.render_note_editor(window, cx), |this, editor| {
-                        this.child(editor)
                     }),
             )
+            // 浮层菜单统一挂在根 v_flex 下，与 get_page_screen_origin 的坐标基准一致
+            .when_some(
+                self.annotation_toolbar_menu.as_ref(),
+                |this, (pos, menu)| {
+                    this.child(self.render_menu_overlay(*pos, menu.clone(), window, 200.0, 80.0))
+                },
+            )
+            .when_some(
+                self.annotation_context_menu.as_ref(),
+                |this, (pos, menu)| {
+                    this.child(self.render_menu_overlay(*pos, menu.clone(), window, 180.0, 220.0))
+                },
+            )
+            .when_some(self.pin_context_menu.as_ref(), |this, (pos, menu)| {
+                this.child(self.render_menu_overlay(*pos, menu.clone(), window, 180.0, 160.0))
+            })
+            .when_some(self.thumbnail_context_menu.as_ref(), |this, (pos, menu)| {
+                this.child(self.render_menu_overlay(*pos, menu.clone(), window, 180.0, 40.0))
+            })
+            .when_some(self.zoom_menu.as_ref(), |this, (pos, menu)| {
+                this.child(self.render_menu_overlay(*pos, menu.clone(), window, 120.0, 260.0))
+            })
+            .when_some(self.render_note_editor(window, cx), |this, editor| {
+                this.child(editor)
+            })
             .when(self.is_interacting(), |this| {
                 this.child(deferred(
                     div()
