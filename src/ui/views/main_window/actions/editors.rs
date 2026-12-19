@@ -226,10 +226,7 @@ impl super::super::MainWindow {
         cx.spawn(move |_, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
-                // 将可能调用网络请求的异步代码交由全局 Tokio Runtime (RUNTIME) 执行，防止 DNS 解析器找不到 Reactor 导致崩溃
-                let fetch_res = crate::RUNTIME
-                    .spawn(async move { app.fetch_metadata_from_source(source).await })
-                    .await;
+                let fetch_res = crate::actions::metadata::fetch_single_source(app, source).await;
 
                 match fetch_res {
                     Ok(Ok(fetched)) => {
@@ -264,15 +261,8 @@ impl super::super::MainWindow {
         cx.spawn(move |_, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
-                let lit_for_fetch = lit.clone();
-                // 将可能调用网络请求的异步代码交由全局 Tokio Runtime (RUNTIME) 执行，防止 DNS 解析器找不到 Reactor 导致崩溃
-                let fetch_res = crate::RUNTIME
-                    .spawn(async move {
-                        app.fetcher_service
-                            .resolve_openalex_auto(&lit_for_fetch)
-                            .await
-                    })
-                    .await;
+                let fetch_res =
+                    crate::actions::metadata::fetch_openalex_auto(app, lit.clone()).await;
 
                 match fetch_res {
                     Ok(Ok(Some(fetched))) => {
@@ -401,50 +391,12 @@ impl super::super::MainWindow {
     }
 
     fn confirm_add_literature(&mut self, lit: Literature, cx: &mut Context<Self>) {
-        let title = lit.title.clone();
-        let lit_id = lit.id.clone();
-        info!("业务: 用户确认添加新文献: {title}");
-
-        match self.app.add_literature(lit) {
-            Ok(()) => {
-                info!("成功添加文献: {title}");
-                // 选中新添加的文献
-                crate::app_state::ui::UiState::update(cx, |state| {
-                    state.selected_literature_ids.clear();
-                    state.selected_literature_ids.insert(lit_id.clone());
-                });
-                // 如果当前选中的是某个自定义文件夹，自动将新文献加入此文件夹
-                let state = cx.global::<crate::app_state::ui::UiState>();
-                if let Some(ref folder_id) = state.selected_folder_id
-                    && !models::ids::SYSTEM_FOLDERS.contains(&folder_id.as_str())
-                {
-                    info!(
-                        "业务: 自动将新文献[{}]加入当前选中文件夹[{}]",
-                        lit_id, folder_id
-                    );
-                    if let Err(e) = self.app.add_literature_to_folder(&lit_id, folder_id) {
-                        error!("自动关联文件夹失败: {e}");
-                    }
-                }
-            }
-            Err(e) => {
-                error!("添加文献失败: {e}");
-                show_notification(NotificationType::Error, format!("添加文献失败: {e}"), cx);
-            }
-        }
+        crate::actions::literature::confirm_add_literature(&self.app, lit, cx);
         cx.notify();
     }
 
     fn confirm_edit_literature(&mut self, lit: Literature, cx: &mut Context<Self>) {
-        info!("业务: 用户确认更新文献: {} (ID: {})", lit.title, lit.id);
-        match self.app.update_literature(lit.clone()) {
-            Ok(()) => {
-                info!("成功更新文献: {}", lit.title);
-            }
-            Err(e) => {
-                error!("更新文献失败: {e}");
-            }
-        }
+        crate::actions::literature::confirm_edit_literature(&self.app, lit);
         cx.notify();
     }
 }

@@ -1,24 +1,17 @@
 use super::MainWindow;
 
 use super::types::BatchSource;
-use crate::ui::notification::show_notification;
 use components::IconName;
 use gpui::anchored;
 use gpui::prelude::*;
-use gpui::{App, Hsla, Pixels, Point, Window, px};
-use gpui::{ClipboardItem, SharedString, div};
-use gpui_component::notification::NotificationType;
+use gpui::{App, Hsla, Pixels, Point, SharedString, Window, div, px};
 use gpui_component::{
     ActiveTheme, Icon,
     menu::{PopupMenu, PopupMenuItem},
 };
-use i18n::{I18nKey, Language, t};
 use models::{Folder, FolderType, Literature};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-
-use services::app::MainApp;
-use services::citation_export::CitationFormat;
 
 mod attachment;
 mod folder;
@@ -143,37 +136,7 @@ fn build_folder_level(
     m
 }
 
-/// 按指定格式（BibTeX / IEEE / 爱思微尔）生成选中文献的引用文本，
-/// 复制到剪切板并弹「已复制到剪切板」通知。空选择 / 生成失败分别给错误通知。
-fn copy_citation(
-    app: &Arc<MainApp>,
-    ids: &HashSet<String>,
-    format: CitationFormat,
-    lang: Language,
-    cx: &mut App,
-) {
-    let id_list: Vec<String> = ids.iter().cloned().collect();
-    match app.citation_export_service.export_literatures(&id_list, format) {
-        Ok(text) if !text.trim().is_empty() => {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-            show_notification(
-                NotificationType::Success,
-                t(I18nKey::CopiedToClipboard, lang),
-                cx,
-            );
-        }
-        Ok(_) => show_notification(
-            NotificationType::Error,
-            t(I18nKey::NoLiteratureSelectedForCitation, lang),
-            cx,
-        ),
-        Err(e) => show_notification(
-            NotificationType::Error,
-            format!("{}: {e}", t(I18nKey::CitationError, lang)),
-            cx,
-        ),
-    }
-}
+use crate::actions::literature::copy_citation;
 
 /// 右键菜单类型
 #[derive(Clone, Debug)]

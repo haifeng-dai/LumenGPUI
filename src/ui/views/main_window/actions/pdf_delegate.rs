@@ -162,16 +162,11 @@ impl PdfReaderDelegate for AppPdfDelegate {
     }
 
     fn list_notes(&self, literature_id: &str) -> Vec<models::LiteratureNote> {
-        self.app
-            .literature_service
-            .list_notes(&self.app.db, literature_id)
+        self.app.literature_domain.list_notes(literature_id)
     }
 
     fn create_note(&self, literature_id: &str, title: &str) -> Option<String> {
-        let id = self
-            .app
-            .literature_service
-            .create_note(&self.app.db, literature_id, title)?;
+        let id = self.app.literature_domain.create_note(literature_id, title)?;
         self.app.notify_data_changed();
         Some(id)
     }
@@ -179,8 +174,8 @@ impl PdfReaderDelegate for AppPdfDelegate {
     fn update_note(&self, note_id: &str, title: Option<&str>, content: Option<&str>) -> bool {
         let ok = self
             .app
-            .literature_service
-            .update_note(&self.app.db, note_id, title, content);
+            .literature_domain
+            .update_note(note_id, title, content);
         if ok {
             self.app.notify_data_changed();
         }
@@ -188,10 +183,7 @@ impl PdfReaderDelegate for AppPdfDelegate {
     }
 
     fn delete_note(&self, note_id: &str) -> bool {
-        let ok = self
-            .app
-            .literature_service
-            .delete_note(&self.app.db, note_id);
+        let ok = self.app.literature_domain.delete_note(note_id);
         if ok {
             self.app.notify_data_changed();
         }

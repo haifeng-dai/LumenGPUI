@@ -1,6 +1,5 @@
 use gpui::{AsyncApp, WeakEntity};
 use i18n::{I18nKey, tf};
-use models::FetchSource;
 
 use super::*;
 
@@ -54,48 +53,14 @@ impl super::MainWindow {
                         });
 
                         if let Some(lit) = lit_opt {
-                            let app_clone = app.clone();
-                            let lit_for_fetch = lit.clone();
-                            let handle = crate::RUNTIME.spawn(async move {
-                                if source_type == BatchSource::OpenAlex {
-                                    app_clone
-                                        .fetcher_service
-                                        .resolve_openalex_auto(&lit_for_fetch)
-                                        .await
-                                } else {
-                                    let source = match source_type {
-                                        BatchSource::ArXiv => {
-                                            crate::ui::views::main_window::utils::extract_arxiv_id(
-                                                &lit_for_fetch,
-                                            )
-                                            .map(FetchSource::ArXiv)
-                                        }
-                                        BatchSource::Doi => lit_for_fetch
-                                            .doi
-                                            .as_ref()
-                                            .filter(|d| !d.trim().is_empty())
-                                            .map(|d| FetchSource::Doi(d.clone())),
-                                        BatchSource::Dblp => {
-                                            if lit_for_fetch.title.is_empty() {
-                                                None
-                                            } else {
-                                                Some(FetchSource::Dblp(lit_for_fetch.title.clone()))
-                                            }
-                                        }
-                                        BatchSource::OpenAlex => None,
-                                    };
+                            let fetch_res = crate::actions::metadata::fetch_batch_metadata_item(
+                                app.clone(),
+                                (*lit).clone(),
+                                source_type,
+                            )
+                            .await;
 
-                                    match source {
-                                        Some(source) => app_clone
-                                            .fetch_metadata_from_source(source)
-                                            .await
-                                            .map(Some),
-                                        None => Ok(None),
-                                    }
-                                }
-                            });
-
-                            match handle.await {
+                            match fetch_res {
                                 Ok(Ok(Some(remote_lit))) => {
                                     results.push((lit, remote_lit));
                                 }

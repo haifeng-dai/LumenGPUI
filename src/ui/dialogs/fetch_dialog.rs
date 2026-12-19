@@ -1,4 +1,3 @@
-use crate::RUNTIME;
 use crate::ui::components::muted_textarea;
 use gpui::prelude::*;
 use gpui::{
@@ -125,54 +124,8 @@ impl FetchDialog {
         cx.spawn(move |_, cx: &mut AsyncApp| {
             let mut cx = cx.clone();
             async move {
-                let result_handle = RUNTIME.spawn(async move {
-                    match mode {
-                        FetchMode::Doi => app
-                            .fetcher_service
-                            .parse_doi(&id_clone)
-                            .await
-                            .map(|lit| vec![lit]),
-                        FetchMode::ArXiv => app
-                            .fetcher_service
-                            .parse_arxiv(&id_clone)
-                            .await
-                            .map(|lit| vec![lit]),
-                        FetchMode::BibTeX => {
-                            let results = app.fetcher_service.parse_bibtex(&id_clone)?;
-                            if results.is_empty() {
-                                Err(anyhow::anyhow!(t(I18nKey::NoContentOrInvalidFormat, lang)))
-                            } else {
-                                Ok(results)
-                            }
-                        }
-                        FetchMode::Dblp => {
-                            let results = app.fetcher_service.search_dblp(&id_clone).await?;
-                            if results.is_empty() {
-                                Err(anyhow::anyhow!(t(I18nKey::NoMatchFound, lang)))
-                            } else {
-                                Ok(results)
-                            }
-                        }
-                        FetchMode::OpenAlex => {
-                            let results =
-                                app.fetcher_service.search_openalex(&id_clone, 10).await?;
-                            if results.is_empty() {
-                                Err(anyhow::anyhow!(t(I18nKey::NoMatchFound, lang)))
-                            } else {
-                                Ok(results)
-                            }
-                        }
-                    }
-                });
-
-                let result = match result_handle.await {
-                    Ok(res) => res,
-                    Err(e) => Err(anyhow::anyhow!(format!(
-                        "{}: {}",
-                        t(I18nKey::FetchFailed, lang),
-                        e
-                    ))),
-                };
+                let result =
+                    crate::actions::metadata::fetch_for_dialog(app, mode, id_clone, lang).await;
 
                 let _ = cx.update_window(window_handle, |_, window, cx| {
                     let _ = this_weak.update(cx, |this, cx| match result {

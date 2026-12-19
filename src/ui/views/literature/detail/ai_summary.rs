@@ -12,10 +12,9 @@ impl super::LiteratureDetailView {
             None => return,
         };
 
-        // 删除上一次的 AI 总结
-        if let Some(last_id) = self.last_ai_summary_note_id.take() {
-            let _ = self.app.literature_domain.delete_note(&last_id);
-            self.notes_cache.retain(|n| n.id != last_id);
+        let previous_note_id = self.last_ai_summary_note_id.take();
+        if let Some(ref last_id) = previous_note_id {
+            self.notes_cache.retain(|n| n.id != *last_id);
         }
 
         self.notes_cache.retain(|n| n.id != "ai_generating_note");
@@ -38,7 +37,11 @@ impl super::LiteratureDetailView {
         cx.notify();
 
         let app = self.app.clone();
-        let mut rx = app.ai_service.stream_literature_summary(lit_id);
+        let mut rx = crate::actions::start_literature_summary(
+            &app,
+            lit_id,
+            previous_note_id.as_deref(),
+        );
 
         let task = cx.spawn(|this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let mut cx = cx.clone();

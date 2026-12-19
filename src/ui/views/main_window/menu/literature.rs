@@ -50,7 +50,8 @@ pub(super) fn build_literature_menu(
                     move |_, _window, cx| {
                         if let Some(this) = this_weak_inner.upgrade() {
                             this.update(cx, |this, cx| {
-                                let _ = this.app.smart_restore_literatures(
+                                crate::actions::literature::smart_restore_literatures(
+                                    &this.app,
                                     &lit_id_inner,
                                     None,
                                     &sel_ids_inner,
@@ -69,7 +70,8 @@ pub(super) fn build_literature_menu(
                 move |folder_id, _window, cx| {
                     if let Some(this) = this_weak_tree.upgrade() {
                         this.update(cx, |this, cx| {
-                            let _ = this.app.smart_restore_literatures(
+                            crate::actions::literature::smart_restore_literatures(
+                                &this.app,
                                 &lit_id_tree,
                                 Some(folder_id),
                                 &sel_ids_tree,
@@ -103,7 +105,11 @@ pub(super) fn build_literature_menu(
             .on_click(move |_, _window, cx| {
                 if let Some(this) = this_weak_clone.upgrade() {
                     this.update(cx, |this, cx| {
-                        let _ = this.app.smart_delete_literature(&lit_id_delete, &sel_ids);
+                        crate::actions::literature::smart_delete_literature(
+                            &this.app,
+                            &lit_id_delete,
+                            &sel_ids,
+                        );
                         this.close_menus(cx);
                     });
                 }
@@ -319,7 +325,8 @@ pub(super) fn build_literature_menu(
                 move |folder_id, _window, cx| {
                     if let Some(this) = this_weak_tree.upgrade() {
                         this.update(cx, |this, cx| {
-                            let _ = this.app.smart_add_literatures_to_folder(
+                            crate::actions::literature::smart_add_literatures_to_folder(
+                                &this.app,
                                 &lit_id_tree,
                                 folder_id,
                                 &sel_ids_tree,
@@ -361,7 +368,8 @@ pub(super) fn build_literature_menu(
                 .on_click(move |_, _window, cx| {
                     if let Some(this) = this_weak_clone.upgrade() {
                         this.update(cx, |this, cx| {
-                            let _ = this.app.smart_remove_literatures_from_folder(
+                            crate::actions::literature::smart_remove_literatures_from_folder(
+                                &this.app,
                                 &lit_id_remove,
                                 &folder_id_clone,
                                 &sel_ids,
@@ -466,7 +474,11 @@ pub(super) fn build_literature_menu(
                 move |_, _window, cx| {
                     if let Some(this) = this_weak_clone.upgrade() {
                         this.update(cx, |this, cx| {
-                            let _ = this.app.smart_delete_literature(&lit_id_delete, &sel_ids);
+                            crate::actions::literature::smart_delete_literature(
+                                &this.app,
+                                &lit_id_delete,
+                                &sel_ids,
+                            );
                             this.close_menus(cx);
                         });
                     }

@@ -1,4 +1,4 @@
-use crate::ui::dialogs::sync_status::{sync_error_message, sync_error_text};
+use crate::ui::dialogs::sync_status::sync_error_message;
 mod about;
 mod ai_backends;
 mod ai_chat;
@@ -257,11 +257,7 @@ impl SettingsWindow {
                 }
                 // 只有在未主动保存/取消的情况下才恢复（窗口被强制关闭）
                 if !saved_flag.load(std::sync::atomic::Ordering::SeqCst) {
-                    cx.set_global(ConfigStore {
-                        inner: initial_config.clone(),
-                    });
-                    app.preview_translation_engine(&initial_config.translation.engine);
-                    app.clear_language_preview();
+                    crate::actions::settings::restore_preview_config(&app, &initial_config, cx);
                 }
             }
         }));
@@ -445,45 +441,15 @@ impl SettingsWindow {
             }
         };
         // 持久化已提交：此后强制关闭窗口不能把全局预览退回旧目标。
-        cx.set_global(ConfigStore { inner: new_config });
         self.saved_flag
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        self.app.clear_language_preview();
-        self.app.notify_ui_changed();
+        crate::actions::settings::apply_committed_ui_state(&self.app, new_config, cx);
         if let Some(completion) = completion {
-            crate::ui::notification::show_notification(
-                crate::ui::notification::NotificationType::Info,
-                i18n::t(
-                    i18n::I18nKey::SyncTargetSwitchInProgress,
-                    self.app.current_language(),
-                )
-                .to_string(),
+            crate::actions::settings::watch_sync_setup_completion(
+                self.app.clone(),
+                completion,
                 cx,
             );
-            // 结果通知不依赖设置窗口的生命周期，关闭窗口不取消后台切换。
-            let app = self.app.clone();
-            cx.spawn(async move |_, cx| {
-                let result = completion
-                    .await
-                    .unwrap_or(Err(services::sync::SyncError::SetupInterrupted));
-                cx.update(|cx| {
-                    use crate::ui::notification::{NotificationType, show_notification};
-                    match result {
-                        Ok(()) => show_notification(
-                            NotificationType::Success,
-                            i18n::t(i18n::I18nKey::SyncSetupComplete, app.current_language()),
-                            cx,
-                        ),
-                        Err(services::sync::SyncError::FileSyncIncomplete) => {}
-                        Err(error) => show_notification(
-                            NotificationType::Error,
-                            sync_error_text(error, app.current_language()),
-                            cx,
-                        ),
-                    }
-                });
-            })
-            .detach();
         }
         self.pending_sync_setup = None;
         info!("设置窗口: 配置已保存");
@@ -499,12 +465,7 @@ impl SettingsWindow {
         info!("设置窗口: 取消并还原配置");
         self.saved_flag
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        cx.set_global(ConfigStore {
-            inner: self.initial_config.clone(),
-        });
-        self.app
-            .preview_translation_engine(&self.initial_config.translation.engine);
-        self.app.clear_language_preview();
+        crate::actions::settings::restore_preview_config(&self.app, &self.initial_config, cx);
         window.remove_window();
     }
 

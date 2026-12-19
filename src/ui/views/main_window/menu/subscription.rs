@@ -1,17 +1,12 @@
 use super::super::MainWindow;
-use crate::ui::notification::show_notification;
 use components::IconName;
 use gpui::prelude::*;
-use gpui::{AsyncApp, WeakEntity, Window};
-use gpui_component::notification::NotificationType;
+use gpui::{WeakEntity, Window};
 use gpui_component::{
     ActiveTheme, Icon,
     menu::{PopupMenu, PopupMenuItem},
 };
-use i18n::{I18nKey, Language, t, tf};
-use log::error;
-use services::feed::SubscriptionRefreshResult;
-use std::collections::HashSet;
+use i18n::{I18nKey, Language, t};
 use std::sync::Arc;
 
 use super::{
@@ -36,12 +31,8 @@ pub(super) fn build_subscription_menu(
                 .on_click(move |_, _window, cx| {
                     if let Some(this) = this_weak_clone.upgrade() {
                         let app = this.read(cx).app.clone();
-                        if let Err(e) = app.refresh_feed(&sid_update) {
-                            error!("手动刷新订阅失败: {e}");
-                        }
-                        this.update(cx, |this, cx| {
-                            this.close_menus(cx);
-                        });
+                        crate::actions::subscription::refresh_feed(&app, &sid_update);
+                        this.update(cx, |this, cx| this.close_menus(cx));
                     }
                 }),
         );
@@ -70,10 +61,8 @@ pub(super) fn build_subscription_menu(
                 .on_click(move |_, _window, cx| {
                     if let Some(this) = this_weak_clone.upgrade() {
                         let app = this.read(cx).app.clone();
-                        let _ = app.delete_feed(&sid_delete);
-                        this.update(&mut *cx, |this, cx| {
-                            this.close_menus(cx);
-                        });
+                        crate::actions::subscription::delete_feed(&app, &sid_delete);
+                        this.update(&mut *cx, |this, cx| this.close_menus(cx));
                     }
                 }),
         );
@@ -109,46 +98,8 @@ pub(super) fn build_subscription_all_menu(
             .on_click(move |_, _window, cx| {
                 if let Some(this) = this_weak_clone.upgrade() {
                     let app = this.read(cx).app.clone();
-                    match app.refresh_all_subscriptions() {
-                        Ok(rx) => {
-                            cx.spawn(async move |cx: &mut AsyncApp| {
-                                let mut rx = rx;
-                                while let Some(r) = rx.recv().await {
-                                    cx.update(|app| match r {
-                                        SubscriptionRefreshResult::Ok { name } => {
-                                            show_notification(
-                                                NotificationType::Success,
-                                                tf(
-                                                    I18nKey::SubscriptionUpdated,
-                                                    lang,
-                                                    &[name.as_str()],
-                                                ),
-                                                app,
-                                            );
-                                        }
-                                        SubscriptionRefreshResult::Err { name, error } => {
-                                            show_notification(
-                                                NotificationType::Error,
-                                                tf(
-                                                    I18nKey::SubscriptionUpdateFailed,
-                                                    lang,
-                                                    &[name.as_str(), error.as_str()],
-                                                ),
-                                                app,
-                                            );
-                                        }
-                                    });
-                                }
-                            })
-                            .detach();
-                        }
-                        Err(e) => {
-                            error!("手动刷新所有订阅失败: {e}");
-                        }
-                    }
-                    this.update(cx, |this, cx| {
-                        this.close_menus(cx);
-                    });
+                    crate::actions::subscription::refresh_all_subscriptions(&app, lang, cx);
+                    this.update(cx, |this, cx| this.close_menus(cx));
                 }
             }),
     );
@@ -182,11 +133,12 @@ pub(super) fn build_subscription_item_menu(
             m = m.item(PopupMenuItem::new(t(I18nKey::Library, lang)).on_click(
                 move |_, _window, cx| {
                     if let Some(this) = this_weak_uncat.upgrade() {
-                        let id = sub_id_uncat.clone();
                         let app = this.read(cx).app.clone();
-                        if let Err(e) = app.add_feed_item_to_library(&id) {
-                            error!("添加到文献库失败: {e}");
-                        }
+                        crate::actions::subscription::import_feed_item_to_folder(
+                            &app,
+                            &sub_id_uncat,
+                            None,
+                        );
                         this.update(cx, |this, cx| this.close_menus(cx));
                     }
                 },
@@ -197,16 +149,12 @@ pub(super) fn build_subscription_item_menu(
                 let sub_id_tree = sub_id_add.clone();
                 move |folder_id, _window, cx| {
                     if let Some(this) = this_weak_tree.upgrade() {
-                        let id = sub_id_tree.clone();
                         let app = this.read(cx).app.clone();
-                        match app.add_feed_item_to_library(&id) {
-                            Ok(lit_id) => {
-                                let _ = app.add_literature_to_folder(&lit_id, folder_id);
-                            }
-                            Err(e) => {
-                                error!("添加到文献库失败: {e}");
-                            }
-                        }
+                        crate::actions::subscription::import_feed_item_to_folder(
+                            &app,
+                            &sub_id_tree,
+                            Some(folder_id),
+                        );
                         this.update(cx, |this, cx| this.close_menus(cx));
                     }
                 }
@@ -242,16 +190,9 @@ pub(super) fn build_subscription_item_menu(
             .icon(Icon::new(IconName::Bell))
             .on_click(move |_, _window, cx| {
                 if let Some(this) = this_weak_clone.upgrade() {
-                    let id = sub_id_read.clone();
                     let app = this.read(cx).app.clone();
-                    let mut hs = HashSet::new();
-                    hs.insert(id.clone());
-                    if let Err(e) = app.smart_toggle_feed_items_read(&id, !is_read, &hs) {
-                        error!("更新已读状态失败: {e}");
-                    }
-                    this.update(cx, |this, cx| {
-                        this.close_menus(cx);
-                    });
+                    crate::actions::subscription::toggle_feed_item_read(&app, &sub_id_read, is_read);
+                    this.update(cx, |this, cx| this.close_menus(cx));
                 }
             }),
     );

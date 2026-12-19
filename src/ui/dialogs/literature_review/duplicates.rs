@@ -141,13 +141,7 @@ impl DuplicateReview {
     fn start_scan(&mut self, cx: &mut Context<Self>) {
         let app = self.app.clone();
         cx.spawn(async move |view, cx| {
-            let groups = crate::RUNTIME
-                .spawn_blocking(move || app.find_duplicates())
-                .await
-                .unwrap_or_else(|error| {
-                    log::error!("Duplicate scan task failed: {error}");
-                    Vec::new()
-                });
+            let groups = crate::actions::literature::scan_duplicates(app).await;
             let _ = view.update(cx, |view, cx| {
                 view.no_duplicates_found = groups.is_empty();
                 view.groups = duplicate_groups(groups);
@@ -221,18 +215,10 @@ impl DuplicateReview {
             // Domain work completes independently of whether this view stays open.
             let source_id = source.id.clone();
             let source_title = source.title.clone();
-            let result = crate::RUNTIME
-                .spawn_blocking(move || {
-                    app.merge_duplicate_literature(&master, &source, merged, &keep)
-                })
-                .await
-                .unwrap_or_else(|error| {
-                    log::error!("Duplicate merge task interrupted: {error}");
-                    Err(LiteratureMergeFailure {
-                        stage: LiteratureMergeStage::Interrupted,
-                        may_have_changes: true,
-                    })
-                });
+            let result = crate::actions::literature::merge_duplicate(
+                app, master, source, merged, keep,
+            )
+            .await;
             let message = match &result {
                 Ok(_) => (
                     gpui_component::notification::NotificationType::Success,

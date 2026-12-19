@@ -7,7 +7,6 @@ use gpui_component::{
     dialog::{DialogAction, DialogButtonProps, DialogClose, DialogFooter},
 };
 use i18n::{I18nKey, t};
-use log::error;
 use models::Feed;
 
 impl super::super::MainWindow {
@@ -123,28 +122,18 @@ impl super::super::MainWindow {
                                                 .parse::<u32>()
                                                 .unwrap_or(24),
                                             e.feed_id.clone(),
-                                            e.is_edit,
                                         )
                                     });
-                                let Some((name, url, interval, feed_id, is_edit)) = values else {
+                                let Some((name, url, interval, feed_id)) = values else {
                                     return true;
                                 };
                                 if name.is_empty() || url.is_empty() {
                                     return false; // 校验失败，保持弹窗打开
                                 }
                                 this.update(cx, |this, cx| {
-                                    let res = if let Some(fid) = feed_id {
-                                        this.app.clone().update_feed(fid, name, url, interval)
-                                    } else {
-                                        this.app.clone().add_feed(name, url, interval)
-                                    };
-                                    if let Err(e) = res {
-                                        error!(
-                                            "{}订阅失败: {}",
-                                            if is_edit { "更新" } else { "添加" },
-                                            e
-                                        );
-                                    }
+                                    crate::actions::subscription::save_feed(
+                                        &this.app, feed_id, name, url, interval,
+                                    );
                                     this.subscription_dialog = None;
                                     cx.notify();
                                 });

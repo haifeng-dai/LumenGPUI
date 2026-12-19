@@ -5,6 +5,7 @@
 // ============================
 // 核心模块
 // ============================
+pub mod actions;
 pub mod app_state;
 pub mod assets;
 pub mod pdf;
