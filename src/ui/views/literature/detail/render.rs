@@ -312,17 +312,6 @@ impl super::LiteratureDetailView {
                                             }
                                         }),
                                     )
-                                    .on_double_click(cx.listener({
-                                        let val = abstract_text.clone();
-                                        move |this, _, window, cx| {
-                                            this.copy_text(
-                                                val.clone(),
-                                                "abstract".to_string(),
-                                                window.window_handle(),
-                                                cx,
-                                            );
-                                        }
-                                    }))
                                     .render(theme),
                                 )
                             })

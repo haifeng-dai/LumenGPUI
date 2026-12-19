@@ -4,7 +4,17 @@ use gpui::{
     AnyElement, App, ClickEvent, CursorStyle, MouseButton, MouseDownEvent, SharedString, Window,
     div, rems,
 };
-use gpui_component::{Icon, Theme, h_flex, label::Label, v_flex};
+use gpui_base::SelectableText;
+use gpui_component::{Icon, Theme, h_flex, v_flex};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+fn selectable_id(prefix: &str, label: &str, value: &str) -> SharedString {
+    let mut hasher = DefaultHasher::new();
+    label.hash(&mut hasher);
+    value.hash(&mut hasher);
+    SharedString::from(format!("{prefix}-{label}-{:x}", hasher.finish()))
+}
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 type ToggleHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
@@ -123,20 +133,24 @@ impl DetailRow {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(label),
+                            .child(label.clone()),
                     )
                     .child(render_copy_button(copy_id, is_copied, theme, on_copy)),
             )
             .child(
                 div()
                     .id(row_id)
+                    .w_full()
                     .overflow_hidden()
                     .text_xs()
                     .text_color(theme.foreground)
                     .when_some(on_click, |el, handler| {
                         el.on_click(move |ev, window, cx| handler(ev, window, cx))
                     })
-                    .child(value),
+                    .child(SelectableText::new(
+                        selectable_id("detail", &label, &value),
+                        value,
+                    )),
             )
             .when_some(extra_child, gpui::ParentElement::child)
     }
@@ -189,7 +203,7 @@ impl LinkRow {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(label),
+                            .child(label.clone()),
                     )
                     .child(render_copy_button(copy_id, is_copied, theme, on_copy)),
             )
@@ -215,7 +229,6 @@ pub struct CollapsibleText {
     toggle_text: (SharedString, SharedString),
     on_toggle: ToggleHandler,
     on_copy: ClickHandler,
-    on_dbl_click: Option<ClickHandler>,
 }
 
 impl CollapsibleText {
@@ -237,21 +250,12 @@ impl CollapsibleText {
             toggle_text: (toggle_labels.0.into(), toggle_labels.1.into()),
             on_toggle: Box::new(on_toggle),
             on_copy: Box::new(on_copy),
-            on_dbl_click: None,
         }
     }
 
     #[must_use]
     pub fn show_toggle(mut self, show: bool) -> Self {
         self.show_toggle = show;
-        self
-    }
-
-    pub fn on_double_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_dbl_click = Some(Box::new(handler));
         self
     }
 
@@ -266,7 +270,6 @@ impl CollapsibleText {
 
         let on_toggle = std::mem::replace(&mut self.on_toggle, Box::new(|_, _, _| {}));
         let on_copy = std::mem::replace(&mut self.on_copy, Box::new(|_, _, _| {}));
-        let on_dbl_click = self.on_dbl_click.take();
 
         let content_id = SharedString::from(format!("content-{label}"));
         let toggle_id = SharedString::from(format!("toggle-{label}"));
@@ -283,7 +286,7 @@ impl CollapsibleText {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(label),
+                            .child(label.clone()),
                     )
                     .child(render_copy_button(copy_id, is_copied, theme, on_copy)),
             )
@@ -292,15 +295,14 @@ impl CollapsibleText {
                     .child(
                         div()
                             .id(content_id)
+                            .w_full()
                             .overflow_hidden()
-                            .when_some(on_dbl_click, |el, handler| {
-                                el.on_click(move |ev, window, cx| {
-                                    if ev.click_count() == 2 {
-                                        handler(ev, window, cx);
-                                    }
-                                })
-                            })
-                            .child(Label::new(text).text_xs()),
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .child(SelectableText::new(
+                                selectable_id("collapsible", &label, &text),
+                                text,
+                            )),
                     )
                     .when(show_toggle, |s| {
                         s.child(

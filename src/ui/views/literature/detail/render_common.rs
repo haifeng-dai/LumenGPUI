@@ -3,8 +3,9 @@ use crate::ui::{
     views::main_window::{self},
 };
 use gpui::prelude::*;
-use gpui::{FontWeight, div, rems};
-use gpui_component::{Theme, h_flex, label::Label, v_flex};
+use gpui::{FontWeight, SharedString, div, rems};
+use gpui_base::SelectableText;
+use gpui_component::{Theme, h_flex, v_flex};
 use i18n::Language;
 use log::info;
 use models::ReadingStatus;
@@ -136,63 +137,52 @@ impl super::LiteratureDetailView {
         lang: Language,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div()
-            .id("lit-title-wrapper")
-            .on_click(cx.listener({
-                let title = title.to_string();
-                move |this, event: &gpui::ClickEvent, window, cx| {
-                    if event.click_count() == 2 {
-                        this.copy_text(
-                            title.clone(),
-                            "title".to_string(),
-                            window.window_handle(),
+        div().id("lit-title-wrapper").child(
+            v_flex()
+                .group("row_group")
+                .items_start()
+                .gap_1()
+                .child(
+                    div()
+                        .w_full()
+                        .text_base()
+                        .font_weight(FontWeight::BOLD)
+                        .child(SelectableText::new(
+                            SharedString::from(format!("lit-title-{lit_id}")),
+                            title.to_string(),
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .gap_4()
+                        .child(self.render_reading_status_switcher(
+                            reading_status,
+                            lit_id,
+                            theme,
+                            lang,
                             cx,
-                        );
-                    }
-                }
-            }))
-            .child(
-                v_flex()
-                    .group("row_group")
-                    .items_start()
-                    .gap_1()
-                    .child(
-                        Label::new(title.to_string())
-                            .text_base()
-                            .font_weight(FontWeight::BOLD)
-                            .line_clamp(10),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .justify_between()
-                            .items_center()
-                            .gap_4()
-                            .child(self.render_reading_status_switcher(
-                                reading_status,
-                                lit_id,
-                                theme,
-                                lang,
-                                cx,
-                            ))
-                            .child(crate::ui::components::detail_widgets::render_copy_button(
-                                "copy-title",
-                                self.copied_field.as_ref() == Some(&"title".to_string()),
-                                theme,
-                                cx.listener({
-                                    let title = title.to_string();
-                                    move |this, _, window, cx| {
-                                        this.copy_text(
-                                            title.clone(),
-                                            "title".to_string(),
-                                            window.window_handle(),
-                                            cx,
-                                        );
-                                    }
-                                }),
-                            )),
-                    ),
-            )
+                        ))
+                        .child(crate::ui::components::detail_widgets::render_copy_button(
+                            "copy-title",
+                            self.copied_field.as_ref() == Some(&"title".to_string()),
+                            theme,
+                            cx.listener({
+                                let title = title.to_string();
+                                move |this, _, window, cx| {
+                                    this.copy_text(
+                                        title.clone(),
+                                        "title".to_string(),
+                                        window.window_handle(),
+                                        cx,
+                                    );
+                                }
+                            }),
+                        )),
+                ),
+        )
     }
 
     pub(super) fn render_badge(&self, data: &BadgeData) -> impl IntoElement {

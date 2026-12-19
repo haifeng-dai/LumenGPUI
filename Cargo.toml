@@ -26,6 +26,7 @@ anyhow = "1.0.100"
 chrono = "0.4"
 futures-util = "0.3"
 gpui = { package = "gpui-fast", version = "0.1.23" }
+gpui-base = { version = "1.0", default-features = false, features = ["gpui-fast"] }
 gpui-component = { version = "1.0", default-features = false, features = ["gpui-fast"] }
 gpui-kit-assets = { version = "1.0", default-features = false, features = ["gpui-fast", "bundled"] }
 gpui_platform = { package = "gpui-fast-platform", version = "0.1.23", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
@@ -58,6 +59,7 @@ chrono = { workspace = true, features = ["serde"] }
 env_logger = "0.11.8"
 futures-util = { workspace = true }
 gpui = { workspace = true }
+gpui-base = { workspace = true }
 gpui-component = { workspace = true }
 gpui-kit-assets = { workspace = true }
 gpui_platform = { workspace = true }

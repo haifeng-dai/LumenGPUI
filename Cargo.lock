@@ -4219,6 +4219,7 @@ dependencies = [
  "database",
  "env_logger",
  "futures-util",
+ "gpui-base",
  "gpui-component",
  "gpui-fast",
  "gpui-fast-platform",

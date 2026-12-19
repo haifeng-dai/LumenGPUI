@@ -512,12 +512,6 @@ impl Render for SubscriptionDetailView {
                                 }
                             }),
                         )
-                        .on_double_click({
-                            let val = item.abstract_text.clone().unwrap_or_default();
-                            move |_, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(val.clone()));
-                            }
-                        })
                         .show_toggle(item.abstract_text.is_some())
                         .render(&theme),
                     )
