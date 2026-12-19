@@ -13,14 +13,29 @@ pub fn make_image_source(raw: image::RgbaImage) -> gpui::ImageSource {
     gpui::ImageSource::Render(Arc::new(render_img))
 }
 
-/// 将目标像素宽度向上对齐到 128px 分桶（上限 8192px），避免细微缩放反复触发 resvg。
-pub(crate) fn svg_bucket_px(px: f32) -> i32 {
-    if !px.is_finite() || px <= 0.0 {
-        return 128;
+/// 对齐 NSH `memory::bucket` 的 √2 等比阶梯分桶（上限 8192px），避免细微缩放反复触发 resvg。
+pub(crate) fn svg_bucket_px(wanted_px: f32) -> i32 {
+    const MAX_SIDE: f32 = 8192.0;
+    if !wanted_px.is_finite() || wanted_px <= 0.0 {
+        return 256;
     }
-    let v = px.ceil() as i32;
-    let rounded = ((v + 127) / 128) * 128;
-    rounded.clamp(128, 8192)
+    let wanted = wanted_px.ceil().min(MAX_SIDE);
+    let mut size = 128.0_f64;
+    while (size.round() as f32) < wanted && size < MAX_SIDE as f64 {
+        size *= std::f64::consts::SQRT_2;
+    }
+    (size.round() as i32).min(MAX_SIDE as i32)
+}
+
+/// 返回当前渲染纹理的最长边像素（无图返回 0），用于对齐 NSH 的“只升不降”重光栅化判定。
+pub(crate) fn image_longest_side(src: Option<&gpui::ImageSource>) -> i32 {
+    match src {
+        Some(gpui::ImageSource::Render(r)) => {
+            let sz = r.size(0);
+            sz.width.0.max(sz.height.0)
+        }
+        _ => 0,
+    }
 }
 
 /// 从 `gpui::RenderImage` 的第 0 帧按需拷贝出完整的 BGRA 图像（仅在复制/保存 Pin 时调用）。

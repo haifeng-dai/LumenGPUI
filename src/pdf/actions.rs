@@ -2,7 +2,7 @@ use super::PdfReaderView;
 use super::helpers;
 use super::types::{
     AUTO_FIT_PADDING_PX, GlobalPdfUiState, SearchMatch, SearchResultDisplay, SearchState,
-    TOOLBAR_HEIGHT_REMS, quantize_render_zoom,
+    TOOLBAR_HEIGHT_REMS,
 };
 use crate::pdf::PAGE_BASE_WIDTH_REMS;
 use gpui::{Context, ListOffset, Pixels, Window, px, rems};
@@ -60,14 +60,10 @@ impl PdfReaderView {
     pub(crate) fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
         self.zoom_level = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
         self.request_state_save(cx);
-        let new_render_zoom = quantize_render_zoom(self.zoom_level);
-        if (self.render_zoom - new_render_zoom).abs() > f32::EPSILON {
-            self.render_zoom = new_render_zoom;
-            // 旧图继续显示（等新渲染到达后原地替换），只清 pending 以便重新调度
-            self.find_char_cache.clear();
-            self.page_render_requests_pending.clear();
-            self.zoom_changed = true;
-        }
+        // 旧图继续显示（等新桶到达后原地替换），只清 pending 以便重新评估 √2 桶
+        self.find_char_cache.clear();
+        self.page_render_requests_pending.clear();
+        self.zoom_changed = true;
 
         self.search_state = None;
         self.end_selection(cx);
