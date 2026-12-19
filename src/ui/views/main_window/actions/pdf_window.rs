@@ -1,5 +1,4 @@
 use crate::ui::notification::show_notification;
-use crate::ui::views::PdfWindowController;
 use gpui::prelude::*;
 use gpui::{AppContext, Bounds, WindowBounds, WindowKind, WindowOptions, px, size};
 use gpui_component::{Root, TitleBar, notification::NotificationType};
@@ -221,16 +220,7 @@ impl super::super::MainWindow {
         attachment_id: &str,
         cx: &mut Context<Self>,
     ) -> Option<(Arc<Literature>, PathBuf)> {
-        let controller = self.pdf_window_controller.as_ref()?.upgrade()?;
-        let handle = self.pdf_window_handle?;
-        handle
-            .update(cx, |_, window, cx| {
-                controller.update(cx, |controller, cx| {
-                    controller.close_attachment_for_update(attachment_id, window, cx)
-                })
-            })
-            .ok()
-            .flatten()
+        self.pdf_tabs.close_attachment_for_update(attachment_id, cx)
     }
 
     pub fn open_pdf_viewer_with_path(
@@ -278,118 +268,8 @@ impl super::super::MainWindow {
             .map(|a| format!("{}::{}", lit.id, a.id))
             .unwrap_or_else(|| lit.id.clone());
 
-        let this_weak = cx.entity().downgrade();
-
-        // 尝试升级已有的 PDF 窗口控制器并置顶
-        if let Some(ref weak_ctrl) = self.pdf_window_controller
-            && let Some(controller) = weak_ctrl.upgrade()
-            && let Some(ref handle) = self.pdf_window_handle
-        {
-            info!("MainWindow: 独立 PDF 窗口已处于开启状态，添加并激活 PDF 标签: {doc_id}");
-            controller.update(cx, |this, cx| {
-                this.open_pdf(lit.clone(), path.clone(), cx);
-            });
-            let _ = handle.update(cx, |_, window, _| {
-                window.activate_window();
-            });
-            return;
-        }
-
-        // 否则，开启全新独立的 PDF 窗口
-        info!("MainWindow: 开启全新独立的 PDF 窗口以阅读 PDF: {doc_id}");
-        let app = self.app.clone();
-
-        let lit_for_cb = lit.clone();
-        let path_for_cb = path.clone();
-        let controller_weak = Arc::new(std::sync::Mutex::new(None));
-        let controller_weak_cb = controller_weak.clone();
-
-        let screen_size = cx
-            .displays()
-            .first()
-            .map(|d| d.bounds().size)
-            .unwrap_or_else(|| gpui::size(px(1920.0), px(1080.0)));
-        let initial_size = gpui::size(
-            px(screen_size.width.as_f32() * 0.9),
-            px(screen_size.height.as_f32() * 0.9),
-        );
-        let window_bounds = Some(gpui::WindowBounds::Maximized(gpui::Bounds::centered(
-            None,
-            initial_size,
-            cx,
-        )));
-
-        let self_handle = self.self_handle;
-        let open_task = cx.open_window(
-            gpui::WindowOptions {
-                window_bounds,
-                titlebar: Some(TitleBar::title_bar_options()),
-                app_owns_titlebar_drag: true,
-                is_resizable: true,
-                is_minimizable: true,
-                kind: gpui::WindowKind::Normal,
-                window_min_size: Some(size(px(800.0), px(500.0))),
-                ..Default::default()
-            },
-            move |window, cx| {
-                let controller = cx.new(|cx| PdfWindowController::new(app, Some(self_handle), cx));
-                *controller_weak_cb.lock().unwrap() = Some(controller.downgrade());
-
-                controller.update(cx, |this, cx| {
-                    this.open_pdf(lit_for_cb, path_for_cb, cx);
-                });
-
-                let root = cx.new(|cx| Root::new(controller.clone(), window, cx));
-
-                // 监听窗口释放以清理句柄
-                let this_weak_for_release = this_weak.clone();
-                cx.observe_release(&root, move |_, cx| {
-                    if let Some(this) = this_weak_for_release.upgrade() {
-                        this.update(cx, |this, cx| {
-                            info!("MainWindow: 监测到独立 PDF 窗口已释放，清空关联句柄");
-                            this.pdf_window_handle = None;
-                            this.pdf_window_controller = None;
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
-
-                // Windows/macOS 下显式前台激活
-                window.defer(cx, |window, _| {
-                    window.activate_window();
-                });
-
-                root
-            },
-        );
-
-        cx.spawn(
-            move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                let mut cx = cx.clone();
-                async move {
-                    match open_task.await {
-                        Ok(handle) => {
-                            let weak_controller = controller_weak
-                                .lock()
-                                .unwrap()
-                                .take()
-                                .expect("Controller should be initialized");
-
-                            // 将窗口句柄和控制器弱引用保存到 MainWindow 中
-                            let _ = this.update(&mut cx, |this, _| {
-                                this.pdf_window_handle = Some(handle);
-                                this.pdf_window_controller = Some(weak_controller);
-                            });
-                        }
-                        Err(e) => {
-                            error!("MainWindow: 无法开启独立 PDF 窗口: {:?}", e);
-                        }
-                    }
-                }
-            },
-        )
-        .detach();
+        info!("MainWindow: 在主窗口标签页中打开 PDF: {doc_id}");
+        self.pdf_tabs.open_pdf(lit, path, cx);
     }
 }
 

@@ -5,18 +5,237 @@ use crate::ui::actions::{
 };
 use crate::ui::dialogs::FetchMode;
 use crate::ui::views::settings::SettingsTab;
-use components::{add_drag_behavior, make_window_controls};
-use gpui::{DragMoveEvent, FontWeight, MouseButton, Window, div, rems};
-use gpui_component::{ActiveTheme, h_flex, v_flex};
+use components::{IconName, add_drag_behavior, make_window_controls};
+use gpui::{
+    DragMoveEvent, FontWeight, KeyDownEvent, MouseButton, SharedString, Window, div, px, rems,
+};
+#[cfg(not(windows))]
+use gpui_component::InteractiveElementExt;
+use gpui_component::{ActiveTheme, Icon, h_flex, v_flex};
 use i18n::{I18nKey, t};
 use services::query::data::AppViewMode;
 
 use super::*;
 
+const TOP_TAB_BAR_HEIGHT: f32 = 40.0;
+
 impl MainWindow {
-    fn render_sidebar_tab_bar(
+    fn render_top_tab_bar(
         &mut self,
         window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let lang = self.app.current_language();
+        let is_main_active = self.pdf_tabs.active_tab_id.is_none();
+
+        let macos_traffic_safe = {
+            let safe = div()
+                .id("top-tab-macos-traffic-safe")
+                .h_full()
+                .w(rems(5.0))
+                .flex_shrink_0();
+            #[cfg(not(windows))]
+            let safe = safe.on_double_click(|_, window, _| window.zoom_window());
+            add_drag_behavior(safe, window, cx)
+        };
+
+        let home_tab = div()
+            .id("top-tab-library")
+            .h(px(30.0))
+            .flex_shrink_0()
+            .px(px(12.0))
+            .rounded(px(6.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .cursor_pointer()
+            .when(is_main_active, |this| this.bg(theme.background))
+            .hover(|this| this.bg(theme.secondary))
+            .active(|this| this.opacity(0.8))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.pdf_tabs.activate_library(cx);
+            }))
+            .child(
+                Icon::new(IconName::Home)
+                    .size(px(14.0))
+                    .text_color(if is_main_active {
+                        theme.primary
+                    } else {
+                        theme.muted_foreground
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if is_main_active {
+                        theme.foreground
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(t(I18nKey::Library, lang)),
+            );
+
+        let pdf_tabs_strip = h_flex()
+            .id("top-pdf-tabs-area")
+            .h_full()
+            .items_center()
+            .gap_1()
+            .overflow_x_scroll()
+            .track_scroll(&self.pdf_tabs.tab_scroll_handle)
+            .children(self.pdf_tabs.open_pdf_tab_order.iter().map(|doc_id| {
+                let is_active = self.pdf_tabs.active_tab_id.as_deref() == Some(doc_id.as_str());
+                let title = self
+                    .pdf_tabs
+                    .pdf_tab_titles
+                    .get(doc_id)
+                    .map(|s| s.as_str())
+                    .unwrap_or(doc_id);
+                let tab_id: SharedString = format!("top-tab-pdf-{doc_id}").into();
+                let doc_id_for_click = doc_id.clone();
+                let doc_id_for_close = doc_id.clone();
+
+                div()
+                    .id(tab_id)
+                    .h(px(30.0))
+                    .flex_shrink_0()
+                    .min_w(px(120.0))
+                    .max_w(px(200.0))
+                    .pl(px(10.0))
+                    .pr(px(6.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .cursor_pointer()
+                    .when(is_active, |this| this.bg(theme.background))
+                    .hover(|this| this.bg(theme.secondary))
+                    .active(|this| this.opacity(0.8))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pdf_tabs.activate_pdf_tab(doc_id_for_click.clone(), cx);
+                    }))
+                    .child(
+                        Icon::new(IconName::File)
+                            .size(px(13.0))
+                            .text_color(if is_active {
+                                theme.primary
+                            } else {
+                                theme.muted_foreground
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if is_active {
+                                theme.foreground
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .child(title.to_string()),
+                    )
+                    .child(
+                        div()
+                            .id(format!("top-tab-close-{doc_id_for_close}"))
+                            .w(px(18.0))
+                            .h(px(18.0))
+                            .flex_shrink_0()
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|this| this.bg(theme.border))
+                            .active(|this| this.opacity(0.5))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.pdf_tabs.close_pdf_tab(&doc_id_for_close, cx);
+                            }))
+                            .child(
+                                Icon::new(IconName::Close)
+                                    .size(px(10.0))
+                                    .text_color(theme.muted_foreground),
+                            ),
+                    )
+                    .into_any_element()
+            }));
+
+        let drag_spacer = {
+            let spacer = div().id("top-tab-drag-area").h_full().flex_grow(1.0);
+            #[cfg(not(windows))]
+            let spacer = spacer.on_double_click(|_, window, _| window.zoom_window());
+            add_drag_behavior(spacer, window, cx)
+        };
+
+        let settings_btn = div()
+            .id("top-tab-settings")
+            .w(px(26.0))
+            .h(px(26.0))
+            .flex_shrink_0()
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|this| this.bg(theme.secondary))
+            .active(|this| this.opacity(0.8))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_settings_modal(cx, None);
+            }))
+            .child(
+                Icon::new(IconName::Settings)
+                    .size(px(14.0))
+                    .text_color(theme.muted_foreground),
+            );
+
+        h_flex()
+            .id("top-tab-bar")
+            .w_full()
+            .h(px(TOP_TAB_BAR_HEIGHT))
+            .flex_shrink_0()
+            .items_center()
+            .bg(theme.sidebar)
+            .border_b_1()
+            .border_color(theme.border)
+            .when(cfg!(target_os = "macos"), |this| {
+                this.child(macos_traffic_safe)
+            })
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .items_center()
+                    .gap_1()
+                    .px_1()
+                    .overflow_hidden()
+                    .child(home_tab)
+                    .child(pdf_tabs_strip)
+                    .child(drag_spacer),
+            )
+            .child(
+                h_flex()
+                    .h_full()
+                    .flex_shrink_0()
+                    .px_2()
+                    .items_center()
+                    .child(settings_btn),
+            )
+            .when(!cfg!(target_os = "macos"), |this| {
+                this.child(make_window_controls(window, cx))
+            })
+    }
+
+    fn render_sidebar_tab_bar(
+        &mut self,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let ui = cx.global::<UiState>();
@@ -25,7 +244,7 @@ impl MainWindow {
 
         h_flex()
             .px_5()
-            .pt(rems(0.5))
+            .pt_3()
             .pb_3()
             .gap_4()
             .bg(cx.theme().sidebar)
@@ -63,10 +282,6 @@ impl MainWindow {
                         this.set_view_mode(AppViewMode::Subscription, cx);
                     })),
             )
-            .child({
-                let spacer = div().id("sidebar-tab-drag-area").h_full().flex_grow(1.0);
-                add_drag_behavior(spacer, window, cx)
-            })
     }
 
     fn render_main_content(
@@ -102,40 +317,23 @@ impl MainWindow {
             .h_0()
             .relative()
             // 1. 左侧边栏
-            .child({
-                let sidebar = div()
+            .child(
+                div()
                     .flex()
                     .flex_col()
                     .h_full()
                     .w(left_width)
+                    .bg(cx.theme().sidebar)
                     .border_r_1()
                     .border_color(cx.theme().border)
-                    .relative();
-
-                #[cfg(target_os = "macos")]
-                let sidebar = {
-                    let drag_area = div()
-                        .id("sidebar-macos-drag-area")
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w_full()
-                        .h(rems(1.75));
-                    sidebar.child(add_drag_behavior(drag_area, window, cx))
-                };
-
-                let sidebar = sidebar.when(cfg!(target_os = "macos"), |this| {
-                    this.bg(cx.theme().sidebar).pt(rems(1.5))
-                });
-
-                sidebar
+                    .relative()
                     .child(self.render_sidebar_tab_bar(window, cx))
                     .child(if view_mode == AppViewMode::Library {
                         self.literature_panel.clone().into_any_element()
                     } else {
                         self.subscription_panel.clone().into_any_element()
-                    })
-            })
+                    }),
+            )
             // 2. 主区域 — Column 2 (中间列表和其顶部的工具栏)
             .child(
                 v_flex()
@@ -166,32 +364,13 @@ impl MainWindow {
                     self.subscription_detail.clone().into_any_element()
                 };
 
-                // 窗口控件
-                let win_ctrl_bar = h_flex()
-                    .w_full()
-                    .h(rems(2.5))
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_end()
-                    .border_b_1()
-                    .border_color(cx.theme().background)
-                    .pr(rems(1.0))
-                    .child(make_window_controls(window, cx));
-
                 this.child(
                     div()
                         .h_full()
                         .w(right_width)
                         .border_l_1()
                         .border_color(cx.theme().border)
-                        .child(
-                            v_flex()
-                                .h_full()
-                                .when(cfg!(not(target_os = "macos")), |this| {
-                                    this.child(win_ctrl_bar)
-                                })
-                                .child(div().flex_grow(1.0).h_0().child(detail_content)),
-                        ),
+                        .child(detail_content),
                 )
             })
             .when(has_selected_id, |this: gpui::Div| {
@@ -207,12 +386,34 @@ impl Render for MainWindow {
         self.current_window_width = window.bounds().size.width;
         self.current_window_height = window.bounds().size.height;
 
+        let active_pdf = self.pdf_tabs.active_pdf_view();
+        if let Some(ref view) = active_pdf {
+            view.update(cx, |v, _| {
+                v.set_tab_bar_offset_px(TOP_TAB_BAR_HEIGHT);
+            });
+        }
+
         div()
             .relative()
             .flex()
             .flex_col()
             .size_full()
             .bg(cx.theme().background)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "w"
+                    && if cfg!(target_os = "macos") {
+                        event.keystroke.modifiers.platform && !event.keystroke.modifiers.control
+                    } else {
+                        event.keystroke.modifiers.control && !event.keystroke.modifiers.platform
+                    }
+                    && !event.keystroke.modifiers.shift
+                    && !event.keystroke.modifiers.alt
+                    && let Some(id) = this.pdf_tabs.active_tab_id.clone()
+                {
+                    cx.stop_propagation();
+                    this.pdf_tabs.close_pdf_tab(&id, cx);
+                }
+            }))
             .on_drag_move::<DraggedSidebar>(cx.listener(
                 |this, event: &DragMoveEvent<DraggedSidebar>, window, cx| {
                     use components::Side;
@@ -279,8 +480,19 @@ impl Render for MainWindow {
             .on_action(cx.listener(|this, _: &EmptyTrash, _window, cx| {
                 this.handle_empty_trash(cx);
             }))
-            // 直接渲染主内容区
-            .child(self.render_main_content(window, cx).into_any_element())
+            // 统一顶部标签栏 + 主内容区 / PDF 阅读器标签页宿主
+            .child(self.render_top_tab_bar(window, cx))
+            .child(if let Some(view) = active_pdf {
+                div()
+                    .flex_grow(1.0)
+                    .h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .child(view)
+                    .into_any_element()
+            } else {
+                self.render_main_content(window, cx).into_any_element()
+            })
             // 3. 菜单遮罩
             .children((self.context_menu.is_some()).then(|| {
                 div()

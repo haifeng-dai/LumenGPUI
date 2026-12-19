@@ -59,10 +59,8 @@ pub struct MainWindow {
     context_menu: Option<(Point<Pixels>, gpui::Entity<gpui_component::menu::PopupMenu>)>,
     /// 是否有活动的弹出窗口（设置、对比等）
     active_popup_count: u32,
-    /// 独立 PDF 窗口控制器弱引用
-    pdf_window_controller: Option<gpui::WeakEntity<super::pdf_window::PdfWindowController>>,
-    /// 独立 PDF 窗口句柄
-    pdf_window_handle: Option<gpui::WindowHandle<gpui_component::Root>>,
+    /// 主窗口内嵌 PDF 标签页管理器
+    pdf_tabs: super::pdf_window::PdfWindowController,
     /// 标签选择器 (Entity, Position)
     tag_selector: Option<(Entity<TagSelector>, Point<Pixels>)>,
     /// 待处理的导入队列 (用于批量 BibTeX 导入)
@@ -79,8 +77,6 @@ pub struct MainWindow {
     /// 窗口关闭事件订阅（保持引用以防止被丢弃）
     #[allow(dead_code)]
     pub close_subscription: Option<Subscription>,
-    /// 自身窗口句柄
-    self_handle: gpui::AnyWindowHandle,
     /// 文献抓取对话框 (Dialog 内联版)
     fetch_dialog: Option<Entity<crate::ui::dialogs::FetchDialog>>,
     /// 添加/编辑订阅对话框 (Dialog 内联版)

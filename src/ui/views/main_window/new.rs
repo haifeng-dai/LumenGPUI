@@ -102,7 +102,6 @@ impl super::MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let self_handle: gpui::AnyWindowHandle = window.window_handle();
         // 同步初始主题
         let config = ConfigStore::global(cx).inner.clone();
         let (theme_mode, theme_style, ui_scale) = (
@@ -153,10 +152,11 @@ impl super::MainWindow {
         .detach();
 
         // 监听配置变更（主题/语言/缩放等）
-        cx.observe_global::<ConfigStore>(|_, cx| {
+        cx.observe_global::<ConfigStore>(|this, cx| {
             let view_mode = cx.global::<UiState>().view_mode;
             let language = cx.global::<ConfigStore>().current_language();
             cx.set_menus(build_app_menus(view_mode, language));
+            this.pdf_tabs.set_language(language, cx);
             cx.notify();
         })
         .detach();
@@ -183,13 +183,7 @@ impl super::MainWindow {
                     });
                     this.subscription_detail.update(cx, |_, cx| cx.notify());
                     // 通知所有处于激活/载入状态的 PDF 标签页重新加载笔记与会话
-                    if let Some(ref weak_ctrl) = this.pdf_window_controller
-                        && let Some(controller) = weak_ctrl.upgrade()
-                    {
-                        controller.update(cx, |ctrl, cx| {
-                            ctrl.reload_all_pdf_tabs(cx);
-                        });
-                    }
+                    this.pdf_tabs.reload_all_pdf_tabs(cx);
                 }
             },
         )
@@ -262,7 +256,7 @@ impl super::MainWindow {
         };
 
         let mut main_window = Self {
-            app,
+            app: app.clone(),
             data_store,
             literature_panel,
             subscription_panel,
@@ -282,14 +276,12 @@ impl super::MainWindow {
             loading_modal: None,
             context_menu: None,
             active_popup_count: 0,
-            pdf_window_controller: None,
-            pdf_window_handle: None,
+            pdf_tabs: crate::ui::views::PdfWindowController::new(app.clone()),
             tag_selector: None,
             pending_imports: Vec::new(),
             pending_selectors: Vec::new(),
             bounds_subscription: None,
             close_subscription: None,
-            self_handle,
             fetch_dialog: None,
             subscription_dialog: None,
             last_attach_error: None,

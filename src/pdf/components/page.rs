@@ -370,7 +370,8 @@ impl PdfReaderView {
             self.zoom_level,
             rem_px,
         );
-        let target_bucket = helpers::svg_bucket_px(display_w.max(display_h) * self.window_scale_factor);
+        let target_bucket =
+            helpers::svg_bucket_px(display_w.max(display_h) * self.window_scale_factor);
         let current_longest = helpers::image_longest_side(self.page_images[page].as_ref());
         let needs_raster = self.page_images[page].is_none()
             || (self.zoom_changed && target_bucket > current_longest);
