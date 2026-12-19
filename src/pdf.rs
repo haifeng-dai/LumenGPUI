@@ -43,6 +43,7 @@ pub struct PdfReaderView {
 
     // 状态
     pub(crate) zoom_level: f32,
+    pub(crate) render_zoom: f32,
     pub(crate) window_scale_factor: f32,
     pub(crate) last_render_scale_factor: f32,
     pub(crate) list_state: ListState,

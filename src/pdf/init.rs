@@ -89,6 +89,11 @@ impl super::PdfReaderView {
             page_sizes: Vec::new(),
 
             zoom_level: if use_zoom > 0.1 { use_zoom } else { 1.0 },
+            render_zoom: if use_zoom > 0.1 {
+                quantize_render_zoom(use_zoom)
+            } else {
+                1.0
+            },
             list_state,
             worker_state: WorkerState::Loading,
             last_rem_size: 16.0,
@@ -256,9 +261,13 @@ impl super::PdfReaderView {
 
             if (this.zoom_level - global.zoom_level).abs() > 0.001 {
                 this.zoom_level = global.zoom_level;
-                this.find_char_cache.clear();
-                this.page_render_requests_pending.clear();
-                this.zoom_changed = true;
+                let new_render_zoom = quantize_render_zoom(this.zoom_level);
+                if (this.render_zoom - new_render_zoom).abs() > f32::EPSILON {
+                    this.render_zoom = new_render_zoom;
+                    this.find_char_cache.clear();
+                    this.page_render_requests_pending.clear();
+                    this.zoom_changed = true;
+                }
                 this.search_state = None;
                 this.programmatic_scroll = true;
                 changed = true;

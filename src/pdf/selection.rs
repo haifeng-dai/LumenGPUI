@@ -56,14 +56,13 @@ impl PdfReaderView {
             let bbox_w = (pin.bbox.2 - pin.bbox.0).max(1.0);
             let current_w = f32::from(pin.size.width);
             // 基础缩放倍率 = 当前宽度 / bbox 原始宽度
-            // 对齐 NSH：只升不降，只有放大跨越更大的 √2 桶才重新请求
-            let current_longest = helpers::image_longest_side(pin.image_source.as_ref());
-            let target_bucket = helpers::svg_bucket_px(current_w * self.window_scale_factor);
-            let target_scale = target_bucket as f32 / bbox_w;
+            let raw_zoom = current_w / bbox_w;
+            // 使用主界面的量化桶 quantize_render_zoom
+            let quantized_zoom = crate::pdf::types::quantize_render_zoom(raw_zoom);
+            let target_scale = quantized_zoom * self.window_scale_factor * 1.2;
 
-            if target_bucket > current_longest
-                && (target_scale - pin.rendered_scale).abs() > f32::EPSILON
-            {
+            // 只有当跨越了量化桶（即 target_scale 与当前 rendered_scale 不一致）时才触发重绘
+            if (target_scale - pin.rendered_scale).abs() > f32::EPSILON {
                 pin.pending_scale = target_scale;
                 pin.render_pending = true;
                 let (pw, ph) = self
@@ -756,8 +755,9 @@ impl PdfReaderView {
 
                     // 发送首次渲染请求（分辨率基于量化桶）
                     let bbox_w = (bx1 - bx0).max(1.0);
-                    let render_scale =
-                        helpers::svg_bucket_px(final_w * self.window_scale_factor) as f32 / bbox_w;
+                    let raw_zoom = final_w / bbox_w;
+                    let quantized_zoom = crate::pdf::types::quantize_render_zoom(raw_zoom);
+                    let render_scale = quantized_zoom * self.window_scale_factor * 1.2;
                     let pdf_ph = self
                         .page_sizes
                         .get(page as usize)
@@ -1501,8 +1501,9 @@ impl PdfReaderView {
 
         let pin_id = Uuid::new_v4().to_string();
         let bbox_w = (bx1 - bx0).max(1.0);
-        let render_scale =
-            helpers::svg_bucket_px(final_w * self.window_scale_factor) as f32 / bbox_w;
+        let raw_zoom = final_w / bbox_w;
+        let quantized_zoom = crate::pdf::types::quantize_render_zoom(raw_zoom);
+        let render_scale = quantized_zoom * self.window_scale_factor * 1.2;
         self.pdf_service
             .send_render_pin(page, pin_id.clone(), norm_bbox(bbox, pdf_w, pdf_h));
 
