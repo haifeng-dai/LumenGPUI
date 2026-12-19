@@ -196,7 +196,12 @@ impl super::super::MainWindow {
                             }
                         });
                         let _ = this_weak.update(&mut cx, |mw, cx| {
-                            mw.open_pdf_viewer_with_path(lit_clone, Some(prepared.local_path), cx);
+                            mw.open_pdf_viewer_with_path(
+                                lit_clone,
+                                Some(&att_id),
+                                Some(prepared.local_path),
+                                cx,
+                            );
                         });
                     }
                     Err(e) => {
@@ -226,6 +231,7 @@ impl super::super::MainWindow {
     pub fn open_pdf_viewer_with_path(
         &mut self,
         lit: Arc<Literature>,
+        attachment_id: Option<&str>,
         preferred_path: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
@@ -261,15 +267,7 @@ impl super::super::MainWindow {
             return;
         }
 
-        let doc_id = lit
-            .attachments
-            .iter()
-            .find(|a| a.file_path == path.to_string_lossy())
-            .map(|a| format!("{}::{}", lit.id, a.id))
-            .unwrap_or_else(|| lit.id.clone());
-
-        info!("MainWindow: 在主窗口标签页中打开 PDF: {doc_id}");
-        self.pdf_tabs.open_pdf(lit, path, cx);
+        self.pdf_tabs.open_pdf(lit, attachment_id, path, cx);
     }
 }
 

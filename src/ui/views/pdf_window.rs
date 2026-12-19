@@ -5,14 +5,39 @@ use services::app::MainApp;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::pdf::PdfReaderView;
 use crate::ui::views::main_window::{AppPdfDelegate, MainWindow};
+
+/// 最多同时驻留内存的已加载 PDF 标签页数（含当前激活标签），对齐 NSH `MAX_OPEN_DOCUMENTS`。
+pub(crate) const MAX_OPEN_DOCUMENTS: usize = 6;
+
+/// 计算需要从内存卸载的后台标签页 ID（最久未访问优先；当前激活标签永不卸载）。
+fn tabs_to_evict(
+    loaded: &[(String, Instant)],
+    active_id: Option<&str>,
+    max_open: usize,
+) -> Vec<String> {
+    let mut others: Vec<&(String, Instant)> = loaded
+        .iter()
+        .filter(|(id, _)| Some(id.as_str()) != active_id)
+        .collect();
+    others.sort_by_key(|(_, used)| *used);
+    let keep_others = max_open.saturating_sub(usize::from(active_id.is_some()));
+    let overflow = others.len().saturating_sub(keep_others);
+    others
+        .into_iter()
+        .take(overflow)
+        .map(|(id, _)| id.clone())
+        .collect()
+}
 
 pub struct PdfWindowController {
     app: Arc<MainApp>,
     pub(crate) active_tab_id: Option<String>,
     open_pdf_tabs: HashMap<String, Option<Entity<PdfReaderView>>>,
+    tab_last_used: HashMap<String, Instant>,
     pub(crate) open_pdf_tab_order: Vec<String>,
     pub(crate) pdf_tab_titles: HashMap<String, String>,
     pdf_tab_paths: HashMap<String, (Arc<Literature>, Option<PathBuf>)>,
@@ -25,6 +50,7 @@ impl PdfWindowController {
             app,
             active_tab_id: None,
             open_pdf_tabs: HashMap::new(),
+            tab_last_used: HashMap::new(),
             open_pdf_tab_order: Vec::new(),
             pdf_tab_titles: HashMap::new(),
             pdf_tab_paths: HashMap::new(),
@@ -32,12 +58,15 @@ impl PdfWindowController {
         }
     }
 
-    pub fn open_pdf(&mut self, lit: Arc<Literature>, path: PathBuf, cx: &mut Context<MainWindow>) {
-        let doc_id = lit
-            .attachments
-            .iter()
-            .find(|a| a.file_path == path.to_string_lossy())
-            .map(|a| format!("{}::{}", lit.id, a.id))
+    pub fn open_pdf(
+        &mut self,
+        lit: Arc<Literature>,
+        attachment_id: Option<&str>,
+        path: PathBuf,
+        cx: &mut Context<MainWindow>,
+    ) {
+        let doc_id = attachment_id
+            .map(|att_id| format!("{}::{}", lit.id, att_id))
             .unwrap_or_else(|| lit.id.clone());
 
         if self.open_pdf_tabs.contains_key(&doc_id) {
@@ -45,6 +74,8 @@ impl PdfWindowController {
             self.activate_pdf_tab(doc_id, cx);
             return;
         }
+
+        info!("PdfWindowController: 打开 PDF 标签: {doc_id}");
 
         self.pdf_tab_titles
             .insert(doc_id.clone(), lit.title.clone());
@@ -64,6 +95,7 @@ impl PdfWindowController {
 
     pub fn activate_pdf_tab(&mut self, doc_id: String, cx: &mut Context<MainWindow>) {
         self.active_tab_id = Some(doc_id.clone());
+        self.tab_last_used.insert(doc_id.clone(), Instant::now());
 
         if let Some(tab_index) = self.open_pdf_tab_order.iter().position(|id| id == &doc_id) {
             self.tab_scroll_handle.scroll_to_item(tab_index);
@@ -72,7 +104,33 @@ impl PdfWindowController {
         if self.open_pdf_tabs.get(&doc_id).is_none_or(|v| v.is_none()) {
             self.reload_pdf_tab(doc_id, cx);
         }
+        self.evict_excess_tabs();
         cx.notify();
+    }
+
+    fn evict_excess_tabs(&mut self) {
+        let now = Instant::now();
+        let loaded: Vec<(String, Instant)> = self
+            .open_pdf_tabs
+            .iter()
+            .filter_map(|(id, view)| {
+                view.as_ref().map(|_| {
+                    (
+                        id.clone(),
+                        self.tab_last_used.get(id).copied().unwrap_or(now),
+                    )
+                })
+            })
+            .collect();
+        let evicted = tabs_to_evict(&loaded, self.active_tab_id.as_deref(), MAX_OPEN_DOCUMENTS);
+        for id in evicted {
+            if let Some(slot) = self.open_pdf_tabs.get_mut(&id) {
+                *slot = None;
+                info!(
+                    "PdfWindowController: 超过上限 ({MAX_OPEN_DOCUMENTS})，卸载后台标签页缓存: {id}"
+                );
+            }
+        }
     }
 
     fn reload_pdf_tab(&mut self, doc_id: String, cx: &mut Context<MainWindow>) {
@@ -135,6 +193,7 @@ impl PdfWindowController {
 
     pub fn close_pdf_tab(&mut self, doc_id: &str, cx: &mut Context<MainWindow>) {
         self.open_pdf_tabs.remove(doc_id);
+        self.tab_last_used.remove(doc_id);
         self.pdf_tab_titles.remove(doc_id);
         self.pdf_tab_paths.remove(doc_id);
         self.open_pdf_tab_order.retain(|id| id != doc_id);
@@ -171,5 +230,41 @@ impl PdfWindowController {
         self.active_tab_id
             .as_ref()
             .and_then(|id| self.open_pdf_tabs.get(id).cloned().flatten())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn tabs_to_evict_drops_oldest_background_tabs_over_cap() {
+        let now = Instant::now();
+        let loaded = vec![
+            ("a".to_owned(), now - Duration::from_secs(50)),
+            ("b".to_owned(), now - Duration::from_secs(40)),
+            ("c".to_owned(), now - Duration::from_secs(30)),
+            ("d".to_owned(), now - Duration::from_secs(20)),
+            ("e".to_owned(), now - Duration::from_secs(10)),
+        ];
+        assert_eq!(
+            tabs_to_evict(&loaded, Some("e"), 3),
+            vec!["a".to_owned(), "b".to_owned()]
+        );
+    }
+
+    #[test]
+    fn tabs_to_evict_never_evicts_active_tab() {
+        let now = Instant::now();
+        let loaded = vec![
+            ("old_active".to_owned(), now - Duration::from_secs(100)),
+            ("newer".to_owned(), now - Duration::from_secs(10)),
+        ];
+        assert_eq!(
+            tabs_to_evict(&loaded, Some("old_active"), 1),
+            vec!["newer".to_owned()]
+        );
+        assert!(tabs_to_evict(&loaded, Some("old_active"), 2).is_empty());
     }
 }

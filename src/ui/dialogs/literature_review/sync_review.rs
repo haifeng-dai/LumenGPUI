@@ -367,7 +367,12 @@ impl SyncReview {
             {
                 cx.update(|cx| {
                     main.update(cx, |main, cx| {
-                        main.open_pdf_viewer_with_path(literature, Some(path), cx)
+                        main.open_pdf_viewer_with_path(
+                            literature,
+                            Some(&conflict.attachment_id),
+                            Some(path),
+                            cx,
+                        )
                     })
                 });
             }
