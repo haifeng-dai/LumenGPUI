@@ -57,6 +57,8 @@ impl SettingsWindow {
                                 ai_edit_api_key_input,
                                 ai_edit_api_base_input,
                                 ai_edit_model_input,
+                                ai_edit_temperature_input,
+                                ai_edit_max_tokens_input,
                                 ai_edit_context_window_input,
                                 ai_edit_compression_strategy_value,
                             ) = {
@@ -67,6 +69,8 @@ impl SettingsWindow {
                                     t.ai_edit_api_key_input.clone(),
                                     t.ai_edit_api_base_input.clone(),
                                     t.ai_edit_model_input.clone(),
+                                    t.ai_edit_temperature_input.clone(),
+                                    t.ai_edit_max_tokens_input.clone(),
                                     t.ai_edit_context_window_input.clone(),
                                     t.ai_edit_compression_strategy_value.clone(),
                                 )
@@ -96,6 +100,8 @@ impl SettingsWindow {
                                                                 t.ai_edit_api_key_input.update(cx, |s, cx| { let len = s.text().len(); s.replace_text_in_range(Some(0..len), "", window, cx); });
                                                                 t.ai_edit_api_base_input.update(cx, |s, cx| { let len = s.text().len(); s.replace_text_in_range(Some(0..len), "", window, cx); });
                                                                 t.ai_edit_model_input.update(cx, |s, cx| { let len = s.text().len(); s.replace_text_in_range(Some(0..len), "", window, cx); });
+                                                                t.ai_edit_temperature_input.update(cx, |s, cx| s.set_value("0.3", window, cx));
+                                                                t.ai_edit_max_tokens_input.update(cx, |s, cx| s.set_value("4096", window, cx));
                                                                 t.ai_edit_context_window_input.update(cx, |s, cx| { let len = s.text().len(); s.replace_text_in_range(Some(0..len), "4096", window, cx); });
                                                                 t.ai_edit_enable_thinking = false;
                                                                 cx.notify();
@@ -145,6 +151,8 @@ impl SettingsWindow {
                                                                             t.ai_edit_api_key_input.update(cx, |s, cx| { let len = s.text().len(); s.replace_text_in_range(Some(0..len), &entry.api_key, window, cx); });
                                                                             t.ai_edit_api_base_input.update(cx, |s, cx| { let len = s.text().len(); s.replace_text_in_range(Some(0..len), &entry.api_base, window, cx); });
                                                                             t.ai_edit_model_input.update(cx, |s, cx| { let len = s.text().len(); s.replace_text_in_range(Some(0..len), &entry.model, window, cx); });
+                                                                            t.ai_edit_temperature_input.update(cx, |s, cx| s.set_value(entry.temperature.to_string(), window, cx));
+                                                                            t.ai_edit_max_tokens_input.update(cx, |s, cx| s.set_value(entry.max_tokens.to_string(), window, cx));
                                                                             t.ai_edit_context_window_input.update(cx, |s, cx| { let len = s.text().len(); s.replace_text_in_range(Some(0..len), &entry.context_window.to_string(), window, cx); });
                                                                             t.ai_edit_compression_strategy_value = entry.compression_strategy.clone().into();
                                                                             t.ai_edit_enable_thinking = entry.enable_thinking;
@@ -231,6 +239,8 @@ impl SettingsWindow {
                                             |this| this.child(h_flex().gap_2().child(Label::new(t(I18nKey::AiApiBase, l)).text_sm().w(rems(6.0))).child(muted_input(&ai_edit_api_base_input, theme).flex_grow(1.0)))
                                         )
                                         .child(h_flex().gap_2().child(Label::new(t(I18nKey::AiModel, l)).text_sm().w(rems(6.0))).child(muted_input(&ai_edit_model_input, theme).flex_grow(1.0)))
+                                        .child(h_flex().gap_2().child(Label::new(t(I18nKey::AiTemperature, l)).text_sm().w(rems(6.0))).child(muted_input(&ai_edit_temperature_input, theme).flex_grow(1.0)))
+                                        .child(h_flex().gap_2().child(Label::new(t(I18nKey::AiMaxTokens, l)).text_sm().w(rems(6.0))).child(muted_input(&ai_edit_max_tokens_input, theme).flex_grow(1.0)))
                                         .child(h_flex().gap_2().child(Label::new(t(I18nKey::AiContextWindow, l)).text_sm().w(rems(6.0))).child(muted_input(&ai_edit_context_window_input, theme).flex_grow(1.0)))
                                         .child(h_flex().gap_2().child(Label::new(t(I18nKey::AiCompressionStrategy, l)).text_sm().w(rems(6.0))).child({
                                             let weak = weak.clone();
@@ -285,8 +295,11 @@ impl SettingsWindow {
                                                                             context_window: t.ai_edit_context_window_input.read(cx).text().to_string().parse().unwrap_or(4096),
                                                                             compression_strategy: t.ai_edit_compression_strategy_value.to_string(),
                                                                             enable_thinking: t.ai_edit_enable_thinking,
-                                                                            max_tokens: 4096,
-                                                                            temperature: 0.3,
+                                                                            max_tokens: t.ai_edit_max_tokens_input.read(cx).text().to_string()
+                                                                                .trim().parse::<u32>().ok().filter(|v| *v > 0).unwrap_or(4096),
+                                                                            temperature: t.ai_edit_temperature_input.read(cx).text().to_string()
+                                                                                .trim().parse::<f32>().ok().filter(|v| v.is_finite())
+                                                                                .unwrap_or(0.3).clamp(0.0, 2.0),
                                                                         };
 
                                                                         if t.ai_adding_new {

@@ -69,6 +69,8 @@ pub struct SettingsWindow {
     ai_edit_api_key_input: Entity<InputState>,
     ai_edit_api_base_input: Entity<InputState>,
     ai_edit_model_input: Entity<InputState>,
+    ai_edit_temperature_input: Entity<InputState>,
+    ai_edit_max_tokens_input: Entity<InputState>,
     ai_edit_context_window_input: Entity<InputState>,
     ai_edit_compression_strategy_value: SharedString,
     ai_edit_enable_thinking: bool,
@@ -268,6 +270,8 @@ impl SettingsWindow {
         let ai_edit_api_key_input = cx.new(|cx| InputState::new(window, cx).masked(true));
         let ai_edit_api_base_input = cx.new(|cx| InputState::new(window, cx));
         let ai_edit_model_input = cx.new(|cx| InputState::new(window, cx));
+        let ai_edit_temperature_input = cx.new(|cx| InputState::new(window, cx));
+        let ai_edit_max_tokens_input = cx.new(|cx| InputState::new(window, cx));
         let ai_edit_context_window_input = cx.new(|cx| InputState::new(window, cx));
 
         Self {
@@ -298,6 +302,8 @@ impl SettingsWindow {
             ai_edit_api_key_input,
             ai_edit_api_base_input,
             ai_edit_model_input,
+            ai_edit_temperature_input,
+            ai_edit_max_tokens_input,
             ai_edit_context_window_input,
             ai_edit_compression_strategy_value: "none".into(),
             ai_edit_enable_thinking: false,

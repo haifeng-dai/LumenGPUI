@@ -54,6 +54,30 @@ pub(super) fn build_folder_menu(
                 }),
         );
 
+        if target_id.is_none() {
+            menu = menu.separator();
+            for (label, icon, expand) in [
+                (I18nKey::ExpandAllFolders, IconName::ChevronDown, true),
+                (I18nKey::CollapseAllFolders, IconName::ChevronRight, false),
+            ] {
+                let owner = this_weak.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(t(label, lang))
+                        .icon(Icon::new(icon))
+                        .on_click(move |_, _, cx| {
+                            if let Some(window) = owner.upgrade() {
+                                window.update(cx, |this, cx| {
+                                    this.literature_panel.update(cx, |panel, cx| {
+                                        panel.set_all_folders_expanded(expand, cx);
+                                    });
+                                    this.close_menus(cx);
+                                });
+                            }
+                        }),
+                );
+            }
+        }
+
         // 2. 文件夹重命名与删除 (仅限非系统默认文件夹)
         if let Some(fid) = target_id {
             let is_system = fid == models::ids::FOLDER_ALL

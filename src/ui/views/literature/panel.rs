@@ -70,6 +70,29 @@ impl LiteraturePanel {
         }
     }
 
+    pub(crate) fn set_all_folders_expanded(&mut self, expand: bool, cx: &mut Context<Self>) {
+        let expanded = if expand {
+            let folders = &self.data_store.read(cx).folders;
+            let parents: HashSet<_> = folders
+                .iter()
+                .filter_map(|f| f.parent_id.as_deref())
+                .collect();
+            folders
+                .iter()
+                .filter(|f| {
+                    f.folder_type == models::FolderType::Custom && parents.contains(f.id.as_str())
+                })
+                .map(|f| f.id.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        if let Ok(mut state) = self.app.local_state.write() {
+            state.expanded_folder_ids = expanded;
+        }
+        cx.notify();
+    }
+
     pub fn start_rename(
         &mut self,
         id: String,
