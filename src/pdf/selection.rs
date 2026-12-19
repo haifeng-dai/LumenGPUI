@@ -5,7 +5,16 @@ use super::{
 use chrono::Utc;
 use gpui::{Context, MouseMoveEvent, Pixels, Point, Size, Window, px};
 use log::debug;
-use services::pdf::LinkTarget;
+use services::pdf::navigation::LinkTarget;
+
+fn norm_bbox((x0, y0, x1, y1): (f32, f32, f32, f32), pw: f32, ph: f32) -> [f32; 4] {
+    [
+        (x0 / pw).clamp(0.0, 1.0),
+        (y0 / ph).clamp(0.0, 1.0),
+        ((x1 - x0) / pw).clamp(0.001, 1.0),
+        ((y1 - y0) / ph).clamp(0.001, 1.0),
+    ]
+}
 use uuid::Uuid;
 
 fn internal_link_offset(normalized_y: Option<f32>, display_h: f32) -> f32 {
@@ -56,8 +65,16 @@ impl PdfReaderView {
             if (target_scale - pin.rendered_scale).abs() > f32::EPSILON {
                 pin.pending_scale = target_scale;
                 pin.render_pending = true;
-                self.pdf_service
-                    .send_render_pin(pin.page, pin.id.clone(), pin.bbox, target_scale);
+                let (pw, ph) = self
+                    .page_sizes
+                    .get(pin.page as usize)
+                    .copied()
+                    .unwrap_or((612.0, 792.0));
+                self.pdf_service.send_render_pin(
+                    pin.page,
+                    pin.id.clone(),
+                    norm_bbox(pin.bbox, pw, ph),
+                );
             }
         }
         self.dragging_pin = None;
@@ -583,7 +600,7 @@ impl PdfReaderView {
                     self.content_to_page_coords(pos.x, pos.y, window)
                 {
                     if let Some(target) =
-                        self.hit_test_link(page_index, f32::from(px_x), f32::from(px_y))
+                        self.hit_test_link(page_index, f32::from(px_x), f32::from(px_y), window)
                     {
                         self.annotation_state.selected_id = None;
                         self.selection_start = None;
@@ -592,13 +609,18 @@ impl PdfReaderView {
                         self.is_mouse_down = false;
                         self.mouse_down_pos = None;
                         match target {
-                            LinkTarget::External { url } => {
+                            LinkTarget::Uri(url) => {
                                 if let Some(delegate) = &self.delegate {
                                     delegate.on_link_click(url);
                                 }
                             }
-                            LinkTarget::Internal { page, normalized_y } => {
-                                self.scroll_to_internal_link(page, normalized_y, window, cx);
+                            LinkTarget::Page { page, fraction } => {
+                                self.scroll_to_internal_link(
+                                    page as u16,
+                                    Some(fraction),
+                                    window,
+                                    cx,
+                                );
                             }
                         }
                         cx.notify();
@@ -736,8 +758,16 @@ impl PdfReaderView {
                     let raw_zoom = final_w / bbox_w;
                     let quantized_zoom = crate::pdf::types::quantize_render_zoom(raw_zoom);
                     let render_scale = quantized_zoom * self.window_scale_factor * 1.2;
-                    self.pdf_service
-                        .send_render_pin(page, pin_id.clone(), bbox, render_scale);
+                    let pdf_ph = self
+                        .page_sizes
+                        .get(page as usize)
+                        .map(|&(_, h)| h)
+                        .unwrap_or(792.0);
+                    self.pdf_service.send_render_pin(
+                        page,
+                        pin_id.clone(),
+                        norm_bbox(bbox, pdf_pw, pdf_ph),
+                    );
 
                     // 创建 PiP 图钉
                     let pin = crate::pdf::components::pip::PiPPin {
@@ -1179,17 +1209,31 @@ impl PdfReaderView {
         None
     }
 
-    pub(crate) fn hit_test_link(&mut self, page_index: u16, x: f32, y: f32) -> Option<LinkTarget> {
-        let link_data = self
+    pub(crate) fn hit_test_link(
+        &mut self,
+        page_index: u16,
+        x: f32,
+        y: f32,
+        window: &Window,
+    ) -> Option<LinkTarget> {
+        let links = self
             .page_link_data
             .get(page_index as usize)
             .and_then(|d| d.as_ref())?;
-        for link in &link_data.links {
-            if x >= link.left && x <= link.right && y >= link.top && y <= link.bottom {
-                return Some(link.target.clone());
-            }
+        let (display_w, display_h) = helpers::page_display_size(
+            &self.page_sizes,
+            page_index as usize,
+            self.zoom_level,
+            f32::from(window.rem_size()),
+        );
+        if display_w <= 0.0 || display_h <= 0.0 {
+            return None;
         }
-        None
+        let (nx, ny) = (x / display_w, y / display_h);
+        links.iter().find_map(|link| {
+            let [vx, vy, vw, vh] = link.view_rect;
+            (nx >= vx && nx <= vx + vw && ny >= vy && ny <= vy + vh).then(|| link.target.clone())
+        })
     }
 
     fn scroll_to_internal_link(
@@ -1461,7 +1505,7 @@ impl PdfReaderView {
         let quantized_zoom = crate::pdf::types::quantize_render_zoom(raw_zoom);
         let render_scale = quantized_zoom * self.window_scale_factor * 1.2;
         self.pdf_service
-            .send_render_pin(page, pin_id.clone(), bbox, render_scale);
+            .send_render_pin(page, pin_id.clone(), norm_bbox(bbox, pdf_w, pdf_h));
 
         let pin = crate::pdf::components::pip::PiPPin {
             id: pin_id,

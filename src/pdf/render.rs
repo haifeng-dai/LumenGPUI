@@ -6,7 +6,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, Icon, button::Button, h_flex, label::Label, v_flex};
 
-use i18n::{I18nKey, Language};
+use i18n::I18nKey;
 use log::{debug, info};
 
 use super::*;
@@ -486,23 +486,6 @@ impl Render for PdfReaderView {
             })
             .into_any_element()
     }
-}
-
-pub(super) fn translate_outlines(
-    items: Vec<services::pdf::OutlineItem>,
-    lang: Language,
-) -> Vec<services::pdf::OutlineItem> {
-    let unnamed = i18n::t(I18nKey::UnnamedBookmark, lang);
-    items
-        .into_iter()
-        .map(|mut item| {
-            if item.title == "未命名书签" {
-                item.title = unnamed.to_string();
-            }
-            item.children = translate_outlines(item.children, lang);
-            item
-        })
-        .collect()
 }
 
 impl Drop for PdfReaderView {

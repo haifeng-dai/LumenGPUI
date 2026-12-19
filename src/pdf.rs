@@ -59,7 +59,7 @@ pub struct PdfReaderView {
     /// 已解析的页面 SVG（缩放无关，用于缩放时免重解析直接按新分桶光栅化）
     pub(crate) page_parsed_svgs: Vec<Option<Arc<gpui::ParsedSvg>>>,
     pub(crate) page_text_data: Vec<Option<Arc<services::pdf::TextPageData>>>,
-    pub(crate) page_link_data: Vec<Option<Arc<services::pdf::LinkPageData>>>,
+    pub(crate) page_link_data: Vec<Option<Arc<Vec<services::pdf::navigation::PageLink>>>>,
     pub(crate) thumbnail_images: Vec<Option<gpui::ImageSource>>,
     /// 缩略图专用的文字数据（250px 分辨率下），延迟加载
     pub(crate) thumbnail_text_data: Vec<Option<Arc<services::pdf::TextPageData>>>,
@@ -128,7 +128,7 @@ pub struct PdfReaderView {
     pub(crate) has_focused: bool,
 
     // 大纲状态
-    pub(crate) outlines: Option<Vec<services::pdf::OutlineItem>>,
+    pub(crate) outlines: Option<Vec<services::pdf::navigation::OutlineEntry>>,
     pub(crate) expanded_outlines: std::collections::HashSet<String>,
 
     // 笔记编辑器

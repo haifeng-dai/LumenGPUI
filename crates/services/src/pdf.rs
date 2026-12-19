@@ -1,19 +1,20 @@
 pub use annotation::*;
 use anyhow::Result;
 use i18n::Language;
-use log::{debug, info};
+use log::info;
 pub use math_preprocess::preprocess_math;
 use models::chat::{ChatMessage, ChatSession};
 pub use models::{Annotation, AnnotationColor, AnnotationKind, TextRange};
-pub use pdf_worker::*;
-use serde::{Deserialize, Serialize};
+pub use pdf_service::{navigation, worker};
 use std::{
+    collections::HashMap,
     future::Future,
     path::PathBuf,
     pin::Pin,
     sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU32, AtomicU64, Ordering},
+        mpsc::Sender,
     },
 };
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +26,6 @@ pub struct AiBackendItem {
 
 pub mod annotation;
 mod math_preprocess;
-mod pdf_worker;
 
 /// 单个字符的文本信息
 #[derive(Debug, Clone)]
@@ -49,6 +49,39 @@ pub struct TextPageData {
 }
 
 impl TextPageData {
+    pub fn from_page_text(page_text: &pdf_service::text::PageText) -> Self {
+        let (pw, ph) = page_text.page_size;
+        let mut chars = Vec::new();
+        let mut next_id = 0usize;
+        for line in &page_text.lines {
+            for ch in &line.chars {
+                if let Some([nx, ny, nw, nh]) =
+                    page_text.display_fraction(ch.x, ch.y, ch.width, ch.height)
+                {
+                    let baseline = page_text
+                        .display_fraction(ch.x, ch.baseline, ch.width, 0.0)
+                        .map(|[_, by, _, _]| by * ph)
+                        .unwrap_or((ny + nh) * ph);
+                    chars.push(TextChar {
+                        id: next_id,
+                        char: ch.ch,
+                        x: nx * pw,
+                        y: ny * ph,
+                        width: nw * pw,
+                        height: nh * ph,
+                        font_size: ch.size,
+                        baseline,
+                    });
+                    next_id += 1;
+                }
+            }
+        }
+        Self {
+            chars,
+            display_w: pw,
+        }
+    }
+
     pub fn merge_char_blocks(&self, start: usize, end: usize) -> Vec<(f32, f32, f32, f32)> {
         if self.chars.is_empty() || start > end || end >= self.chars.len() {
             return Vec::new();
@@ -150,47 +183,6 @@ impl TextPageData {
 
         blocks
     }
-}
-
-/// PDF 大纲（书签）节点
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OutlineItem {
-    pub title: String,
-    pub page_index: u16,            // 点击后跳转的目标页码
-    pub children: Vec<OutlineItem>, // 嵌套的子大纲列表
-}
-
-/// PDF 链接信息
-#[derive(Debug, Clone)]
-pub struct LinkInfo {
-    pub left: f32,
-    pub top: f32,
-    pub right: f32,
-    pub bottom: f32,
-    pub target: LinkTarget,
-}
-
-/// PDF 链接的目标类型。
-#[derive(Debug, Clone, PartialEq)]
-pub enum LinkTarget {
-    External {
-        url: String,
-    },
-    Internal {
-        /// 零基目标页码。
-        page: u16,
-        /// 从目标页顶部开始的归一化位置。
-        normalized_y: Option<f32>,
-    },
-}
-
-/// 页面的所有链接数据
-#[derive(Debug, Clone)]
-pub struct LinkPageData {
-    pub links: Vec<LinkInfo>,
-    /// 生成此数据时的 display 尺寸，用于缓存键验证
-    pub display_w: f32,
-    pub display_h: f32,
 }
 
 /// 量化缩放级别 - 减少缓存变体
@@ -563,116 +555,121 @@ pub async fn wait_for_document_close(path: &std::path::Path) -> Result<()> {
 }
 
 static NEXT_SERVICE_DOC_ID: AtomicU32 = AtomicU32::new(1);
+static NEXT_DOC_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+type RouterMap = HashMap<String, tokio::sync::mpsc::UnboundedSender<worker::RenderResult>>;
+
+fn global_worker() -> (Sender<worker::RenderJob>, Arc<Mutex<RouterMap>>) {
+    static WORKER: OnceLock<(Sender<worker::RenderJob>, Arc<Mutex<RouterMap>>)> = OnceLock::new();
+    WORKER
+        .get_or_init(|| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<worker::RenderResult>();
+            let (worker_tx, _thread) = worker::start(tx);
+            let router: Arc<Mutex<RouterMap>> = Arc::new(Mutex::new(HashMap::new()));
+            let router_clone = Arc::clone(&router);
+            std::thread::Builder::new()
+                .name("lumen-pdf-router".into())
+                .spawn(move || {
+                    while let Some(result) = rx.blocking_recv() {
+                        if let Some(dest) =
+                            router_clone.lock().unwrap().get(&result.0.path).cloned()
+                        {
+                            let _ = dest.send(result);
+                        }
+                    }
+                })
+                .expect("failed to start PDF router thread");
+            (worker_tx, router)
+        })
+        .clone()
+}
 
 pub struct PdfService {
-    task_queue: Arc<PdfTaskQueue>,
+    worker_tx: Sender<worker::RenderJob>,
+    router: Arc<Mutex<RouterMap>>,
     doc_id: u32,
+    path: String,
+    epoch: AtomicU64,
 }
 
 impl PdfService {
     pub fn new(
         path: PathBuf,
-    ) -> Result<(Arc<Self>, tokio::sync::mpsc::UnboundedReceiver<PdfResponse>)> {
-        info!("PdfService: 正在请求加载文档: {:?}", path);
-
-        let task_queue = get_global_pdf_queue();
-        let (response_tx, response_rx) = tokio::sync::mpsc::unbounded_channel();
-
-        // 由前台提前生成唯一的 doc_id 并传递给后台，确保生命周期从最开始就绑定
+    ) -> Result<(
+        Arc<Self>,
+        tokio::sync::mpsc::UnboundedReceiver<worker::RenderResult>,
+    )> {
+        let path_key = pdf_path_key(&path)?;
+        let path_str = path
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("Path is not valid UTF-8"))?
+            .to_owned();
+        let (worker_tx, router) = global_worker();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let doc_id = NEXT_SERVICE_DOC_ID.fetch_add(1, Ordering::SeqCst);
+        let epoch = NEXT_DOC_EPOCH.fetch_add(1, Ordering::SeqCst);
 
-        // 发送 OpenDocument 请求
-        task_queue.push(PdfRequest::OpenDocument {
-            doc_id,
-            path,
-            tx: response_tx,
+        router.lock().unwrap().insert(path_str.clone(), tx);
+        OPEN_PDF_PATHS.lock().unwrap().insert(doc_id, path_key);
+        let _ = worker_tx.send(worker::RenderJob {
+            path: path_str.clone(),
+            kind: worker::JobKind::Sizes,
+            epoch,
         });
 
-        let service = Arc::new(Self { task_queue, doc_id });
-
-        Ok((service, response_rx))
+        Ok((
+            Arc::new(Self {
+                worker_tx,
+                router,
+                doc_id,
+                path: path_str,
+                epoch: AtomicU64::new(epoch),
+            }),
+            rx,
+        ))
     }
 
     pub fn get_doc_id(&self) -> u32 {
         self.doc_id
     }
 
-    pub fn send_render(&self, page: u16, scale: f32, generation: u64) {
-        let doc_id = self.get_doc_id();
-        debug!(
-            "PdfService: 发送渲染请求 - 页面: {}, 缩放: {}, 代数: {}",
-            page, scale, generation
-        );
-        self.task_queue.push(PdfRequest::RenderPage {
-            doc_id,
-            page,
-            scale,
-            generation,
+    pub fn current_epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    fn send(&self, kind: worker::JobKind) {
+        let _ = self.worker_tx.send(worker::RenderJob {
+            path: self.path.clone(),
+            kind,
+            epoch: self.current_epoch(),
         });
     }
 
-    pub fn send_thumbnail_render(&self, page: u16, max_size: f32, generation: u64) {
-        let doc_id = self.get_doc_id();
-        debug!(
-            "PdfService: 发送缩略图请求 - 页面: {}, 最大尺寸: {}, 代数: {}",
-            page, max_size, generation
-        );
-        self.task_queue.push(PdfRequest::RenderThumbnail {
-            doc_id,
-            page,
-            max_size,
-            generation,
-        });
+    pub fn send_render(&self, page: u16) {
+        self.send(worker::JobKind::Page(page as usize));
     }
 
-    pub fn send_links(&self, page: u16, display_w: f32, display_h: f32, generation: u64) {
-        let doc_id = self.get_doc_id();
-        debug!(
-            "PdfService: 发送链接请求 - 页面: {}, 代数: {}",
-            page, generation
-        );
-        self.task_queue.push(PdfRequest::ExtractLinks {
-            doc_id,
-            page,
-            display_w,
-            display_h,
-            generation,
-        });
+    pub fn send_thumbnail_render(&self, page: u16) {
+        self.send(worker::JobKind::Thumb(page as usize));
     }
 
-    pub fn send_text(&self, page: u16, display_w: f32, display_h: f32, generation: u64) {
-        let doc_id = self.get_doc_id();
-        debug!(
-            "PdfService: 发送文本请求 - 页面: {}, 代数: {}",
-            page, generation
-        );
-        self.task_queue.push(PdfRequest::ExtractText {
-            doc_id,
-            page,
-            display_w,
-            display_h,
-            generation,
-        });
+    pub fn send_links(&self, page: u16) {
+        self.send(worker::JobKind::Links(page as usize));
     }
 
-    pub fn send_render_pin(
-        &self,
-        page: u16,
-        pin_id: String,
-        bbox: (f32, f32, f32, f32),
-        zoom: f32,
-    ) {
-        let doc_id = self.get_doc_id();
-        debug!(
-            "PdfService: 发送 Pin 渲染请求 - 页面: {}, pin: {}",
-            page, pin_id
-        );
-        self.task_queue.push(PdfRequest::RenderPin {
-            doc_id,
-            page,
+    pub fn send_text(&self, page: u16) {
+        self.send(worker::JobKind::Text(page as usize));
+    }
+
+    pub fn send_navigation(&self) {
+        self.send(worker::JobKind::Navigation);
+    }
+
+    pub fn send_render_pin(&self, page: u16, pin_id: String, norm_bbox: [f32; 4]) {
+        self.send(worker::JobKind::PinSvg {
+            page: page as usize,
             pin_id,
-            bbox,
-            zoom,
+            bbox: norm_bbox,
         });
     }
 
@@ -682,34 +679,17 @@ impl PdfService {
         if pages.is_empty() {
             return;
         }
-        let doc_id = self.get_doc_id();
-        info!(
-            "PdfService: 发送批量删除页面请求 - doc_id: {}, 共 {} 页",
-            doc_id,
-            pages.len()
-        );
-        self.task_queue
-            .push(PdfRequest::DeletePages { doc_id, pages });
+        let next_epoch = NEXT_DOC_EPOCH.fetch_add(1, Ordering::SeqCst);
+        self.epoch.store(next_epoch, Ordering::SeqCst);
+        self.send(worker::JobKind::DeletePages(pages));
     }
-    /// 将选中的页导出为新 PDF 并保存到 dest_path（复制源文件后删除未选中页）。
+
     pub fn send_extract_pages(&self, pages: Vec<u16>, dest_path: PathBuf) {
-        let doc_id = self.get_doc_id();
-        info!(
-            "PdfService: 发送导出页面请求 - doc_id: {}, 共 {} 页 -> {:?}",
-            doc_id,
-            pages.len(),
-            dest_path
-        );
-        self.task_queue.push(PdfRequest::ExtractPages {
-            doc_id,
-            pages,
-            dest_path,
-        });
+        self.send(worker::JobKind::ExtractPages(pages, dest_path));
     }
 
     pub fn send_prune_pages(&self, first: usize, last: usize, keep_start: usize, keep_end: usize) {
-        self.task_queue.push(PdfRequest::PrunePages {
-            doc_id: self.get_doc_id(),
+        self.send(worker::JobKind::PrunePages {
             first,
             last,
             keep_start,
@@ -718,8 +698,7 @@ impl PdfService {
     }
 
     pub fn send_prune_thumbs(&self, first: usize, last: usize, keep_start: usize, keep_end: usize) {
-        self.task_queue.push(PdfRequest::PruneThumbs {
-            doc_id: self.get_doc_id(),
+        self.send(worker::JobKind::PruneThumbs {
             first,
             last,
             keep_start,
@@ -728,17 +707,16 @@ impl PdfService {
     }
 
     pub fn send_activate_document(&self) {
-        self.task_queue.push(PdfRequest::ActivateDocument {
-            doc_id: self.get_doc_id(),
-        });
+        self.send(worker::JobKind::ActivateDocument);
     }
 }
 
 impl Drop for PdfService {
     fn drop(&mut self) {
-        let doc_id = self.get_doc_id();
-        info!("PdfService: 发送 CloseDocument 请求, doc_id={}", doc_id);
-        self.task_queue.push(PdfRequest::CloseDocument { doc_id });
+        info!("PdfService: 关闭文档 doc_id={}", self.doc_id);
+        self.router.lock().unwrap().remove(&self.path);
+        OPEN_PDF_PATHS.lock().unwrap().remove(&self.doc_id);
+        self.send(worker::JobKind::Close);
     }
 }
 

@@ -410,7 +410,7 @@ impl PdfReaderView {
             && !self.thumb_render_requests_pending.contains(&page_u16)
         {
             self.thumb_render_requests_pending.insert(page_u16);
-            self.pdf_service.send_thumbnail_render(page_u16, 250.0, 0);
+            self.pdf_service.send_thumbnail_render(page_u16);
         }
 
         // 文本
@@ -897,7 +897,7 @@ impl PdfReaderView {
 
         let mut flattened = Vec::new();
         if let Some(outlines) = &self.outlines {
-            self.flatten_outlines(outlines, 0, "", &mut flattened);
+            self.flatten_outlines(outlines, &mut flattened);
         }
 
         if flattened.is_empty() {
@@ -997,30 +997,33 @@ impl PdfReaderView {
 
     fn flatten_outlines(
         &self,
-        items: &[services::pdf::OutlineItem],
-        depth: usize,
-        parent_id: &str,
+        items: &[services::pdf::navigation::OutlineEntry],
         result: &mut Vec<FlattenedOutlineItem>,
     ) {
+        let mut hidden_below_level: Option<usize> = None;
         for (i, item) in items.iter().enumerate() {
-            let id = if parent_id.is_empty() {
-                format!("{}-{}", i, item.title)
-            } else {
-                format!("{}/{}-{}", parent_id, i, item.title)
-            };
-            let has_children = !item.children.is_empty();
+            if let Some(hidden_lvl) = hidden_below_level {
+                if item.level > hidden_lvl {
+                    continue;
+                }
+                hidden_below_level = None;
+            }
+            let id = format!("{i}-{}", item.title);
+            let has_children = items.get(i + 1).is_some_and(|next| next.level > item.level);
             let is_expanded = self.expanded_outlines.contains(&id);
-
+            let page_index = match item.target {
+                Some(services::pdf::navigation::LinkTarget::Page { page, .. }) => page as u16,
+                _ => 0,
+            };
             result.push(FlattenedOutlineItem {
                 id: id.clone(),
                 title: item.title.clone(),
-                page_index: item.page_index,
-                depth,
+                page_index,
+                depth: item.level,
                 has_children,
             });
-
-            if has_children && is_expanded {
-                self.flatten_outlines(&item.children, depth + 1, &id, result);
+            if has_children && !is_expanded {
+                hidden_below_level = Some(item.level);
             }
         }
     }

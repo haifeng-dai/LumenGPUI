@@ -380,7 +380,8 @@ impl PdfReaderView {
             if let Some(parsed) = self.page_parsed_svgs.get(page).and_then(|p| p.clone()) {
                 self.rasterize_parsed_page(page_u16, parsed, cx);
             } else {
-                self.pdf_service.send_render(page_u16, scale, 0);
+                let _ = scale;
+                self.pdf_service.send_render(page_u16);
             }
         }
 
@@ -547,7 +548,7 @@ impl PdfReaderView {
     pub(crate) fn render_selection_highlight(
         &mut self,
         page_index: u16,
-        _window: &Window,
+        window: &Window,
         _cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let mut sp = self.selection_start?;
@@ -564,6 +565,17 @@ impl PdfReaderView {
         }
 
         let text_data = self.page_text_data.get(page_index as usize)?.as_ref()?;
+        let (display_w, _) = helpers::page_display_size(
+            &self.page_sizes,
+            page_index as usize,
+            self.zoom_level,
+            f32::from(window.rem_size()),
+        );
+        let scale = if text_data.display_w > 0.0 {
+            display_w / text_data.display_w
+        } else {
+            1.0
+        };
         let start = if page_index == sp.0 { sp.1 } else { 0 };
         let end = if page_index == ep.0 {
             ep.1
@@ -581,10 +593,10 @@ impl PdfReaderView {
             .map(|&(bx, by, b_max_x, b_max_y)| {
                 div()
                     .absolute()
-                    .left(px(bx))
-                    .top(px(by))
-                    .w(px(b_max_x - bx))
-                    .h(px((b_max_y - by).max(1.0)))
+                    .left(px(bx * scale))
+                    .top(px(by * scale))
+                    .w(px((b_max_x - bx) * scale))
+                    .h(px(((b_max_y - by) * scale).max(1.0)))
                     .bg(gpui::rgba(0x90CAF966))
                     .rounded(px(2.0))
                     .into_any_element()
@@ -753,7 +765,7 @@ impl PdfReaderView {
     pub(crate) fn render_below_annotation_overlay(
         &mut self,
         page_index: u16,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let anns = self.collect_annotations_for_page(page_index);
@@ -761,6 +773,12 @@ impl PdfReaderView {
             return None;
         }
 
+        let (display_w, _) = helpers::page_display_size(
+            &self.page_sizes,
+            page_index as usize,
+            self.zoom_level,
+            f32::from(window.rem_size()),
+        );
         let text_data = self
             .page_text_data
             .get(page_index as usize)
@@ -799,7 +817,18 @@ impl PdfReaderView {
                             && start <= end
                             && end < td.chars.len()
                         {
-                            let blocks = td.merge_char_blocks(start, end);
+                            let scale = if td.display_w > 0.0 {
+                                display_w / td.display_w
+                            } else {
+                                1.0
+                            };
+                            let blocks: Vec<_> = td
+                                .merge_char_blocks(start, end)
+                                .into_iter()
+                                .map(|(x0, y0, x1, y1)| {
+                                    (x0 * scale, y0 * scale, x1 * scale, y1 * scale)
+                                })
+                                .collect();
                             let is_highlight =
                                 matches!(&ann.kind, services::pdf::AnnotationKind::Highlight);
                             // Highlight 和 Underline 都作为 overlay 元素渲染
@@ -1298,86 +1327,68 @@ impl PdfReaderView {
     pub(crate) fn load_page_links_with_size(
         &mut self,
         page_index: u16,
-        display_width_px: f32,
-        display_height_px: f32,
+        _display_width_px: f32,
+        _display_height_px: f32,
         _cx: &mut Context<Self>,
     ) {
-        // 存在且 display_w/h 匹配则跳过
         if self
             .page_link_data
             .get(page_index as usize)
-            .is_some_and(|d| {
-                d.as_ref().is_some_and(|d| {
-                    d.display_w == display_width_px && d.display_h == display_height_px
-                })
-            })
+            .is_some_and(Option::is_some)
         {
             return;
         }
-        // 缩放后 display_w 不匹配，重新请求
-        self.pdf_service
-            .send_links(page_index, display_width_px, display_height_px, 0);
+        self.pdf_service.send_links(page_index);
     }
 
-    /// 发送主页面文字请求（generation=0）。若已有匹配 display_w 的缓存则跳过。
+    /// 发送主页面文字请求。已有缓存时无需因缩放重新请求。
     pub(crate) fn load_page_text_with_size(
         &mut self,
         page_index: u16,
-        display_width_px: f32,
+        _display_width_px: f32,
         _cx: &mut Context<Self>,
     ) {
-        // 存在且 display_w 匹配则跳过
         if self
             .page_text_data
             .get(page_index as usize)
-            .is_some_and(|d| d.as_ref().is_some_and(|d| d.display_w == display_width_px))
+            .is_some_and(Option::is_some)
         {
             return;
         }
-        // 缩放后 display_w 不匹配，清除旧数据并重新请求
-        debug!(
-            "page: 请求第 {} 页文字数据, display_w={}",
-            page_index, display_width_px
-        );
-        self.page_text_data[page_index as usize] = None;
-        self.send_text_request(page_index, display_width_px, 0);
+        self.pdf_service.send_text(page_index);
     }
 
-    /// 底层文字请求：根据 page_index 查找 pdf 尺寸，计算 display_h 并发送。
-    /// 主页面调用 generation=0，缩略图调用 generation=1。
-    pub(crate) fn send_text_request(&mut self, page_index: u16, display_w: f32, generation: u64) {
-        let (pdf_w, pdf_h) = self
-            .page_sizes
-            .get(page_index as usize)
-            .copied()
-            .unwrap_or((612.0, 792.0));
-        let display_h = display_w * (pdf_h / pdf_w);
-        self.pdf_service
-            .send_text(page_index, display_w, display_h, generation);
+    /// 底层文字请求（缩放无关）。
+    pub(crate) fn send_text_request(&mut self, page_index: u16, _display_w: f32, _generation: u64) {
+        self.pdf_service.send_text(page_index);
     }
 
     pub(crate) fn render_link_overlay(
         &mut self,
         page_index: u16,
-        _window: &Window,
+        window: &Window,
         _cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let link_data = self.page_link_data.get(page_index as usize)?.as_ref()?;
-
-        if link_data.links.is_empty() {
+        let links = self.page_link_data.get(page_index as usize)?.as_ref()?;
+        if links.is_empty() {
             return None;
         }
-
-        let elements: Vec<AnyElement> = link_data
-            .links
+        let (display_w, display_h) = helpers::page_display_size(
+            &self.page_sizes,
+            page_index as usize,
+            self.zoom_level,
+            f32::from(window.rem_size()),
+        );
+        let elements: Vec<AnyElement> = links
             .iter()
             .map(|link| {
+                let [vx, vy, vw, vh] = link.view_rect;
                 div()
                     .absolute()
-                    .left(px(link.left))
-                    .top(px(link.top))
-                    .w(px((link.right - link.left).max(1.0)))
-                    .h(px((link.bottom - link.top).max(1.0)))
+                    .left(px(vx * display_w))
+                    .top(px(vy * display_h))
+                    .w(px((vw * display_w).max(1.0)))
+                    .h(px((vh * display_h).max(1.0)))
                     .cursor_pointer()
                     .into_any_element()
             })
