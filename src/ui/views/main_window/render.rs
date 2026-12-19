@@ -296,19 +296,12 @@ impl MainWindow {
         } else {
             !ui_state.selected_feed_item_ids.is_empty()
         };
-        let window_width = self.current_window_width;
-        let left_width = self.left_width.clamp(
-            window_width * SIDEBAR_MIN_RATIO,
-            window_width * SIDEBAR_MAX_RATIO,
-        );
-        let right_width = if has_selected_id {
-            self.right_width.clamp(
-                window_width * SIDEBAR_MIN_RATIO,
-                window_width * SIDEBAR_MAX_RATIO,
-            )
-        } else {
-            self.right_width
-        };
+        let left_width = self
+            .left_width
+            .clamp(px(LEFT_SIDEBAR_MIN_W), px(LEFT_SIDEBAR_MAX_W));
+        let right_width = self
+            .right_width
+            .clamp(px(RIGHT_SIDEBAR_MIN_W), px(RIGHT_SIDEBAR_MAX_W));
 
         div()
             .flex()
@@ -338,6 +331,7 @@ impl MainWindow {
             .child(
                 v_flex()
                     .flex_grow(1.0)
+                    .min_w(px(CENTER_MIN_W))
                     .h_full()
                     .relative()
                     .child(
@@ -415,7 +409,7 @@ impl Render for MainWindow {
                 }
             }))
             .on_drag_move::<DraggedSidebar>(cx.listener(
-                |this, event: &DragMoveEvent<DraggedSidebar>, window, cx| {
+                |this, event: &DragMoveEvent<DraggedSidebar>, _window, cx| {
                     use components::Side;
                     match event.drag(cx).0 {
                         Side::Left => {
@@ -423,14 +417,12 @@ impl Render for MainWindow {
                                 .event
                                 .position
                                 .x
-                                .max(window.rem_size() * 9.375)
-                                .min(window.rem_size() * 28.125);
+                                .clamp(px(LEFT_SIDEBAR_MIN_W), px(LEFT_SIDEBAR_MAX_W));
                         }
                         Side::Right => {
                             let window_width = this.current_window_width;
                             this.right_width = (window_width - event.event.position.x)
-                                .max(window.rem_size() * 9.375)
-                                .min(window.rem_size() * 28.125);
+                                .clamp(px(RIGHT_SIDEBAR_MIN_W), px(RIGHT_SIDEBAR_MAX_W));
                         }
                     }
                     if let Ok(mut state) = this.app.local_state.write() {

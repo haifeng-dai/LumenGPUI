@@ -265,11 +265,11 @@ impl super::MainWindow {
             subscription_list,
             subscription_detail,
             toolbar_view: toolbar_view.clone(),
-            left_width: saved_left.map_or(window.rem_size() * 15.0, |v| {
-                px((v as f32).clamp(150.0, 450.0))
+            left_width: saved_left.map_or(px(LEFT_SIDEBAR_DEFAULT_W), |v| {
+                px((v as f32).clamp(LEFT_SIDEBAR_MIN_W, LEFT_SIDEBAR_MAX_W))
             }),
-            right_width: saved_right.map_or(window.rem_size() * 25.0, |v| {
-                px((v as f32).clamp(150.0, 450.0))
+            right_width: saved_right.map_or(px(RIGHT_SIDEBAR_DEFAULT_W), |v| {
+                px((v as f32).clamp(RIGHT_SIDEBAR_MIN_W, RIGHT_SIDEBAR_MAX_W))
             }),
             current_window_width: window.rem_size() * 75.0,
             current_window_height: window.rem_size() * 50.0,

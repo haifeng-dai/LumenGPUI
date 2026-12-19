@@ -63,7 +63,15 @@ impl super::PdfReaderView {
         if pages.is_empty() {
             return;
         }
-        self.pdf_service.send_delete_pages(pages.to_vec());
+        if let Err(err) = self.pdf_service.send_delete_pages(pages.to_vec()) {
+            log::warn!("PDF View: 拒绝删除页面: {err}");
+            crate::ui::notification::show_notification(
+                crate::ui::notification::NotificationType::Warning,
+                err.to_string(),
+                cx,
+            );
+            return;
+        }
         self.selected_thumbnails.clear();
         self.last_anchor_page = None;
         cx.notify();

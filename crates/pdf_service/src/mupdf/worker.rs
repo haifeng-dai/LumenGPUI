@@ -70,9 +70,10 @@ pub enum JobKind {
     Text(usize),
 }
 
-/// One request for one document.
+/// One request for one reader instance of one document.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderJob {
+    pub doc_id: u32,
     pub path: String,
     pub kind: JobKind,
     pub epoch: u64,
@@ -152,14 +153,12 @@ fn enqueue_job(pending: &mut VecDeque<RenderJob>, job: RenderJob) {
         let start = pending
             .iter()
             .rposition(|queued| {
-                queued.path == job.path
+                (queued.doc_id == job.doc_id
                     && matches!(
                         queued.kind,
-                        JobKind::Close
-                            | JobKind::DeletePages(_)
-                            | JobKind::PrunePages { .. }
-                            | JobKind::PruneThumbs { .. }
-                    )
+                        JobKind::Close | JobKind::PrunePages { .. } | JobKind::PruneThumbs { .. }
+                    ))
+                    || (queued.path == job.path && matches!(queued.kind, JobKind::DeletePages(_)))
             })
             .map_or(0, |pos| pos + 1);
         if pending.iter().skip(start).any(|queued| queued == &job) {
@@ -169,13 +168,67 @@ fn enqueue_job(pending: &mut VecDeque<RenderJob>, job: RenderJob) {
     pending.push_back(job);
 }
 
+fn register_reader(readers: &mut HashMap<String, std::collections::HashSet<u32>>, job: &RenderJob) {
+    if job.doc_id != 0 && !job.path.is_empty() && !matches!(job.kind, JobKind::Close) {
+        readers
+            .entry(job.path.clone())
+            .or_default()
+            .insert(job.doc_id);
+    }
+}
+
+/// Apply a `Close` barrier for a single reader instance.
+///
+/// Discards queued jobs belonging to `close.doc_id` submitted before the close
+/// barrier, removes its scheduling state, and closes the shared document cache
+/// only when no other reader instance still references `close.path`.
+fn apply_close_reader(
+    pending: &mut VecDeque<RenderJob>,
+    pos: usize,
+    close: &RenderJob,
+    active_doc: &mut Option<u32>,
+    main_windows: &mut HashMap<u32, (usize, usize)>,
+    thumb_windows: &mut HashMap<u32, (usize, usize)>,
+    readers: &mut HashMap<String, std::collections::HashSet<u32>>,
+) -> bool {
+    let mut index = 0;
+    pending.retain(|job| {
+        let keep = index >= pos
+            || job.doc_id != close.doc_id
+            || matches!(
+                job.kind,
+                JobKind::DeletePages(_) | JobKind::ExtractPages(_, _)
+            );
+        index += 1;
+        keep
+    });
+    if *active_doc == Some(close.doc_id) {
+        *active_doc = None;
+    }
+    main_windows.remove(&close.doc_id);
+    thumb_windows.remove(&close.doc_id);
+    let should_close_doc = match readers.get_mut(&close.path) {
+        Some(set) => {
+            set.remove(&close.doc_id);
+            if set.is_empty() {
+                readers.remove(&close.path);
+                true
+            } else {
+                false
+            }
+        }
+        None => true,
+    };
+    should_close_doc
+}
+
 /// Drain all queued `PrunePages` / `PruneThumbs` barriers in FIFO order,
 /// discarding stale jobs submitted before each barrier outside its retention
 /// window and updating the visible ranges used for priority scheduling.
 fn apply_prune_barriers(
     pending: &mut VecDeque<RenderJob>,
-    main_windows: &mut HashMap<String, (usize, usize)>,
-    thumb_windows: &mut HashMap<String, (usize, usize)>,
+    main_windows: &mut HashMap<u32, (usize, usize)>,
+    thumb_windows: &mut HashMap<u32, (usize, usize)>,
 ) -> bool {
     let mut pruned_any = false;
     while let Some(pos) = pending.iter().position(|job| {
@@ -193,11 +246,11 @@ fn apply_prune_barriers(
                 keep_start,
                 keep_end,
             } => {
-                main_windows.insert(barrier.path.clone(), (first, last));
+                main_windows.insert(barrier.doc_id, (first, last));
                 let mut index = 0;
                 pending.retain(|job| {
                     let keep = index >= pos
-                        || job.path != barrier.path
+                        || job.doc_id != barrier.doc_id
                         || match job.kind {
                             JobKind::Page(page) | JobKind::Links(page) => {
                                 (keep_start..=keep_end).contains(&page)
@@ -214,11 +267,11 @@ fn apply_prune_barriers(
                 keep_start,
                 keep_end,
             } => {
-                thumb_windows.insert(barrier.path.clone(), (first, last));
+                thumb_windows.insert(barrier.doc_id, (first, last));
                 let mut index = 0;
                 pending.retain(|job| {
                     let keep = index >= pos
-                        || job.path != barrier.path
+                        || job.doc_id != barrier.doc_id
                         || match job.kind {
                             JobKind::Thumb(page) => (keep_start..=keep_end).contains(&page),
                             _ => true,
@@ -233,24 +286,24 @@ fn apply_prune_barriers(
     pruned_any
 }
 
-/// Pick the next job index by priority: document operations, active document's
+/// Pick the next job index by priority: document operations, active reader's
 /// visible pages / navigation / visible thumbnails, background visible pages /
 /// navigation, other pages / pins, text and links, then remaining thumbnails.
 fn select_next_job(
     pending: &VecDeque<RenderJob>,
-    active_path: Option<&str>,
-    main_windows: &HashMap<String, (usize, usize)>,
-    thumb_windows: &HashMap<String, (usize, usize)>,
+    active_doc: Option<u32>,
+    main_windows: &HashMap<u32, (usize, usize)>,
+    thumb_windows: &HashMap<u32, (usize, usize)>,
 ) -> usize {
-    let is_active = |job: &RenderJob| active_path.is_some_and(|active| job.path == active);
+    let is_active = |job: &RenderJob| active_doc.is_some_and(|active| job.doc_id == active);
     let is_visible_page = |job: &RenderJob| {
         matches!(job.kind, JobKind::Page(page) if main_windows
-            .get(&job.path)
+            .get(&job.doc_id)
             .is_some_and(|&(first, last)| (first..=last).contains(&page)))
     };
     let is_visible_thumb = |job: &RenderJob| {
         matches!(job.kind, JobKind::Thumb(page) if thumb_windows
-            .get(&job.path)
+            .get(&job.doc_id)
             .is_some_and(|&(first, last)| (first..=last).contains(&page)))
     };
     pending
@@ -295,11 +348,11 @@ fn select_next_job(
 /// scrolling cannot starve overlays or thumbnails.
 const MAX_CONSECUTIVE_HIGH_PRIORITY: usize = 8;
 
-fn is_low_priority_job(job: &RenderJob, thumb_windows: &HashMap<String, (usize, usize)>) -> bool {
+fn is_low_priority_job(job: &RenderJob, thumb_windows: &HashMap<u32, (usize, usize)>) -> bool {
     match job.kind {
         JobKind::Text(_) | JobKind::Links(_) => true,
         JobKind::Thumb(page) => !thumb_windows
-            .get(&job.path)
+            .get(&job.doc_id)
             .is_some_and(|&(first, last)| (first..=last).contains(&page)),
         _ => false,
     }
@@ -307,9 +360,9 @@ fn is_low_priority_job(job: &RenderJob, thumb_windows: &HashMap<String, (usize, 
 
 fn select_next_job_fair(
     pending: &VecDeque<RenderJob>,
-    active_path: Option<&str>,
-    main_windows: &HashMap<String, (usize, usize)>,
-    thumb_windows: &HashMap<String, (usize, usize)>,
+    active_doc: Option<u32>,
+    main_windows: &HashMap<u32, (usize, usize)>,
+    thumb_windows: &HashMap<u32, (usize, usize)>,
     high_priority_streak: &mut usize,
 ) -> usize {
     if *high_priority_streak >= MAX_CONSECUTIVE_HIGH_PRIORITY
@@ -320,7 +373,7 @@ fn select_next_job_fair(
         *high_priority_streak = 0;
         return low;
     }
-    let next = select_next_job(pending, active_path, main_windows, thumb_windows);
+    let next = select_next_job(pending, active_doc, main_windows, thumb_windows);
     if pending
         .get(next)
         .is_some_and(|job| is_low_priority_job(job, thumb_windows))
@@ -338,21 +391,28 @@ fn select_next_job_fair(
 fn run(queue: Receiver<RenderJob>, results: UnboundedSender<RenderResult>) {
     let mut store = Store::default();
     let mut pending = VecDeque::<RenderJob>::new();
-    let mut active_path: Option<String> = None;
-    let mut main_windows: HashMap<String, (usize, usize)> = HashMap::new();
-    let mut thumb_windows: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut active_doc: Option<u32> = None;
+    let mut main_windows: HashMap<u32, (usize, usize)> = HashMap::new();
+    let mut thumb_windows: HashMap<u32, (usize, usize)> = HashMap::new();
+    let mut readers: HashMap<String, std::collections::HashSet<u32>> = HashMap::new();
     let mut high_priority_streak = 0usize;
     let mut disconnected = false;
     loop {
         if pending.is_empty() && !disconnected {
             match queue.recv() {
-                Ok(job) => enqueue_job(&mut pending, job),
+                Ok(job) => {
+                    register_reader(&mut readers, &job);
+                    enqueue_job(&mut pending, job);
+                }
                 Err(_) => disconnected = true,
             }
         }
         loop {
             match queue.try_recv() {
-                Ok(job) => enqueue_job(&mut pending, job),
+                Ok(job) => {
+                    register_reader(&mut readers, &job);
+                    enqueue_job(&mut pending, job);
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     disconnected = true;
@@ -360,27 +420,21 @@ fn run(queue: Receiver<RenderJob>, results: UnboundedSender<RenderResult>) {
                 }
             }
         }
-        // Close is a barrier: discard old queued requests for the same path,
-        // but retain any requests submitted after the close.
+        // Close is a barrier per reader instance; shared document cache is only
+        // closed when the last reader referencing `close.path` leaves.
         if let Some(pos) = pending.iter().position(|job| job.kind == JobKind::Close) {
             let close = pending.remove(pos).unwrap();
-            let mut index = 0;
-            pending.retain(|job| {
-                let keep = index >= pos
-                    || job.path != close.path
-                    || matches!(
-                        job.kind,
-                        JobKind::DeletePages(_) | JobKind::ExtractPages(_, _)
-                    );
-                index += 1;
-                keep
-            });
-            if active_path.as_deref() == Some(close.path.as_str()) {
-                active_path = None;
+            if apply_close_reader(
+                &mut pending,
+                pos,
+                &close,
+                &mut active_doc,
+                &mut main_windows,
+                &mut thumb_windows,
+                &mut readers,
+            ) {
+                store.close(&close.path);
             }
-            main_windows.remove(&close.path);
-            thumb_windows.remove(&close.path);
-            store.close(&close.path);
             continue;
         }
         let mut handled_control = false;
@@ -390,7 +444,8 @@ fn run(queue: Receiver<RenderJob>, results: UnboundedSender<RenderResult>) {
         {
             handled_control = true;
             let activate = pending.remove(pos).unwrap();
-            active_path = (!activate.path.is_empty()).then_some(activate.path);
+            active_doc =
+                (activate.doc_id != 0 && !activate.path.is_empty()).then_some(activate.doc_id);
         }
         if (apply_prune_barriers(&mut pending, &mut main_windows, &mut thumb_windows)
             || handled_control)
@@ -410,9 +465,19 @@ fn run(queue: Receiver<RenderJob>, results: UnboundedSender<RenderResult>) {
                 .any(|job| matches!(job.kind, JobKind::ExtractPages(_, _)))
         {
             let job = pending.remove(pos).unwrap();
+            if readers.get(&job.path).is_some_and(|set| set.len() > 1) {
+                let outcome = Err(
+                    "PDF is open in multiple readers; close other readers before deleting pages."
+                        .to_owned(),
+                );
+                if results.send((job, outcome)).is_err() {
+                    break;
+                }
+                continue;
+            }
             pending.retain(|queued| {
                 queued.path != job.path
-                    || queued.epoch == job.epoch
+                    || (queued.doc_id == job.doc_id && queued.epoch == job.epoch)
                     || matches!(
                         queued.kind,
                         JobKind::DeletePages(_) | JobKind::ExtractPages(_, _)
@@ -420,8 +485,8 @@ fn run(queue: Receiver<RenderJob>, results: UnboundedSender<RenderResult>) {
             });
             let outcome = store.render(&job);
             if outcome.is_ok() {
-                main_windows.remove(&job.path);
-                thumb_windows.remove(&job.path);
+                main_windows.remove(&job.doc_id);
+                thumb_windows.remove(&job.doc_id);
                 store.close(&job.path);
             }
             if results.send((job, outcome)).is_err() {
@@ -431,7 +496,7 @@ fn run(queue: Receiver<RenderJob>, results: UnboundedSender<RenderResult>) {
         }
         let next = select_next_job_fair(
             &pending,
-            active_path.as_deref(),
+            active_doc,
             &main_windows,
             &thumb_windows,
             &mut high_priority_streak,
@@ -736,6 +801,7 @@ mod tests {
         // The path deliberately does not exist: a cache miss would fail here.
         let mut store = Store::default();
         let job = RenderJob {
+            doc_id: 1,
             epoch: 0,
             path: "/definitely/not/a/real/file.pdf".into(),
             kind: JobKind::Page(0),
@@ -794,6 +860,7 @@ mod tests {
             );
         }
         let job = RenderJob {
+            doc_id: 1,
             path: "/cached".into(),
             kind: JobKind::Page(0),
             epoch: 0,
@@ -822,6 +889,7 @@ mod tests {
             MAX_CACHED_PAGES,
         );
         let thumb_job = RenderJob {
+            doc_id: 1,
             epoch: 0,
             path: "/paper".into(),
             kind: JobKind::Thumb(0),
@@ -838,6 +906,7 @@ mod tests {
     fn a_missing_document_reports_an_error() {
         let mut store = Store::default();
         let page = RenderJob {
+            doc_id: 1,
             epoch: 0,
             path: "/definitely/not/a/real/file.pdf".into(),
             kind: JobKind::Page(0),
@@ -851,6 +920,7 @@ mod tests {
 
         // The size-only request fails the same way.
         let sizes_only = RenderJob {
+            doc_id: 1,
             epoch: 0,
             path: "/definitely/not/a/real/file.pdf".into(),
             kind: JobKind::Sizes,
@@ -910,6 +980,7 @@ mod tests {
 
         // 1. Page sizes, so the view can lay out before drawing anything.
         jobs.send(RenderJob {
+            doc_id: 1,
             epoch: 0,
             path: path.clone(),
             kind: JobKind::Sizes,
@@ -927,6 +998,7 @@ mod tests {
 
         // 2. One page.
         jobs.send(RenderJob {
+            doc_id: 1,
             epoch: 0,
             path: path.clone(),
             kind: JobKind::Page(0),
@@ -946,6 +1018,7 @@ mod tests {
 
         // 3. A repeated request returns the exact same cached Arc without re-rendering.
         jobs.send(RenderJob {
+            doc_id: 1,
             epoch: 0,
             path: path.clone(),
             kind: JobKind::Page(0),
@@ -966,6 +1039,7 @@ mod tests {
 
         // 4. A genuinely unknown path still reports the read error.
         jobs.send(RenderJob {
+            doc_id: 1,
             epoch: 0,
             path: "/definitely/not/a/real/file.pdf".into(),
             kind: JobKind::Page(0),
@@ -999,6 +1073,7 @@ mod tests {
         let (jobs, thread) = start(results);
 
         jobs.send(RenderJob {
+            doc_id: 1,
             epoch: 0,
             path: path.clone(),
             kind: JobKind::Thumb(0),
@@ -1047,6 +1122,7 @@ mod tests {
             MAX_CACHED_PAGES,
         );
         let pin_job = RenderJob {
+            doc_id: 1,
             epoch: 0,
             path: path.clone(),
             kind: JobKind::PinSvg {
@@ -1112,6 +1188,7 @@ mod tests {
 
         // Warm page 0 SVG cache with the original 200x300 page.
         jobs.send(RenderJob {
+            doc_id: 1,
             epoch: 0,
             path: path.clone(),
             kind: JobKind::Page(0),
@@ -1126,6 +1203,7 @@ mod tests {
 
         // Delete page 0; worker must drop cached pages/docs for this path.
         jobs.send(RenderJob {
+            doc_id: 1,
             epoch: 1,
             path: path.clone(),
             kind: JobKind::DeletePages(vec![0]),
@@ -1138,6 +1216,7 @@ mod tests {
 
         // Re-request page 0 and verify it reflects the remaining 400x500 page.
         jobs.send(RenderJob {
+            doc_id: 1,
             epoch: 2,
             path: path.clone(),
             kind: JobKind::Page(0),
@@ -1155,12 +1234,22 @@ mod tests {
         thread.join().unwrap();
     }
 
-    fn job(path: &str, kind: JobKind) -> RenderJob {
+    fn job_for(doc_id: u32, path: &str, kind: JobKind) -> RenderJob {
         RenderJob {
+            doc_id,
             path: path.to_owned(),
             kind,
             epoch: 0,
         }
+    }
+
+    fn job(path: &str, kind: JobKind) -> RenderJob {
+        let doc_id = match path {
+            "/bg.pdf" => 2,
+            "/other.pdf" => 3,
+            _ => 1,
+        };
+        job_for(doc_id, path, kind)
     }
 
     #[test]
@@ -1240,7 +1329,7 @@ mod tests {
             &mut main_windows,
             &mut thumb_windows
         ));
-        assert_eq!(main_windows.get("/doc.pdf"), Some(&(5, 6)));
+        assert_eq!(main_windows.get(&1), Some(&(5, 6)));
         assert!(thumb_windows.is_empty());
 
         let remaining: Vec<_> = pending
@@ -1315,8 +1404,8 @@ mod tests {
             &mut main_windows,
             &mut thumb_windows
         ));
-        assert_eq!(main_windows.get("/doc.pdf"), Some(&(10, 11)));
-        assert_eq!(thumb_windows.get("/doc.pdf"), Some(&(14, 16)));
+        assert_eq!(main_windows.get(&1), Some(&(10, 11)));
+        assert_eq!(thumb_windows.get(&1), Some(&(14, 16)));
         let remaining: Vec<_> = pending.iter().map(|j| j.kind.clone()).collect();
         assert_eq!(
             remaining,
@@ -1329,8 +1418,8 @@ mod tests {
         let mut pending = VecDeque::new();
         let mut main_windows = HashMap::new();
         let mut thumb_windows = HashMap::new();
-        main_windows.insert("/doc.pdf".to_owned(), (6, 7));
-        thumb_windows.insert("/doc.pdf".to_owned(), (5, 6));
+        main_windows.insert(1, (6, 7));
+        thumb_windows.insert(1, (5, 6));
 
         for kind in [
             JobKind::Thumb(0),
@@ -1346,7 +1435,7 @@ mod tests {
 
         let mut order = Vec::new();
         while !pending.is_empty() {
-            let next = select_next_job(&pending, Some("/doc.pdf"), &main_windows, &thumb_windows);
+            let next = select_next_job(&pending, Some(1), &main_windows, &thumb_windows);
             order.push(pending.remove(next).unwrap().kind);
         }
 
@@ -1369,7 +1458,7 @@ mod tests {
         let mut pending = VecDeque::new();
         let mut main_windows = HashMap::new();
         let thumb_windows = HashMap::new();
-        main_windows.insert("/doc.pdf".to_owned(), (6, 7));
+        main_windows.insert(1, (6, 7));
 
         for kind in [
             JobKind::Page(0),
@@ -1382,7 +1471,7 @@ mod tests {
 
         let mut order = Vec::new();
         while !pending.is_empty() {
-            let next = select_next_job(&pending, Some("/doc.pdf"), &main_windows, &thumb_windows);
+            let next = select_next_job(&pending, Some(1), &main_windows, &thumb_windows);
             order.push(pending.remove(next).unwrap().kind);
         }
 
@@ -1402,9 +1491,9 @@ mod tests {
         let mut pending = VecDeque::new();
         let mut main_windows = HashMap::new();
         let mut thumb_windows = HashMap::new();
-        main_windows.insert("/bg.pdf".to_owned(), (0, 1));
-        main_windows.insert("/active.pdf".to_owned(), (3, 4));
-        thumb_windows.insert("/active.pdf".to_owned(), (3, 4));
+        main_windows.insert(2, (0, 1));
+        main_windows.insert(1, (3, 4));
+        thumb_windows.insert(1, (3, 4));
 
         enqueue_job(&mut pending, job("/bg.pdf", JobKind::Page(0)));
         enqueue_job(&mut pending, job("/bg.pdf", JobKind::Navigation));
@@ -1413,8 +1502,7 @@ mod tests {
 
         let mut order = Vec::new();
         while !pending.is_empty() {
-            let next =
-                select_next_job(&pending, Some("/active.pdf"), &main_windows, &thumb_windows);
+            let next = select_next_job(&pending, Some(1), &main_windows, &thumb_windows);
             let item = pending.remove(next).unwrap();
             order.push((item.path, item.kind));
         }
@@ -1470,6 +1558,7 @@ mod tests {
         let (jobs, thread) = start(results);
 
         jobs.send(RenderJob {
+            doc_id: 1,
             epoch: 1,
             path: path.clone(),
             kind: JobKind::Sizes,
@@ -1483,12 +1572,14 @@ mod tests {
         // Submit ExtractPages then Close; Close runs first while ExtractPages is
         // preserved and must not repopulate the worker's cached Document.
         jobs.send(RenderJob {
+            doc_id: 1,
             epoch: 1,
             path: path.clone(),
             kind: JobKind::ExtractPages(vec![0], extracted.clone()),
         })
         .unwrap();
         jobs.send(RenderJob {
+            doc_id: 1,
             epoch: 2,
             path: path.clone(),
             kind: JobKind::Close,
@@ -1503,6 +1594,7 @@ mod tests {
         // Replace source with a 1-page PDF; next Sizes must observe 1 page.
         std::fs::write(&source, minimal_pdf()).unwrap();
         jobs.send(RenderJob {
+            doc_id: 1,
             epoch: 3,
             path: path.clone(),
             kind: JobKind::Sizes,
@@ -1526,6 +1618,7 @@ mod tests {
 
         let mut store = Store::default();
         let pin1 = RenderJob {
+            doc_id: 1,
             epoch: 0,
             path: path.clone(),
             kind: JobKind::PinSvg {
@@ -1546,6 +1639,7 @@ mod tests {
         store.hayro_documents.clear();
 
         let pin2 = RenderJob {
+            doc_id: 1,
             epoch: 0,
             path: path.clone(),
             kind: JobKind::PinSvg {
@@ -1560,6 +1654,7 @@ mod tests {
         ));
 
         let page0 = RenderJob {
+            doc_id: 1,
             epoch: 0,
             path: path.clone(),
             kind: JobKind::Page(0),
@@ -1575,7 +1670,7 @@ mod tests {
         let mut pending = VecDeque::new();
         let mut main_windows = HashMap::new();
         let thumb_windows = HashMap::new();
-        main_windows.insert("/doc.pdf".to_owned(), (0, 20));
+        main_windows.insert(1, (0, 20));
 
         // Queue a waiting low-priority Text job ahead of continuous high-priority pages.
         enqueue_job(&mut pending, job("/doc.pdf", JobKind::Text(0)));
@@ -1589,7 +1684,7 @@ mod tests {
         for _ in 0..(MAX_CONSECUTIVE_HIGH_PRIORITY + 1) {
             let next = select_next_job_fair(
                 &pending,
-                Some("/doc.pdf"),
+                Some(1),
                 &main_windows,
                 &thumb_windows,
                 &mut streak,
@@ -1613,5 +1708,135 @@ mod tests {
             streak, 0,
             "streak must reset after serving a low-priority job"
         );
+    }
+
+    #[test]
+    fn prune_barriers_are_isolated_per_reader_instance_for_same_path() {
+        let mut pending = VecDeque::new();
+        let mut main_windows = HashMap::new();
+        let mut thumb_windows = HashMap::new();
+
+        enqueue_job(&mut pending, job_for(1, "/shared.pdf", JobKind::Page(1)));
+        enqueue_job(&mut pending, job_for(2, "/shared.pdf", JobKind::Page(20)));
+        enqueue_job(
+            &mut pending,
+            job_for(
+                1,
+                "/shared.pdf",
+                JobKind::PrunePages {
+                    first: 10,
+                    last: 12,
+                    keep_start: 10,
+                    keep_end: 12,
+                },
+            ),
+        );
+
+        assert!(apply_prune_barriers(
+            &mut pending,
+            &mut main_windows,
+            &mut thumb_windows
+        ));
+        assert_eq!(main_windows.get(&1), Some(&(10, 12)));
+        assert!(!main_windows.contains_key(&2));
+        let remaining: Vec<_> = pending.iter().map(|j| (j.doc_id, j.kind.clone())).collect();
+        assert_eq!(remaining, vec![(2, JobKind::Page(20))]);
+    }
+
+    #[test]
+    fn closing_one_reader_keeps_shared_document_open_until_last_reader_closes() {
+        let mut pending = VecDeque::new();
+        let mut active_doc = Some(1u32);
+        let mut main_windows = HashMap::new();
+        let mut thumb_windows = HashMap::new();
+        let mut readers = HashMap::new();
+        main_windows.insert(1, (0, 2));
+        main_windows.insert(2, (10, 12));
+
+        let open1 = job_for(1, "/shared.pdf", JobKind::Sizes);
+        let open2 = job_for(2, "/shared.pdf", JobKind::Sizes);
+        register_reader(&mut readers, &open1);
+        register_reader(&mut readers, &open2);
+        enqueue_job(&mut pending, job_for(1, "/shared.pdf", JobKind::Page(0)));
+        enqueue_job(&mut pending, job_for(2, "/shared.pdf", JobKind::Page(10)));
+
+        let close1 = job_for(1, "/shared.pdf", JobKind::Close);
+        let close1_pos = pending.len();
+        let should_close = apply_close_reader(
+            &mut pending,
+            close1_pos,
+            &close1,
+            &mut active_doc,
+            &mut main_windows,
+            &mut thumb_windows,
+            &mut readers,
+        );
+        assert!(!should_close);
+        assert_eq!(active_doc, None);
+        assert!(!main_windows.contains_key(&1));
+        assert_eq!(main_windows.get(&2), Some(&(10, 12)));
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].doc_id, 2);
+
+        let close2 = job_for(2, "/shared.pdf", JobKind::Close);
+        let close2_pos = pending.len();
+        let should_close = apply_close_reader(
+            &mut pending,
+            close2_pos,
+            &close2,
+            &mut active_doc,
+            &mut main_windows,
+            &mut thumb_windows,
+            &mut readers,
+        );
+        assert!(should_close);
+        assert!(readers.is_empty());
+        assert!(main_windows.is_empty());
+    }
+
+    #[test]
+    fn registering_new_reader_before_old_close_prevents_releasing_shared_doc() {
+        let mut pending = VecDeque::new();
+        let mut active_doc = Some(1u32);
+        let mut main_windows = HashMap::new();
+        let mut thumb_windows = HashMap::new();
+        let mut readers = HashMap::new();
+
+        let open1 = job_for(1, "/shared.pdf", JobKind::Sizes);
+        let close1 = job_for(1, "/shared.pdf", JobKind::Close);
+        let open2 = job_for(2, "/shared.pdf", JobKind::Sizes);
+        register_reader(&mut readers, &open1);
+        register_reader(&mut readers, &close1);
+        register_reader(&mut readers, &open2);
+        enqueue_job(&mut pending, open2.clone());
+
+        let should_close = apply_close_reader(
+            &mut pending,
+            0,
+            &close1,
+            &mut active_doc,
+            &mut main_windows,
+            &mut thumb_windows,
+            &mut readers,
+        );
+        assert!(!should_close);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].doc_id, 2);
+    }
+
+    #[test]
+    fn scheduler_prioritizes_active_reader_over_other_reader_of_same_path() {
+        let mut pending = VecDeque::new();
+        let mut main_windows = HashMap::new();
+        let thumb_windows = HashMap::new();
+        main_windows.insert(1, (0, 1));
+        main_windows.insert(2, (20, 21));
+
+        enqueue_job(&mut pending, job_for(1, "/shared.pdf", JobKind::Page(0)));
+        enqueue_job(&mut pending, job_for(2, "/shared.pdf", JobKind::Page(20)));
+
+        let next = select_next_job(&pending, Some(2), &main_windows, &thumb_windows);
+        assert_eq!(pending[next].doc_id, 2);
+        assert_eq!(pending[next].kind, JobKind::Page(20));
     }
 }

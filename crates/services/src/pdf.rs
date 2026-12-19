@@ -557,7 +557,7 @@ pub async fn wait_for_document_close(path: &std::path::Path) -> Result<()> {
 static NEXT_SERVICE_DOC_ID: AtomicU32 = AtomicU32::new(1);
 static NEXT_DOC_EPOCH: AtomicU64 = AtomicU64::new(1);
 
-type RouterMap = HashMap<String, tokio::sync::mpsc::UnboundedSender<worker::RenderResult>>;
+type RouterMap = HashMap<u32, tokio::sync::mpsc::UnboundedSender<worker::RenderResult>>;
 
 fn global_worker() -> (Sender<worker::RenderJob>, Arc<Mutex<RouterMap>>) {
     static WORKER: OnceLock<(Sender<worker::RenderJob>, Arc<Mutex<RouterMap>>)> = OnceLock::new();
@@ -572,7 +572,7 @@ fn global_worker() -> (Sender<worker::RenderJob>, Arc<Mutex<RouterMap>>) {
                 .spawn(move || {
                     while let Some(result) = rx.blocking_recv() {
                         if let Some(dest) =
-                            router_clone.lock().unwrap().get(&result.0.path).cloned()
+                            router_clone.lock().unwrap().get(&result.0.doc_id).cloned()
                         {
                             let _ = dest.send(result);
                         }
@@ -609,9 +609,10 @@ impl PdfService {
         let doc_id = NEXT_SERVICE_DOC_ID.fetch_add(1, Ordering::SeqCst);
         let epoch = NEXT_DOC_EPOCH.fetch_add(1, Ordering::SeqCst);
 
-        router.lock().unwrap().insert(path_str.clone(), tx);
+        router.lock().unwrap().insert(doc_id, tx);
         OPEN_PDF_PATHS.lock().unwrap().insert(doc_id, path_key);
         let _ = worker_tx.send(worker::RenderJob {
+            doc_id,
             path: path_str.clone(),
             kind: worker::JobKind::Sizes,
             epoch,
@@ -639,13 +640,29 @@ impl PdfService {
 
     /// 复用当前服务与路由通道重新请求文档尺寸（用于失败重试，避免同路径新建实例触发 Drop 移除路由）。
     pub fn send_sizes(&self) {
-        self.epoch
-            .store(NEXT_DOC_EPOCH.fetch_add(1, Ordering::SeqCst), Ordering::SeqCst);
+        self.epoch.store(
+            NEXT_DOC_EPOCH.fetch_add(1, Ordering::SeqCst),
+            Ordering::SeqCst,
+        );
         self.send(worker::JobKind::Sizes);
+    }
+
+    /// 检查当前文件是否还被其他阅读器实例打开。
+    pub fn has_other_readers(&self) -> bool {
+        let Ok(paths) = OPEN_PDF_PATHS.lock() else {
+            return false;
+        };
+        let Some(key) = paths.get(&self.doc_id) else {
+            return false;
+        };
+        paths
+            .iter()
+            .any(|(&id, entry)| id != self.doc_id && entry == key)
     }
 
     fn send(&self, kind: worker::JobKind) {
         let _ = self.worker_tx.send(worker::RenderJob {
+            doc_id: self.doc_id,
             path: self.path.clone(),
             kind,
             epoch: self.current_epoch(),
@@ -680,15 +697,21 @@ impl PdfService {
         });
     }
 
-    pub fn send_delete_pages(&self, mut pages: Vec<u16>) {
+    pub fn send_delete_pages(&self, mut pages: Vec<u16>) -> Result<()> {
+        if self.has_other_readers() {
+            anyhow::bail!(
+                "PDF is open in multiple readers; close other readers before deleting pages."
+            );
+        }
         pages.sort_unstable_by(|left, right| right.cmp(left));
         pages.dedup();
         if pages.is_empty() {
-            return;
+            return Ok(());
         }
         let next_epoch = NEXT_DOC_EPOCH.fetch_add(1, Ordering::SeqCst);
         self.epoch.store(next_epoch, Ordering::SeqCst);
         self.send(worker::JobKind::DeletePages(pages));
+        Ok(())
     }
 
     pub fn send_extract_pages(&self, pages: Vec<u16>, dest_path: PathBuf) {
@@ -721,7 +744,7 @@ impl PdfService {
 impl Drop for PdfService {
     fn drop(&mut self) {
         info!("PdfService: 关闭文档 doc_id={}", self.doc_id);
-        self.router.lock().unwrap().remove(&self.path);
+        self.router.lock().unwrap().remove(&self.doc_id);
         OPEN_PDF_PATHS.lock().unwrap().remove(&self.doc_id);
         self.send(worker::JobKind::Close);
     }

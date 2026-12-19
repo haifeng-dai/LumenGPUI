@@ -32,8 +32,13 @@ pub use menus::build_app_menus;
 pub(crate) use types::BatchSource;
 pub use types::ViewEvent;
 
-const SIDEBAR_MIN_RATIO: f32 = 0.10;
-const SIDEBAR_MAX_RATIO: f32 = 0.35;
+const LEFT_SIDEBAR_DEFAULT_W: f32 = 240.0;
+const LEFT_SIDEBAR_MIN_W: f32 = 180.0;
+const LEFT_SIDEBAR_MAX_W: f32 = 420.0;
+const RIGHT_SIDEBAR_DEFAULT_W: f32 = 340.0;
+const RIGHT_SIDEBAR_MIN_W: f32 = 260.0;
+const RIGHT_SIDEBAR_MAX_W: f32 = 600.0;
+const CENTER_MIN_W: f32 = 320.0;
 
 actions!(main_window, [Cancel, ShowAbout, ShowSettings]);
 

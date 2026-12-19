@@ -123,22 +123,74 @@ pub struct ThemeColors {
 }
 
 impl ThemeColors {
-    /// 默认浅色主题的基础配色
+    /// 默认浅色主题的基础配色（对齐 NSH `src/views/theme.ts`）
     #[must_use]
     pub fn light_default() -> Self {
         Self {
-            popover: Some("#fafafa".to_string()),
-            selection: Some("#4078f2".to_string()),
+            foreground: Some("#1c1c1e".to_string()),
+            muted_foreground: Some("#71717a".to_string()),
+            popover_foreground: Some("#1c1c1e".to_string()),
+            link: Some("#007aff".to_string()),
+            background: Some("#ffffff".to_string()),
+            title_bar: Some("#f7f7f8".to_string()),
+            title_bar_border: Some("#e5e5e7".to_string()),
+            sidebar: Some("#f7f7f8".to_string()),
+            sidebar_foreground: Some("#1c1c1e".to_string()),
+            sidebar_border: Some("#e5e5e7".to_string()),
+            tab_bar: Some("#f7f7f8".to_string()),
+            tab_active: Some("#e4e4e7".to_string()),
+            muted: Some("#f4f4f5".to_string()),
+            secondary: Some("#f4f4f5".to_string()),
+            accent: Some("#e5f1ff".to_string()),
+            accent_foreground: Some("#007aff".to_string()),
+            primary: Some("#007aff".to_string()),
+            primary_foreground: Some("#ffffff".to_string()),
+            danger: Some("#dc2626".to_string()),
+            danger_foreground: Some("#ffffff".to_string()),
+            popover: Some("#ffffff".to_string()),
+            border: Some("#e5e5e7".to_string()),
+            input: Some("#e5e5e7".to_string()),
+            selection: Some("#007aff".to_string()),
+            red: Some("#ef4444".to_string()),
+            yellow: Some("#eab308".to_string()),
+            blue: Some("#3b82f6".to_string()),
+            green: Some("#22c55e".to_string()),
             ..Self::default()
         }
     }
 
-    /// 默认深色主题的基础配色
+    /// 默认深色主题的基础配色（对齐 NSH `src/views/theme.ts`）
     #[must_use]
     pub fn dark_default() -> Self {
         Self {
-            popover: Some("#262626".to_string()),
-            selection: Some("#61afef".to_string()),
+            foreground: Some("#efeff1".to_string()),
+            muted_foreground: Some("#a1a1aa".to_string()),
+            popover_foreground: Some("#efeff1".to_string()),
+            link: Some("#388bfd".to_string()),
+            background: Some("#121316".to_string()),
+            title_bar: Some("#18191c".to_string()),
+            title_bar_border: Some("#282a2e".to_string()),
+            sidebar: Some("#18191c".to_string()),
+            sidebar_foreground: Some("#efeff1".to_string()),
+            sidebar_border: Some("#282a2e".to_string()),
+            tab_bar: Some("#18191c".to_string()),
+            tab_active: Some("#34363a".to_string()),
+            muted: Some("#202124".to_string()),
+            secondary: Some("#202124".to_string()),
+            accent: Some("#1c2d42".to_string()),
+            accent_foreground: Some("#388bfd".to_string()),
+            primary: Some("#388bfd".to_string()),
+            primary_foreground: Some("#ffffff".to_string()),
+            danger: Some("#f87171".to_string()),
+            danger_foreground: Some("#121316".to_string()),
+            popover: Some("#18191c".to_string()),
+            border: Some("#282a2e".to_string()),
+            input: Some("#282a2e".to_string()),
+            selection: Some("#388bfd".to_string()),
+            red: Some("#d32f2f".to_string()),
+            yellow: Some("#f59e0b".to_string()),
+            blue: Some("#2563eb".to_string()),
+            green: Some("#16a34a".to_string()),
             ..Self::default()
         }
     }
