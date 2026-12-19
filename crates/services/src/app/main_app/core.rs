@@ -1,4 +1,6 @@
+use crate::ai_chat::AiAppService;
 use crate::analysis::CCFService;
+use crate::citation_export::CitationExportService;
 use crate::context::AppContext;
 use crate::database_sync::{DatabaseSetupDirection, DatabaseSyncTarget};
 use crate::feed::FeedService;
@@ -8,15 +10,14 @@ use crate::sync::FileSyncSummaryView;
 use crate::sync::SyncError;
 use crate::sync::SyncService;
 use crate::sync::SyncStateInner;
+use crate::translation::TranslationAppService;
 use anyhow::{Result, anyhow};
 use i18n::Language;
 use log::{debug, info};
 use models::config::AppConfig;
 use models::file_sync::WebDavSetupDirection;
 use models::sync::DatabaseSyncSummary;
-use parser::export::ExportManager;
 use std::sync::{Arc, Mutex};
-use pdf_translation::TranslationService;
 
 use super::MainApp;
 
@@ -108,10 +109,6 @@ impl MainApp {
         if let Err(e) = sync_service.restore_file_status_from_persistent_conflicts() {
             debug!("MainApp: 恢复文件冲突状态失败: {e}");
         }
-        let translation_service = Arc::new(Mutex::new(TranslationService::new(
-            &config.translation.engine,
-            &initial_state.translation_keys,
-        )));
         let ctx = Arc::new(AppContext::new(
             db,
             Arc::new(std::sync::RwLock::new(initial_state)),
@@ -120,13 +117,17 @@ impl MainApp {
             config,
             refresh_tx,
         ));
+        let literature_service = Arc::new(LiteratureService::new());
+        let translation_service = Arc::new(TranslationAppService::new(ctx.clone()));
+        let ai_service = Arc::new(AiAppService::new(ctx.clone(), literature_service.clone()));
+        let citation_export_service = Arc::new(CitationExportService::new(ctx.clone()));
         (
             Self {
                 sync_state,
                 dangerous_op_confirm: Mutex::new(None),
                 duplicate_merge_lock: Mutex::new(()),
                 refresh_tx: ctx.refresh_tx().clone(),
-                literature_service: Arc::new(LiteratureService::new()),
+                literature_service,
                 attachment_service: Arc::new(AttachmentService::new()),
                 folder_service: Arc::new(FolderService::new()),
                 tag_service: Arc::new(TagService::new()),
@@ -135,11 +136,12 @@ impl MainApp {
                 file_manager: ctx.file_manager().clone(),
                 sync_service,
                 fetcher_service: Arc::new(FetcherService::new()),
-                export_manager: Arc::new(ExportManager::new()),
+                citation_export_service,
                 ccf_service: Arc::new(CCFService::new()),
                 local_state: ctx.local_state().clone(),
                 local_state_manager: ctx.local_state_manager().clone(),
                 translation_service,
+                ai_service,
                 config: ctx.config().clone(),
                 language_preview: Mutex::new(None),
                 ctx,
@@ -349,11 +351,8 @@ impl MainApp {
             } else {
                 None
             };
-        let keys = self.ctx.local_state().read().unwrap().translation_keys.clone();
         self.translation_service
-            .lock()
-            .unwrap()
-            .switch_engine(&new_config.translation.engine, &keys);
+            .switch_engine(&new_config.translation.engine);
         self.ctx.set_config(new_config);
         self.notify_ui_changed();
         Ok(completion)
@@ -361,11 +360,7 @@ impl MainApp {
 
     /// 设置窗口中的可撤销局部预览；不持久化，也不触碰同步配置。
     pub fn preview_translation_engine(&self, engine: &str) {
-        let keys = self.ctx.local_state().read().unwrap().translation_keys.clone();
-        self.translation_service
-            .lock()
-            .unwrap()
-            .switch_engine(engine, &keys);
+        self.translation_service.switch_engine(engine);
     }
 
     /// 设置窗口的可撤销语言预览；不持久化，也不改变正式 AppConfig。

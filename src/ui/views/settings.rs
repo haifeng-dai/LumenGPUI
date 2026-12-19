@@ -61,7 +61,7 @@ pub struct SettingsWindow {
     db_tested_config: Option<models::config::DatabaseConfig>,
 
     // AI Backends state
-    ai_entries: Vec<ai::AiBackendEntry>,
+    ai_entries: Vec<models::AiBackendEntry>,
     ai_edit_target: Option<usize>,
     ai_adding_new: bool,
     ai_edit_name_input: Entity<InputState>,
@@ -266,11 +266,7 @@ impl SettingsWindow {
             }
         }));
 
-        let ai_entries: Vec<ai::AiBackendEntry> = initial_local_state
-            .translation_keys
-            .get("ai.entries")
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or_default();
+        let ai_entries = app.ai_service.list_backends();
 
         let ai_edit_name_input = cx.new(|cx| InputState::new(window, cx));
         let ai_edit_api_key_input = cx.new(|cx| InputState::new(window, cx).masked(true));
@@ -321,8 +317,9 @@ impl SettingsWindow {
 
         let mut new_local_state = self.app.local_state.read().unwrap().clone();
         new_local_state.translation_keys.insert(
-            "ai.entries".to_string(),
-            serde_json::to_string(&self.ai_entries).unwrap_or_default(),
+            services::ai_chat::AI_ENTRIES_KEY.to_string(),
+            services::ai_chat::AiAppService::serialize_backends(&self.ai_entries)
+                .unwrap_or_default(),
         );
         let webdav_password = self.webdav_password_draft.read().unwrap().clone();
         let webdav_changed = self.initial_config.webdav != new_config.webdav

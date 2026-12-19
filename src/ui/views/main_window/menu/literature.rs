@@ -10,7 +10,7 @@ use gpui_component::{
 };
 use i18n::{I18nKey, Language, t};
 use models::FetchSource;
-use parser::export::ExportFormat;
+use services::citation_export::CitationFormat;
 use std::sync::Arc;
 
 use super::{
@@ -253,7 +253,7 @@ pub(super) fn build_literature_menu(
                                 copy_citation(
                                     &this.app,
                                     &sel_ids_inner,
-                                    ExportFormat::BibTeX,
+                                    CitationFormat::BibTeX,
                                     lang,
                                     cx,
                                 );
@@ -270,7 +270,7 @@ pub(super) fn build_literature_menu(
                 move |_, _window, cx| {
                     if let Some(this) = this_weak_inner.upgrade() {
                         this.update(cx, |this, cx| {
-                            copy_citation(&this.app, &sel_ids_inner, ExportFormat::IEEE, lang, cx);
+                            copy_citation(&this.app, &sel_ids_inner, CitationFormat::IEEE, lang, cx);
                             this.close_menus(cx);
                         });
                     }
@@ -286,7 +286,7 @@ pub(super) fn build_literature_menu(
                             copy_citation(
                                 &this.app,
                                 &sel_ids_inner,
-                                ExportFormat::Elsevier,
+                                CitationFormat::Elsevier,
                                 lang,
                                 cx,
                             );

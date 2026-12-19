@@ -17,23 +17,11 @@ impl SettingsWindow {
     pub(super) fn ai_chat_page(&self, app: Arc<MainApp>, cx: &mut Context<Self>) -> SettingPage {
         let l = lang(cx);
         let (ai_sel_opts, ai_sel_active): (Vec<(SharedString, SharedString)>, SharedString) = {
-            let keys = app.local_state.read().unwrap();
-            let json = keys
-                .translation_keys
-                .get("ai.entries")
-                .cloned()
-                .unwrap_or_default();
-            let active = keys
-                .translation_keys
-                .get("chat.active")
-                .cloned()
-                .unwrap_or_default();
-            drop(keys);
-            let entries: Vec<ai::AiBackendEntry> =
-                serde_json::from_str(&json).unwrap_or_default();
+            let entries = app.ai_service.list_backends();
+            let active = app.ai_service.active_chat_backend_name().unwrap_or_default();
             let opts = entries
-                .iter()
-                .map(|e| (e.name.clone().into(), e.name.clone().into()))
+                .into_iter()
+                .map(|e| (e.name.clone().into(), e.name.into()))
                 .collect();
             (opts, active.into())
         };
@@ -113,11 +101,9 @@ impl SettingsWindow {
                                     current,
                                     false,
                                     move |v, _, _cx| {
-                                        let mut state = app_clone.local_state.write().unwrap();
-                                        state
-                                            .translation_keys
-                                            .insert("chat.active".into(), v.to_string());
-                                        let _ = app_clone.local_state_manager.save_all(&state);
+                                        let _ = app_clone
+                                            .ai_service
+                                            .set_active_chat_backend(v.as_ref());
                                         app_clone.notify_ui_changed();
                                     },
                                 ))

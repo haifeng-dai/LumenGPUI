@@ -11,8 +11,8 @@ use gpui_component::{
 };
 use i18n::{I18nKey, t};
 use services::app::MainApp;
+use services::translation::TranslationAppService;
 use std::sync::Arc;
-use pdf_translation;
 
 use super::{SettingsWindow, config_str, lang};
 
@@ -65,9 +65,7 @@ impl SettingsWindow {
                 let app = app.clone();
                 SettingItem::render(move |_, window, cx| {
                     let engine = cx.global::<ConfigStore>().translation.engine.clone();
-                    let show = pdf_translation::ENGINES
-                        .iter()
-                        .any(|e| e.id == engine && e.requires_keys.contains(&key_s));
+                    let show = TranslationAppService::engine_requires_key(&engine, key_s);
                     if !show {
                         return div().into_any_element();
                     }
@@ -195,23 +193,14 @@ impl SettingsWindow {
                                     Vec<(SharedString, SharedString)>,
                                     SharedString,
                                 ) = {
-                                    let keys = app.local_state.read().unwrap();
-                                    let json = keys
-                                        .translation_keys
-                                        .get("ai.entries")
-                                        .cloned()
+                                    let entries = app.ai_service.list_backends();
+                                    let active = app
+                                        .ai_service
+                                        .active_translation_backend_name()
                                         .unwrap_or_default();
-                                    let active = keys
-                                        .translation_keys
-                                        .get("ai.active")
-                                        .cloned()
-                                        .unwrap_or_default();
-                                    drop(keys);
-                                    let entries: Vec<ai::AiBackendEntry> =
-                                        serde_json::from_str(&json).unwrap_or_default();
                                     let opts = entries
-                                        .iter()
-                                        .map(|e| (e.name.clone().into(), e.name.clone().into()))
+                                        .into_iter()
+                                        .map(|e| (e.name.clone().into(), e.name.into()))
                                         .collect();
                                     (opts, active.into())
                                 };
@@ -234,11 +223,9 @@ impl SettingsWindow {
                                         active,
                                         false,
                                         move |v, _, _cx| {
-                                            let mut state = app_clone.local_state.write().unwrap();
-                                            state
-                                                .translation_keys
-                                                .insert("ai.active".into(), v.to_string());
-                                            let _ = app_clone.local_state_manager.save_all(&state);
+                                            let _ = app_clone
+                                                .ai_service
+                                                .set_active_translation_backend(v.as_ref());
                                         },
                                     ))
                                     .into_any_element()

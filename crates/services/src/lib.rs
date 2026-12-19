@@ -7,8 +7,10 @@
 //! 架构红线：本 crate 不依赖 `gpui`；与 UI 仅通过 `RefreshMsg` 等纯数据枚举上行通信。
 //! 依赖严格单向向下，无环。
 
+pub mod ai_chat;
 pub mod analysis;
 pub mod app;
+pub mod citation_export;
 pub mod config;
 pub mod context;
 pub mod database_sync;
@@ -20,4 +22,5 @@ pub mod query;
 pub mod runtime;
 pub mod sync;
 pub mod theme;
+pub mod translation;
 pub mod utils;

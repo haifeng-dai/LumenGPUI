@@ -17,8 +17,8 @@ use models::{Folder, FolderType, Literature};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use parser::export::ExportFormat;
 use services::app::MainApp;
+use services::citation_export::CitationFormat;
 
 mod attachment;
 mod folder;
@@ -148,22 +148,12 @@ fn build_folder_level(
 fn copy_citation(
     app: &Arc<MainApp>,
     ids: &HashSet<String>,
-    format: ExportFormat,
+    format: CitationFormat,
     lang: Language,
     cx: &mut App,
 ) {
-    let lits: Vec<Literature> = app
-        .db
-        .get_all_literatures()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|l| ids.contains(&l.id))
-        .collect();
-    let abbreviate_journal = app.config.lock().unwrap().citation.abbreviate_journal;
-    match app
-        .export_manager
-        .export_to_string(format, &lits, abbreviate_journal)
-    {
+    let id_list: Vec<String> = ids.iter().cloned().collect();
+    match app.citation_export_service.export_literatures(&id_list, format) {
         Ok(text) if !text.trim().is_empty() => {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             show_notification(

@@ -1,8 +1,8 @@
-use ai::ChatRole;
 use i18n::Language;
 use log::{debug, error};
 use services::library::PdfPersistence;
 use services::pdf::{AiBackendItem, PdfInitialState, PdfReaderDelegate};
+use services::translation::TranslationAppService;
 use std::sync::Arc;
 pub struct AppPdfDelegate {
     pub(crate) app: Arc<services::app::MainApp>,
@@ -93,47 +93,12 @@ impl PdfReaderDelegate for AppPdfDelegate {
         text: String,
         force: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send>> {
-        let app = self.app.clone();
-        Box::pin(async move {
-            let (translation_service, current_engine) = {
-                let lock = app.translation_service.lock().unwrap();
-                let engine = app.config.lock().unwrap().translation.engine.clone();
-                debug!("开始翻译，当前配置引擎: {}", engine);
-                (lock.clone(), engine)
-            };
-            let target_lang = app
-                .config
-                .lock()
-                .unwrap()
-                .translation
-                .target_language
-                .clone();
-            debug!(
-                "使用引擎={}, 目标语言={}, 文本长度={}, 强制={}",
-                current_engine,
-                target_lang,
-                text.len(),
-                force
-            );
-
-            let handle = crate::RUNTIME.spawn(async move {
-                translation_service
-                    .translate(&text, &target_lang, force)
-                    .await
-            });
-
-            match handle.await {
-                Ok(res) => res,
-                Err(e) => Err(anyhow::anyhow!("Tokio task failed: {}", e)),
-            }
-        })
+        let translation_service = self.app.translation_service.clone();
+        Box::pin(async move { translation_service.translate(text, force).await })
     }
 
     fn get_translation_engines(&self) -> Vec<String> {
-        pdf_translation::ENGINES
-            .iter()
-            .map(|e| e.id.to_string())
-            .collect()
+        TranslationAppService::engine_ids()
     }
 
     fn set_translation_engine(&self, name: String) {
@@ -356,7 +321,7 @@ impl PdfReaderDelegate for AppPdfDelegate {
 
     fn chat_stream(
         &self,
-        _session_id: String,
+        session_id: String,
         messages: Vec<models::chat::ChatMessage>,
         system_prompt: String,
     ) -> std::pin::Pin<
@@ -369,215 +334,20 @@ impl PdfReaderDelegate for AppPdfDelegate {
                 > + Send,
         >,
     > {
-        let app = self.app.clone();
-        Box::pin(async move {
-            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            let tx_err = tx.clone();
-
-            let handle = crate::RUNTIME.spawn(async move {
-                let keys = app.local_state.read().unwrap().translation_keys.clone();
-                let entries_json = keys.get("ai.entries").cloned().unwrap_or_default();
-                let active_name = keys.get("chat.active").cloned().unwrap_or_default();
-                let entries: Vec<ai::AiBackendEntry> =
-                    serde_json::from_str(&entries_json).unwrap_or_default();
-                debug!(
-                    "[chat_stream] entries={}, active={:?}",
-                    entries.len(),
-                    active_name
-                );
-                let entry = entries
-                    .iter()
-                    .find(|e| e.name == active_name)
-                    .ok_or_else(|| {
-                        let msg = format!(
-                            "未配置 AI 后端 (active={active_name:?}, entries={})",
-                            entries.len()
-                        );
-                        debug!("[chat_stream] {msg}");
-                        msg
-                    })?;
-                debug!(
-                    "[chat_stream] found entry: kind={}, model={}",
-                    entry.kind, entry.model
-                );
-                let kind = ai::BackendKind::from_str(&entry.kind)
-                    .ok_or_else(|| format!("不支持的 AI 后端类型: {}", entry.kind))?;
-                let config = ai::AiConfig::from(entry);
-
-                let service = ai::AiService::new(kind, &config);
-
-                let is_claude = kind == ai::BackendKind::Claude;
-
-                let chat_msgs: Vec<ai::ChatMessage> = messages
-                    .into_iter()
-                    .map(|m| {
-                        let is_quote = m.role == "quote";
-                        let role = match m.role.as_str() {
-                            "user" | "quote" => ChatRole::User,
-                            "assistant" => ChatRole::Assistant,
-                            "system" => ChatRole::System,
-                            _ => ChatRole::User,
-                        };
-                        let content = if is_quote {
-                            format!("[引用自文献]\n> {}", m.content)
-                        } else {
-                            m.content
-                        };
-                        let attachments: Vec<ai::AttachmentInfo> = m
-                            .attachments
-                            .iter()
-                            .map(|fp| {
-                                let file_name = std::path::Path::new(fp)
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or(fp)
-                                    .to_string();
-                                let mime_type = if fp.ends_with(".pdf") {
-                                    Some("application/pdf".to_string())
-                                } else {
-                                    None
-                                };
-                                let extracted_text = if !is_claude {
-                                    services::pdf::extract_text_from_pdf(fp).ok()
-                                } else {
-                                    None
-                                };
-                                ai::AttachmentInfo {
-                                    file_path: fp.clone(),
-                                    file_name,
-                                    mime_type,
-                                    extracted_text,
-                                    content_bytes: None,
-                                }
-                            })
-                            .collect();
-                        ai::ChatMessage {
-                            role,
-                            content,
-                            attachments,
-                        }
-                    })
-                    .collect();
-
-                let system = if system_prompt.is_empty() {
-                    None
-                } else {
-                    Some(system_prompt.as_str())
-                };
-
-                let existing_summary = app
-                    .local_state_manager
-                    .get_chat_session_summary(&_session_id)
-                    .unwrap_or_default();
-
-                let strategy = ai::compression::create_strategy(&entry.compression_strategy);
-                let result = ai::compression::compress_messages(
-                    &chat_msgs,
-                    &system_prompt,
-                    kind,
-                    entry.context_window as usize,
-                    entry.max_tokens as usize,
-                    strategy.as_ref(),
-                    &existing_summary,
-                    &service,
-                )
-                .await
-                .map_err(|e| e.to_string())?;
-
-                // Persist any new summary from compression.
-                if let Some(ref new_summary) = result.new_summary {
-                    let _ = app
-                        .local_state_manager
-                        .update_chat_session_summary(&_session_id, new_summary);
-                }
-
-                let stream = service
-                    .chat_stream(&result.messages, system)
-                    .await
-                    .map_err(|e| e.to_string())?;
-
-                use futures_util::StreamExt;
-                let mut stream = stream;
-                while let Some(result) = stream.next().await {
-                    match result {
-                        Ok(token) => {
-                            if tx.send(token).is_err() {
-                                break;
-                            }
-                        }
-                        Err(e) => {
-                            log::error!("AI chat stream error: {e}");
-                            let _ = tx.send(models::chat::ChatResponseChunk::Content(format!(
-                                "\n[AI 流错误: {e}]"
-                            )));
-                            break;
-                        }
-                    }
-                }
-
-                Ok::<_, String>(())
-            });
-
-            drop(crate::RUNTIME.spawn(async move {
-                match handle.await {
-                    Ok(Err(business_err)) => {
-                        error!("[chat_stream] business failed: {business_err}");
-                        let _ = tx_err.send(models::chat::ChatResponseChunk::Content(format!(
-                            "AI 错误: {business_err}"
-                        )));
-                    }
-                    Err(join_err) => {
-                        error!("[chat_stream] task panicked: {join_err:?}");
-                        let _ = tx_err.send(models::chat::ChatResponseChunk::Content(format!(
-                            "AI 错误 (任务崩溃): {join_err}"
-                        )));
-                    }
-                    Ok(Ok(())) => {}
-                }
-            }));
-
-            Ok(rx)
-        })
+        let ai_service = self.app.ai_service.clone();
+        Box::pin(async move { Ok(ai_service.chat_stream(session_id, messages, system_prompt)) })
     }
 
     fn list_ai_backends(&self) -> Vec<AiBackendItem> {
-        let keys = self
-            .app
-            .local_state
-            .read()
-            .unwrap()
-            .translation_keys
-            .clone();
-        let entries_json = keys.get("ai.entries").cloned().unwrap_or_default();
-        let entries: Vec<ai::AiBackendEntry> =
-            serde_json::from_str(&entries_json).unwrap_or_default();
-        entries
-            .iter()
-            .map(|e| AiBackendItem {
-                name: e.name.clone(),
-                kind: e.kind.clone(),
-                model: e.model.clone(),
-            })
-            .collect()
+        self.app.ai_service.list_backend_items()
     }
 
     fn get_active_chat_backend(&self) -> Option<String> {
-        let keys = self
-            .app
-            .local_state
-            .read()
-            .unwrap()
-            .translation_keys
-            .clone();
-        keys.get("chat.active").cloned().filter(|s| !s.is_empty())
+        self.app.ai_service.active_chat_backend_name()
     }
 
     fn set_active_chat_backend(&self, name: String) {
-        let mut local_state = self.app.local_state.write().unwrap();
-        let mut keys = local_state.translation_keys.clone();
-        keys.insert("chat.active".to_string(), name.to_string());
-        local_state.translation_keys = keys;
-        let _ = self.app.local_state_manager.save_all(&local_state);
+        let _ = self.app.ai_service.set_active_chat_backend(&name);
     }
 
     fn set_translation_original_expanded(&self, expanded: bool) {
