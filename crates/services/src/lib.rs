@@ -14,6 +14,7 @@ pub mod citation_export;
 pub mod config;
 pub mod context;
 pub mod database_sync;
+pub mod domains;
 pub mod feed;
 pub mod library;
 pub mod notify;

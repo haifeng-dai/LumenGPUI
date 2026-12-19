@@ -3,15 +3,8 @@ use gpui_component::{ActiveTheme, h_flex, v_flex};
 use i18n::{I18nKey, Language, t};
 use std::rc::Rc;
 
-/// Presentation state only. The caller owns the operation and its confirmation rules.
-pub(super) struct ComparisonField {
-    pub key: String,
-    pub label: String,
-    pub left: String,
-    pub right: String,
-    pub different: bool,
-    pub choice: Option<bool>,
-}
+/// Presentation state alias backed by the domain review comparison DTO.
+pub(super) use services::domains::ComparisonField;
 
 pub(super) fn field_row(
     field: &ComparisonField,

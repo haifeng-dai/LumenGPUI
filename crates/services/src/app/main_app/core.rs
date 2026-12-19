@@ -3,13 +3,13 @@ use crate::analysis::CCFService;
 use crate::citation_export::CitationExportService;
 use crate::context::AppContext;
 use crate::database_sync::{DatabaseSetupDirection, DatabaseSyncTarget};
-use crate::feed::FeedService;
-use crate::feed::FetcherService;
+use crate::domains::{
+    AttachmentDomainService, ConfigDomainService, DuplicateReviewDomainService,
+    LiteratureDomainService, MetadataFetchDomainService, SubscriptionDomainService,
+};
+use crate::feed::{FeedService, FetcherService};
 use crate::library::{AttachmentService, FolderService, LiteratureService, TagService};
-use crate::sync::FileSyncSummaryView;
-use crate::sync::SyncError;
-use crate::sync::SyncService;
-use crate::sync::SyncStateInner;
+use crate::sync::{FileSyncSummaryView, SyncError, SyncService, SyncStateInner};
 use crate::translation::TranslationAppService;
 use anyhow::{Result, anyhow};
 use i18n::Language;
@@ -57,7 +57,6 @@ impl MainApp {
         let on_demand = config.webdav.on_demand;
         info!("MainApp 同步配置: backend={backend_name}, on_demand={on_demand}");
 
-        // 跨线程通知通道：先建 Arc，供注入闭包捕获；UI 后续把真实 Sender 写入此 Arc。
         let refresh_tx: Arc<
             Mutex<Option<tokio::sync::broadcast::Sender<crate::notify::RefreshMsg>>>,
         > = Arc::new(Mutex::new(None));
@@ -102,7 +101,6 @@ impl MainApp {
         let sync_service = Arc::new(sync_service);
         let db = sync_service.db.clone();
         let file_manager = sync_service.file_manager.clone();
-        // STATE-002: 启动时从持久化冲突恢复同步状态提醒
         if let Err(e) = sync_service.restore_status_from_persistent_conflicts() {
             debug!("MainApp: 恢复持久化冲突状态失败: {e}");
         }
@@ -118,24 +116,84 @@ impl MainApp {
             refresh_tx,
         ));
         let literature_service = Arc::new(LiteratureService::new());
+        let attachment_service = Arc::new(AttachmentService::new());
+        let folder_service = Arc::new(FolderService::new());
+        let tag_service = Arc::new(TagService::new());
+        let feed_service = Arc::new(FeedService::new());
+        let fetcher_service = Arc::new(FetcherService::new());
+
+        let request_sync: Arc<dyn Fn() + Send + Sync> = {
+            let sync = sync_service.clone();
+            Arc::new(move || sync.request_sync())
+        };
+        let notify_data_changed: Arc<dyn Fn() + Send + Sync> = {
+            let sync = sync_service.clone();
+            let ctx_ref = ctx.clone();
+            Arc::new(move || {
+                sync.request_sync();
+                ctx_ref.notify_data_changed();
+            })
+        };
+
         let translation_service = Arc::new(TranslationAppService::new(ctx.clone()));
         let ai_service = Arc::new(AiAppService::new(ctx.clone(), literature_service.clone()));
         let citation_export_service = Arc::new(CitationExportService::new(ctx.clone()));
+
+        let literature_domain = Arc::new(LiteratureDomainService::new(
+            ctx.clone(),
+            literature_service.clone(),
+            folder_service.clone(),
+            tag_service.clone(),
+            notify_data_changed.clone(),
+        ));
+        let attachment_domain = Arc::new(AttachmentDomainService::new(
+            ctx.clone(),
+            literature_service.clone(),
+            attachment_service.clone(),
+            sync_service.clone(),
+            notify_data_changed.clone(),
+        ));
+        let subscription_domain = Arc::new(SubscriptionDomainService::new(
+            ctx.clone(),
+            feed_service.clone(),
+            literature_service.clone(),
+            notify_data_changed.clone(),
+            request_sync,
+        ));
+        let metadata_fetch_domain = Arc::new(MetadataFetchDomainService::new(
+            fetcher_service.clone(),
+        ));
+        let duplicate_review_domain = Arc::new(DuplicateReviewDomainService::new(
+            ctx.clone(),
+            literature_service.clone(),
+            attachment_domain.clone(),
+            notify_data_changed,
+        ));
+        let config_domain = Arc::new(ConfigDomainService::new(
+            ctx.clone(),
+            translation_service.clone(),
+        ));
+
         (
             Self {
                 sync_state,
                 dangerous_op_confirm: Mutex::new(None),
-                duplicate_merge_lock: Mutex::new(()),
                 refresh_tx: ctx.refresh_tx().clone(),
+                literature_domain,
+                attachment_domain,
+                subscription_domain,
+                metadata_fetch_domain,
+                duplicate_review_domain,
+                config_domain,
                 literature_service,
-                attachment_service: Arc::new(AttachmentService::new()),
-                folder_service: Arc::new(FolderService::new()),
-                tag_service: Arc::new(TagService::new()),
-                feed_service: Arc::new(FeedService::new()),
+                attachment_service,
+                folder_service,
+                tag_service,
+                feed_service,
                 db: ctx.db().clone(),
                 file_manager: ctx.file_manager().clone(),
                 sync_service,
-                fetcher_service: Arc::new(FetcherService::new()),
+                fetcher_service,
                 citation_export_service,
                 ccf_service: Arc::new(CCFService::new()),
                 local_state: ctx.local_state().clone(),
@@ -143,7 +201,6 @@ impl MainApp {
                 translation_service,
                 ai_service,
                 config: ctx.config().clone(),
-                language_preview: Mutex::new(None),
                 ctx,
             },
             sync_rx,
@@ -156,10 +213,37 @@ impl MainApp {
         &self.ctx
     }
 
+    #[must_use]
+    pub fn literature_domain(&self) -> &Arc<LiteratureDomainService> {
+        &self.literature_domain
+    }
+
+    #[must_use]
+    pub fn attachment_domain(&self) -> &Arc<AttachmentDomainService> {
+        &self.attachment_domain
+    }
+
+    #[must_use]
+    pub fn subscription_domain(&self) -> &Arc<SubscriptionDomainService> {
+        &self.subscription_domain
+    }
+
+    #[must_use]
+    pub fn metadata_fetch_domain(&self) -> &Arc<MetadataFetchDomainService> {
+        &self.metadata_fetch_domain
+    }
+
+    #[must_use]
+    pub fn duplicate_review_domain(&self) -> &Arc<DuplicateReviewDomainService> {
+        &self.duplicate_review_domain
+    }
+
+    #[must_use]
+    pub fn config_domain(&self) -> &Arc<ConfigDomainService> {
+        &self.config_domain
+    }
+
     /// OPS-001: 危险维护操作二次确认。
-    /// - 同步运行中：返回 Err
-    /// - 首次调用：记录 op，返回 Ok(false)（UI 提示再次点击）
-    /// - 30s 内对同一 op 再次调用：清除确认，返回 Ok(true)（允许执行）
     pub fn begin_dangerous_op(&self, op: &str) -> Result<bool> {
         if self.sync_service.is_sync_running() {
             return Err(anyhow::anyhow!(SyncError::Busy));
@@ -210,7 +294,6 @@ impl MainApp {
         let target_changed = !current.webdav.enabled
             || match fingerprint(&current) {
                 Ok(old_target) => old_target != new_target,
-                // An invalid previous configuration cannot authorize the new target.
                 Err(_) => true,
             };
         Ok(target_changed)
@@ -230,7 +313,6 @@ impl MainApp {
             target.fingerprint != DatabaseSyncTarget::for_config(&current.database).fingerprint;
         let activating = !current.database.use_remote && new_config.database.use_remote;
         let state = self.ctx.db().get_local_sync_state()?;
-        // 未完成的切换在重新启用远程数据库时要求再次确认。
         if target_changed
             || (activating
                 && (state.setup_pending
@@ -271,12 +353,11 @@ impl MainApp {
         let old_local_state = self.ctx.local_state().read().unwrap().clone();
         let was_pending = self.ctx.db().webdav_setup_pending()?;
         self.ctx.local_state_manager().save_all(&new_local_state)?;
-        if webdav_setup.is_some() {
-            // 在新配置落盘前留下中断标记；重启或失败后必须重新确认，不能自动覆盖。
-            if let Err(error) = self.ctx.db().set_webdav_setup_pending(true) {
-                let _ = self.ctx.local_state_manager().save_all(&old_local_state);
-                return Err(error.into());
-            }
+        if webdav_setup.is_some()
+            && let Err(error) = self.ctx.db().set_webdav_setup_pending(true)
+        {
+            let _ = self.ctx.local_state_manager().save_all(&old_local_state);
+            return Err(error.into());
         }
         if let Err(error) = crate::config::save_config(self.ctx.local_state_manager(), &new_config)
         {
@@ -351,40 +432,24 @@ impl MainApp {
             } else {
                 None
             };
-        self.translation_service
-            .switch_engine(&new_config.translation.engine);
-        self.ctx.set_config(new_config);
-        self.notify_ui_changed();
+        self.config_domain.apply_non_sync_config(new_config);
         Ok(completion)
     }
 
-    /// 设置窗口中的可撤销局部预览；不持久化，也不触碰同步配置。
     pub fn preview_translation_engine(&self, engine: &str) {
-        self.translation_service.switch_engine(engine);
+        self.config_domain.preview_translation_engine(engine);
     }
 
-    /// 设置窗口的可撤销语言预览；不持久化，也不改变正式 AppConfig。
     pub fn preview_language(&self, language: &str) {
-        *self.language_preview.lock().unwrap() = Some(language.to_string());
-        self.notify_ui_changed();
+        self.config_domain.preview_language(language);
     }
 
-    /// 结束语言预览，恢复从正式 AppConfig 读取语言。
     pub fn clear_language_preview(&self) {
-        *self.language_preview.lock().unwrap() = None;
-        self.notify_ui_changed();
+        self.config_domain.clear_language_preview();
     }
 
     pub fn current_language(&self) -> Language {
-        if let Some(language) = self.language_preview.lock().unwrap().as_deref() {
-            return language.parse().unwrap_or_default();
-        }
-        self.ctx
-            .config_snapshot()
-            .ui
-            .language
-            .parse()
-            .unwrap_or_default()
+        self.config_domain.current_language()
     }
 
     pub fn notify_data_changed(&self) {
@@ -392,19 +457,10 @@ impl MainApp {
         self.ctx.notify_data_changed();
     }
 
-    /// 构造一个后台刷新通知闭包，供服务层异步任务回调使用。
-    ///
-    /// 仅发送 `RefreshMsg::DataChanged`（等价于 `notify_data_changed` 的刷新半部分）；
-    /// 同步请求由调用方在需要时显式触发。闭包是 `'static + Send + Sync`，可移入 Tokio 任务。
-    pub(super) fn data_changed_notify(&self) -> Arc<dyn Fn() + Send + Sync> {
-        self.ctx.data_changed_notify()
-    }
-
     pub fn notify_ui_changed(&self) {
         self.ctx.notify_ui_changed();
     }
 
-    /// 只读接口：最近一次文件同步摘要（UI 不得直接访问 database）。
     pub fn file_sync_summary(&self) -> Result<Option<FileSyncSummaryView>> {
         self.sync_service.file_sync_summary()
     }
@@ -439,13 +495,10 @@ impl MainApp {
             .map_err(|e| e.to_string())
     }
 
-    /// 设置界面的授权操作只返回令牌；是否保存由设置提交流程决定。
     pub async fn authorize_google_drive(client_id: &str, client_secret: &str) -> Result<String> {
         file::google_drive::complete_oauth_flow(client_id, client_secret).await
     }
 
-    /// Database-sync facade for UI callers. The UI never reaches database or
-    /// MySQL primitives directly.
     pub fn database_sync_target(&self) -> Result<DatabaseSyncTarget> {
         self.sync_service.database_sync_target()
     }
@@ -492,7 +545,6 @@ impl MainApp {
             })
     }
 
-    /// UI-002: 文件冲突列表
     pub fn list_attachment_file_conflicts(
         &self,
     ) -> Result<Vec<models::file_sync::AttachmentFileConflict>> {
@@ -545,7 +597,6 @@ impl MainApp {
             })
     }
 
-    /// OBS-001: 读取复合 flags（冲突计数等）
     pub fn sync_composite_flags(&self) -> crate::sync::SyncCompositeFlags {
         self.sync_state
             .lock()
@@ -589,10 +640,12 @@ impl MainApp {
             .await
     }
 
-    /// 内部助手：消除“操作 -> 通知 -> 返回”模板代码
-    pub(super) fn op_notify<R>(&self, op: impl FnOnce() -> Result<R>) -> Result<R> {
-        let res = op()?;
-        self.notify_data_changed();
-        Ok(res)
+    /// 开发维护入口；UI 完成二次确认后调用。
+    pub fn clear_local_database(&self) -> Result<()> {
+        self.sync_service.clear_local_database()
+    }
+
+    pub fn clear_local_files(&self) -> Result<()> {
+        self.sync_service.clear_local_files()
     }
 }

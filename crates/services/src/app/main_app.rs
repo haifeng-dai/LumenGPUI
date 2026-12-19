@@ -2,6 +2,10 @@ use crate::ai_chat::AiAppService;
 use crate::analysis::CCFService;
 use crate::citation_export::CitationExportService;
 use crate::context::AppContext;
+use crate::domains::{
+    AttachmentDomainService, ConfigDomainService, DuplicateReviewDomainService,
+    LiteratureDomainService, MetadataFetchDomainService, SubscriptionDomainService,
+};
 use crate::feed::FeedService;
 use crate::feed::FetcherService;
 use crate::library::{AttachmentService, FolderService, LiteratureService, TagService};
@@ -14,22 +18,17 @@ use models::config::AppConfig;
 use std::sync::{Arc, Mutex};
 
 mod core;
-mod data;
-mod files;
-mod library_backup;
-mod literature;
-mod merge;
-mod review;
-mod smart;
-mod subscription;
+mod delegates;
 
-pub use literature::{BatchRenameSaveError, BatchRenameSummary};
-pub use merge::{LiteratureMergeFailure, LiteratureMergeStage};
-pub use review::SyncConflictReferences;
+pub use crate::domains::{
+    BatchRenameSaveError, BatchRenameSummary, LiteratureMergeFailure, LiteratureMergeStage,
+    SyncConflictReferences,
+};
 
-/// 主应用控制器
+/// 主应用组合门面
 ///
-/// 负责协调数据、UI 和业务逻辑
+/// 持有共享基础设施组合根 `ctx`、各非同步领域服务与既有同步服务门面；
+/// 非同步业务实现全部下沉至 `crate::domains::*`，本结构仅保留薄委托与同步协调入口。
 pub struct MainApp {
     /// 共享基础设施组合根（所有内部基础设施访问统一经由 `ctx`）
     pub ctx: Arc<AppContext>,
@@ -37,21 +36,29 @@ pub struct MainApp {
     pub sync_state: Arc<Mutex<SyncStateInner>>,
     /// OPS-001: 危险维护操作二次确认槽 (op_id, Instant)
     pub dangerous_op_confirm: Mutex<Option<(String, std::time::Instant)>>,
-    /// A background duplicate merge survives its UI session; a new session cannot overlap it.
-    duplicate_merge_lock: Mutex<()>,
     /// 应用配置（指向 `ctx` 内同一把锁，供过渡期外部调用与只读同步入口兼容使用）
     pub config: Arc<Mutex<AppConfig>>,
-    /// 设置窗口的临时语言预览。只影响 UI 读取，绝不写入正式配置或同步候选。
-    language_preview: Mutex<Option<String>>,
-    /// 文献服务
+    /// 文献、文件夹、笔记与备份领域服务
+    pub literature_domain: Arc<LiteratureDomainService>,
+    /// 附件与本地文件管理领域服务
+    pub attachment_domain: Arc<AttachmentDomainService>,
+    /// 订阅源与订阅条目领域服务
+    pub subscription_domain: Arc<SubscriptionDomainService>,
+    /// 外部元数据抓取领域服务
+    pub metadata_fetch_domain: Arc<MetadataFetchDomainService>,
+    /// 查重、合并与元数据审核领域服务
+    pub duplicate_review_domain: Arc<DuplicateReviewDomainService>,
+    /// 非同步配置与语言/翻译引擎预览领域服务
+    pub config_domain: Arc<ConfigDomainService>,
+    /// 文献底层服务（过渡兼容）
     pub literature_service: Arc<LiteratureService>,
-    /// 文件夹服务
+    /// 文件夹底层服务（过渡兼容）
     pub folder_service: Arc<FolderService>,
-    /// 订阅服务
+    /// 订阅底层服务（过渡兼容）
     pub feed_service: Arc<FeedService>,
-    /// 标签服务
+    /// 标签底层服务（过渡兼容）
     pub tag_service: Arc<TagService>,
-    /// 附件服务
+    /// 附件底层服务（过渡兼容）
     pub attachment_service: Arc<AttachmentService>,
     /// 数据库（指向 `ctx.db()` 的过渡兼容句柄）
     pub db: Arc<Database>,
@@ -59,7 +66,7 @@ pub struct MainApp {
     pub file_manager: LocalFileManager,
     /// 存储与同步管理器 (持久化)
     pub sync_service: Arc<SyncService>,
-    /// 解析管理器
+    /// 解析管理器（过渡兼容）
     pub fetcher_service: Arc<FetcherService>,
     /// 引用导出领域服务
     pub citation_export_service: Arc<CitationExportService>,

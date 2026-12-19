@@ -14,10 +14,7 @@ impl super::LiteratureDetailView {
 
         // 删除上一次的 AI 总结
         if let Some(last_id) = self.last_ai_summary_note_id.take() {
-            let _ = self
-                .app
-                .literature_service
-                .delete_note(&self.app.db, &last_id);
+            let _ = self.app.literature_domain.delete_note(&last_id);
             self.notes_cache.retain(|n| n.id != last_id);
         }
 
