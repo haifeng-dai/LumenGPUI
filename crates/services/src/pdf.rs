@@ -14,7 +14,6 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
-        mpsc::{Receiver, sync_channel},
     },
 };
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -571,11 +570,13 @@ pub struct PdfService {
 }
 
 impl PdfService {
-    pub fn new(path: PathBuf) -> Result<(Arc<Self>, Receiver<PdfResponse>)> {
+    pub fn new(
+        path: PathBuf,
+    ) -> Result<(Arc<Self>, tokio::sync::mpsc::UnboundedReceiver<PdfResponse>)> {
         info!("PdfService: 正在请求加载文档: {:?}", path);
 
         let task_queue = get_global_pdf_queue();
-        let (response_tx, response_rx) = sync_channel(100);
+        let (response_tx, response_rx) = tokio::sync::mpsc::unbounded_channel();
 
         // 由前台提前生成唯一的 doc_id 并传递给后台，确保生命周期从最开始就绑定
         let doc_id = NEXT_SERVICE_DOC_ID.fetch_add(1, Ordering::SeqCst);
@@ -705,6 +706,32 @@ impl PdfService {
             dest_path,
         });
     }
+
+    pub fn send_prune_pages(&self, first: usize, last: usize, keep_start: usize, keep_end: usize) {
+        self.task_queue.push(PdfRequest::PrunePages {
+            doc_id: self.get_doc_id(),
+            first,
+            last,
+            keep_start,
+            keep_end,
+        });
+    }
+
+    pub fn send_prune_thumbs(&self, first: usize, last: usize, keep_start: usize, keep_end: usize) {
+        self.task_queue.push(PdfRequest::PruneThumbs {
+            doc_id: self.get_doc_id(),
+            first,
+            last,
+            keep_start,
+            keep_end,
+        });
+    }
+
+    pub fn send_activate_document(&self) {
+        self.task_queue.push(PdfRequest::ActivateDocument {
+            doc_id: self.get_doc_id(),
+        });
+    }
 }
 
 impl Drop for PdfService {
@@ -721,6 +748,6 @@ pub fn export_annotated_pdf(
     dest_path: &std::path::Path,
     annotations: &[Annotation],
 ) -> anyhow::Result<()> {
-    pdf_worker::export_annotated_pdf(src_path, dest_path, annotations)
+    pdf_service::export_annotated_pdf(src_path, dest_path, annotations)
         .map_err(|e| anyhow::anyhow!(e))
 }

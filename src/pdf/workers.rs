@@ -11,23 +11,17 @@ use super::*;
 impl super::PdfReaderView {
     pub fn init_workers(
         &mut self,
-        response_rx: std::sync::mpsc::Receiver<PdfResponse>,
+        mut response_rx: tokio::sync::mpsc::UnboundedReceiver<PdfResponse>,
         cx: &mut Context<Self>,
     ) {
         let doc_id = self.pdf_service.get_doc_id();
         info!("PDF View: 启动工作线程响应监听，文档 {doc_id}");
-        let executor = cx.background_executor().clone();
         cx.spawn(move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let cx = cx.clone();
-            let executor = executor.clone();
             async move {
-                loop {
-                    let mut disconnected = false;
-                    loop {
-                        match response_rx.try_recv() {
-                            Ok(response) => {
-                                cx.update(|cx| {
-                                    let _ = this.update(cx, |this, cx| match response {
+                while let Some(response) = response_rx.recv().await {
+                    cx.update(|cx| {
+                        let _ = this.update(cx, |this, cx| match response {
                                         PdfResponse::DocumentLoaded {
                                             doc_id,
                                             page_count,
@@ -172,11 +166,17 @@ impl super::PdfReaderView {
                                                 let target_px = crate::pdf::helpers::svg_bucket_px(
                                                     width_pt * pending_scale,
                                                 );
+                                                let pin_id_check = pin_id.clone();
                                                 this.spawn_svg_raster(
                                                     Some(svg),
                                                     None,
                                                     target_px,
                                                     cx,
+                                                    move |this| {
+                                                        this.pins
+                                                            .iter()
+                                                            .any(|p| p.id == pin_id_check)
+                                                    },
                                                     move |this, res, cx| {
                                                         if let Some(pin) = this
                                                             .pins
@@ -294,24 +294,10 @@ impl super::PdfReaderView {
                                             this.is_restoring = false;
                                             cx.notify();
                                         }
-                                    });
-                                });
-                            }
-                            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                                break;
-                            }
-                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                                disconnected = true;
-                                break;
-                            }
-                        }
-                    }
-                    if disconnected {
-                        info!("PDF View: 工作线程响应监听结束，文档 {doc_id}");
-                        break;
-                    }
-                    executor.timer(std::time::Duration::from_millis(16)).await;
+                        });
+                    });
                 }
+                info!("PDF View: 工作线程响应监听结束，文档 {doc_id}");
             }
         })
         .detach();

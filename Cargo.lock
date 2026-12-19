@@ -5414,19 +5414,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "pdf_translation"
+name = "pdf_service"
 version = "0.3.1"
 dependencies = [
- "ai",
- "anyhow",
+ "hayro-interpret",
+ "hayro-svg",
+ "hayro-syntax",
  "log",
- "md-5",
- "reqwest 0.13.5",
- "serde",
- "serde_json",
- "sha2 0.11.3",
+ "models",
+ "mupdf",
+ "tempfile",
  "tokio",
- "urlencoding",
 ]
 
 [[package]]
@@ -6786,9 +6784,6 @@ dependencies = [
  "directories",
  "file",
  "futures-util",
- "hayro-interpret",
- "hayro-svg",
- "hayro-syntax",
  "i18n",
  "image",
  "log",
@@ -6796,7 +6791,7 @@ dependencies = [
  "mupdf",
  "mupdf-sys",
  "parser",
- "pdf_translation",
+ "pdf_service",
  "phf 0.14.0",
  "regex",
  "reqwest 0.13.5",
@@ -6806,6 +6801,7 @@ dependencies = [
  "sha2 0.11.3",
  "smallvec",
  "tokio",
+ "translate",
  "unicode-normalization",
  "uuid",
 ]
@@ -7730,6 +7726,22 @@ name = "tracing-core"
 version = "0.1.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
+
+[[package]]
+name = "translate"
+version = "0.3.1"
+dependencies = [
+ "ai",
+ "anyhow",
+ "log",
+ "md-5",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tokio",
+ "urlencoding",
+]
 
 [[package]]
 name = "trash"

@@ -1,19 +1,19 @@
 //! 翻译领域服务（`TranslationAppService`）
 //!
 //! 持有底层 `TranslationService` 单例缓存，向上暴露只读引擎元信息 DTO
-//! `TranslationEngineInfo`、引擎切换与翻译执行接口，避免 UI 直接依赖 `pdf_translation`。
+//! `TranslationEngineInfo`、引擎切换与翻译执行接口，避免 UI 直接依赖 `translate`。
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use log::debug;
-use pdf_translation::{ENGINES, TranslationService};
+use translate::{ENGINES, TranslationService};
 
 use crate::context::AppContext;
 use crate::runtime::RUNTIME;
 
-/// 只读翻译引擎元信息 DTO（供设置页与 PDF 阅读器展示，屏蔽 `pdf_translation::EngineInfo`）。
+/// 只读翻译引擎元信息 DTO（供设置页与 PDF 阅读器展示，屏蔽 `translate::EngineInfo`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranslationEngineInfo {
     pub id: &'static str,

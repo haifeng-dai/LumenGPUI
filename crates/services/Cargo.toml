@@ -22,14 +22,12 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 sha2 = { workspace = true }
 file = { workspace = true }
 unicode-normalization = { workspace = true }
-pdf_translation = { workspace = true }
+translate = { workspace = true }
 i18n = { workspace = true }
 directories = "6"
 mupdf = "0.8.0"
 mupdf-sys = "0.8.0"
-hayro-syntax = "0.10"
-hayro-interpret = "0.10"
-hayro-svg = "0.10"
+pdf_service = { workspace = true }
 image = "0.25"
 smallvec = "1.13"
 

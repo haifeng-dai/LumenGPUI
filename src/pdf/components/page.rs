@@ -19,13 +19,15 @@ fn thumbnail_response_in_keep_range(
 }
 
 impl PdfReaderView {
-    /// 统一后台 SVG 解析/光栅化入口。`parsed` 为 `Some` 时免重解析。
+    /// 统一后台 SVG 解析/光栅化入口。`parsed` 为 `Some` 时免重解析；
+    /// 在耗时较长的 `render_parsed` 前通过 `still_needed` 二次校验可见性。
     pub(crate) fn spawn_svg_raster(
         &mut self,
         svg: Option<Arc<String>>,
         parsed: Option<Arc<gpui::ParsedSvg>>,
         target_px: i32,
         cx: &mut Context<Self>,
+        still_needed: impl FnOnce(&Self) -> bool + 'static,
         on_done: impl FnOnce(
             &mut Self,
             Result<(Arc<gpui::ParsedSvg>, Arc<gpui::RenderImage>), String>,
@@ -35,29 +37,55 @@ impl PdfReaderView {
         let renderer = cx.svg_renderer();
         let target_size = gpui::size(gpui::DevicePixels(target_px), gpui::DevicePixels(target_px));
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let parsed = match parsed {
-                        Some(p) => p,
-                        None => {
+            let parsed_res = match parsed {
+                Some(p) => Ok(p),
+                None => {
+                    let parser = renderer.clone();
+                    cx.background_executor()
+                        .spawn(async move {
                             let raw = svg.ok_or_else(|| "missing SVG source".to_string())?;
-                            Arc::new(
-                                renderer
+                            Ok::<_, String>(Arc::new(
+                                parser
                                     .parse_svg(raw.as_bytes())
                                     .map_err(|e| e.to_string())?,
-                            )
-                        }
-                    };
-                    let img = renderer
-                        .render_parsed(&parsed, gpui::SvgSize::Size(target_size))
-                        .map_err(|e| e.to_string())?;
-                    Ok((parsed, img))
+                            ))
+                        })
+                        .await
+                }
+            };
+            let parsed = match parsed_res {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = this.update(cx, |this, cx| on_done(this, Err(e), cx));
+                    return;
+                }
+            };
+            let keep = this
+                .update(cx, |this, _| still_needed(this))
+                .unwrap_or(false);
+            if !keep {
+                return;
+            }
+            let render_parsed = parsed.clone();
+            let img_res = cx
+                .background_executor()
+                .spawn(async move {
+                    renderer
+                        .render_parsed(&render_parsed, gpui::SvgSize::Size(target_size))
+                        .map_err(|e| e.to_string())
                 })
                 .await;
-            let _ = this.update(cx, |this, cx| on_done(this, result, cx));
+            let _ = this.update(cx, |this, cx| {
+                on_done(this, img_res.map(|img| (parsed, img)), cx);
+            });
         })
         .detach();
+    }
+
+    fn page_in_visible_buffer(&self, page_usize: usize) -> bool {
+        self.total_pages == 0
+            || (page_usize + 1 >= self.visible_page_first
+                && page_usize <= self.visible_page_last + 1)
     }
 
     pub(crate) fn rasterize_parsed_page(
@@ -66,16 +94,24 @@ impl PdfReaderView {
         parsed: Arc<gpui::ParsedSvg>,
         cx: &mut Context<Self>,
     ) {
+        let page_usize = page as usize;
         let (display_w, _) = helpers::page_display_size(
             &self.page_sizes,
-            page as usize,
+            page_usize,
             self.zoom_level,
             self.last_rem_size,
         );
         let target_px = helpers::svg_bucket_px(display_w * self.window_scale_factor * 1.2);
-        self.spawn_svg_raster(None, Some(parsed), target_px, cx, move |this, res, cx| {
-            this.finish_page_raster(page, res, cx);
-        });
+        self.spawn_svg_raster(
+            None,
+            Some(parsed),
+            target_px,
+            cx,
+            move |this| this.page_in_visible_buffer(page_usize),
+            move |this, res, cx| {
+                this.finish_page_raster(page, res, cx);
+            },
+        );
     }
 
     fn finish_page_raster(
@@ -86,9 +122,7 @@ impl PdfReaderView {
     ) {
         let page_usize = page as usize;
         self.page_render_requests_pending.remove(&page);
-        if self.total_pages > 0
-            && (page_usize + 1 < self.visible_page_first || page_usize > self.visible_page_last + 1)
-        {
+        if !self.page_in_visible_buffer(page_usize) {
             return;
         }
         match result {
@@ -114,9 +148,7 @@ impl PdfReaderView {
         cx: &mut Context<Self>,
     ) {
         let page_usize = page as usize;
-        if self.total_pages > 0
-            && (page_usize + 1 < self.visible_page_first || page_usize > self.visible_page_last + 1)
-        {
+        if !self.page_in_visible_buffer(page_usize) {
             debug!(
                 "page: 丢弃过期渲染响应 page={}, visible=[{}, {}]",
                 page, self.visible_page_first, self.visible_page_last
@@ -124,6 +156,10 @@ impl PdfReaderView {
             self.page_render_requests_pending.remove(&page);
             return;
         }
+        let cached = self
+            .page_parsed_svgs
+            .get(page_usize)
+            .and_then(|p| p.clone());
         let (display_w, _) = helpers::page_display_size(
             &self.page_sizes,
             page_usize,
@@ -131,9 +167,16 @@ impl PdfReaderView {
             self.last_rem_size,
         );
         let target_px = helpers::svg_bucket_px(display_w * self.window_scale_factor * 1.2);
-        self.spawn_svg_raster(Some(svg), None, target_px, cx, move |this, res, cx| {
-            this.finish_page_raster(page, res, cx);
-        });
+        self.spawn_svg_raster(
+            Some(svg),
+            cached,
+            target_px,
+            cx,
+            move |this| this.page_in_visible_buffer(page_usize),
+            move |this, res, cx| {
+                this.finish_page_raster(page, res, cx);
+            },
+        );
     }
 
     pub(crate) fn on_thumbnail_rendered(
@@ -154,25 +197,42 @@ impl PdfReaderView {
         {
             return;
         }
+        let cached = self
+            .page_parsed_svgs
+            .get(page_usize)
+            .and_then(|p| p.clone());
         let target_px = helpers::svg_bucket_px(250.0 * self.window_scale_factor);
-        self.spawn_svg_raster(Some(svg), None, target_px, cx, move |this, res, cx| {
-            if !thumbnail_response_in_keep_range(
-                page_usize,
-                this.thumbnail_response_keep_range,
-                this.total_pages,
-            ) {
-                return;
-            }
-            match res {
-                Ok((_, render_img)) => {
-                    if let Some(slot) = this.thumbnail_images.get_mut(page_usize) {
-                        *slot = Some(gpui::ImageSource::Render(render_img));
-                    }
-                    cx.notify();
+        self.spawn_svg_raster(
+            Some(svg),
+            cached,
+            target_px,
+            cx,
+            move |this| {
+                thumbnail_response_in_keep_range(
+                    page_usize,
+                    this.thumbnail_response_keep_range,
+                    this.total_pages,
+                )
+            },
+            move |this, res, cx| {
+                if !thumbnail_response_in_keep_range(
+                    page_usize,
+                    this.thumbnail_response_keep_range,
+                    this.total_pages,
+                ) {
+                    return;
                 }
-                Err(e) => log::error!("page: 缩略图 SVG 光栅化失败 page={page}: {e}"),
-            }
-        });
+                match res {
+                    Ok((_, render_img)) => {
+                        if let Some(slot) = this.thumbnail_images.get_mut(page_usize) {
+                            *slot = Some(gpui::ImageSource::Render(render_img));
+                        }
+                        cx.notify();
+                    }
+                    Err(e) => log::error!("page: 缩略图 SVG 光栅化失败 page={page}: {e}"),
+                }
+            },
+        );
     }
 
     pub(crate) fn on_text_extracted(
@@ -288,17 +348,17 @@ impl PdfReaderView {
         let scale = self.render_zoom * self.window_scale_factor * 1.2;
         let rem_px = self.last_rem_size;
 
-        // 视区内的页面先发（上到下），缓冲页后发
+        // 视区内的页面先发（上到下），再优先预取下一页，最后预取上一页
         for page in first..=last.min(self.total_pages.saturating_sub(1)) {
             self.ensure_page_data_loaded(page, scale, rem_px, cx);
-        }
-        // 缓冲：上一页
-        if first > 0 {
-            self.ensure_page_data_loaded(first - 1, scale, rem_px, cx);
         }
         // 缓冲：下一页
         if range_end > last {
             self.ensure_page_data_loaded(range_end, scale, rem_px, cx);
+        }
+        // 缓冲：上一页
+        if first > 0 {
+            self.ensure_page_data_loaded(first - 1, scale, rem_px, cx);
         }
     }
 
@@ -344,6 +404,11 @@ impl PdfReaderView {
         }
         self.visible_page_first = first;
         self.visible_page_last = last;
+        let keep_start = first.saturating_sub(1);
+        let keep_end = (last + 1).min(self.total_pages.saturating_sub(1));
+        self.pdf_service.send_activate_document();
+        self.pdf_service
+            .send_prune_pages(first, last, keep_start, keep_end);
         self.evict_distant_pages(first, last, window);
         self.schedule_page_renders(first, last, cx);
         self.zoom_changed = false;

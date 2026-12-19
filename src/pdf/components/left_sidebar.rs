@@ -458,6 +458,10 @@ impl PdfReaderView {
         self.visible_thumb_first = first;
         self.visible_thumb_last = last;
         if schedule {
+            let keep_start = first.saturating_sub(1);
+            let keep_end = (last + 1).min(self.total_pages.saturating_sub(1));
+            self.pdf_service
+                .send_prune_thumbs(first, last, keep_start, keep_end);
             self.schedule_thumbnail_renders(first, last, cx);
         }
 

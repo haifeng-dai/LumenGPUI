@@ -16,7 +16,8 @@ database = { path = "crates/database" }
 services = { path = "crates/services" }
 parser = { path = "crates/parser" }
 i18n = { path = "crates/i18n" }
-pdf_translation = { path = "crates/pdf_translation" }
+pdf_service = { path = "crates/pdf_service" }
+translate = { path = "crates/translate" }
 ai = { path = "crates/ai" }
 file = { path = "crates/file" }
 components = { path = "crates/components" }
@@ -77,6 +78,34 @@ parser = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2"
+
+# 仅加速开发模式下 PDF SVG 解析与光栅化，业务 crate 仍保持 opt-level = 0
+[profile.dev.package.resvg]
+opt-level = 3
+
+[profile.dev.package.usvg]
+opt-level = 3
+
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+
+[profile.dev.package.hayro-svg]
+opt-level = 3
+
+[profile.dev.package.hayro-interpret]
+opt-level = 3
+
+[profile.dev.package.hayro-syntax]
+opt-level = 3
+
+[profile.dev.package.hayro-font]
+opt-level = 3
+
+[profile.dev.package.pdf_service]
+opt-level = 3
 
 [profile.release]
 opt-level = 3
