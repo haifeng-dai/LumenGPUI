@@ -644,7 +644,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::NoNotes => "Нет заметок",
         I18nKey::CopyAsImage => "Копировать как изображение",
         I18nKey::PdfEngineError => "Ошибка движка рендеринга PDF",
-        I18nKey::CloseWindow => "Закрыть окно",
         I18nKey::TranslationNotImplemented => "Перевод не реализован",
         I18nKey::CreatePip => "Новая PiP",
         I18nKey::DeletePage => "Удалить страницу",

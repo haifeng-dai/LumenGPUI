@@ -576,7 +576,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::NoNotes => "暂无笔记",
         I18nKey::CopyAsImage => "复制为图片",
         I18nKey::PdfEngineError => "PDF 渲染引擎出错",
-        I18nKey::CloseWindow => "关闭此窗口",
         I18nKey::TranslationNotImplemented => "翻译功能未实现",
         I18nKey::CreatePip => "新建画中画",
         I18nKey::DeletePage => "删除页面",

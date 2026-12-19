@@ -207,10 +207,10 @@ impl Render for PdfReaderView {
                         )
                         .child(
                             Button::new("close_error")
-                                .label(i18n::t(I18nKey::CloseWindow, self.language))
-                                .on_click(|_, window: &mut Window, _| {
-                                    window.remove_window();
-                                }),
+                                .label(i18n::t(I18nKey::Close, self.language))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(super::PdfReaderEvent::CloseRequested);
+                                })),
                         ),
                 )
                 .into_any_element();

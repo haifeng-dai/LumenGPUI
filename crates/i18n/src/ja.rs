@@ -634,7 +634,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::NoNotes => "メモはありません",
         I18nKey::CopyAsImage => "画像としてコピー",
         I18nKey::PdfEngineError => "PDF レンダリングエンジンエラー",
-        I18nKey::CloseWindow => "ウィンドウを閉じる",
         I18nKey::TranslationNotImplemented => "翻訳機能は未実装です",
         I18nKey::CreatePip => "新規PiP",
         I18nKey::DeletePage => "ページを削除",

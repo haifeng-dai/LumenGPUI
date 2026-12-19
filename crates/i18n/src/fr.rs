@@ -653,7 +653,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::NoNotes => "Aucune note",
         I18nKey::CopyAsImage => "Copier en tant qu'image",
         I18nKey::PdfEngineError => "Erreur du moteur de rendu PDF",
-        I18nKey::CloseWindow => "Fermer la fenêtre",
         I18nKey::TranslationNotImplemented => "Traduction non implémentée",
         I18nKey::CreatePip => "Nouveau PiP",
         I18nKey::DeletePage => "Supprimer la page",

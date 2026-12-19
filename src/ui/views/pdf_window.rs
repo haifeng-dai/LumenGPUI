@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use crate::pdf::PdfReaderView;
+use crate::pdf::{PdfReaderEvent, PdfReaderView};
 use crate::ui::views::main_window::{AppPdfDelegate, MainWindow};
 
 /// 最多同时驻留内存的已加载 PDF 标签页数（含当前激活标签），对齐 NSH `MAX_OPEN_DOCUMENTS`。
@@ -183,6 +183,17 @@ impl PdfWindowController {
                 view.init_workers(response_rx, cx);
                 view
             });
+
+            let doc_id_for_close = doc_id.clone();
+            cx.subscribe(
+                &view,
+                move |this, _, event: &PdfReaderEvent, cx| match event {
+                    PdfReaderEvent::CloseRequested => {
+                        this.pdf_tabs.close_pdf_tab(&doc_id_for_close, cx);
+                    }
+                },
+            )
+            .detach();
 
             self.open_pdf_tabs.insert(doc_id, Some(view));
         }

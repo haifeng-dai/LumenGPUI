@@ -60,7 +60,7 @@ pub struct MainWindow {
     /// 是否有活动的弹出窗口（设置、对比等）
     active_popup_count: u32,
     /// 主窗口内嵌 PDF 标签页管理器
-    pdf_tabs: super::pdf_window::PdfWindowController,
+    pub(crate) pdf_tabs: super::pdf_window::PdfWindowController,
     /// 标签选择器 (Entity, Position)
     tag_selector: Option<(Entity<TagSelector>, Point<Pixels>)>,
     /// 待处理的导入队列 (用于批量 BibTeX 导入)

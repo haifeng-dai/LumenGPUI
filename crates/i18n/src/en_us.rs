@@ -643,7 +643,6 @@ pub fn translate(key: I18nKey) -> &'static str {
         I18nKey::NoNotes => "No notes yet",
         I18nKey::CopyAsImage => "Copy as Image",
         I18nKey::PdfEngineError => "PDF Render Engine Error",
-        I18nKey::CloseWindow => "Close Window",
         I18nKey::TranslationNotImplemented => "Translation not implemented",
         I18nKey::CreatePip => "New PiP",
         I18nKey::DeletePage => "Delete Page",

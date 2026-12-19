@@ -32,6 +32,12 @@ struct PdfNavigationLocation {
     offset_y: f32,
 }
 
+pub enum PdfReaderEvent {
+    CloseRequested,
+}
+
+impl gpui::EventEmitter<PdfReaderEvent> for PdfReaderView {}
+
 pub struct PdfReaderView {
     pub(crate) pdf_service: Arc<PdfService>,
     pub(crate) delegate: Option<Arc<dyn PdfReaderDelegate>>,

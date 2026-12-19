@@ -1,4 +1,4 @@
-use crate::pdf::PdfReaderView;
+use crate::pdf::{PdfReaderEvent, PdfReaderView};
 use components::{add_drag_behavior, make_window_controls};
 use gpui::prelude::*;
 use gpui::{Context, Entity, FocusHandle, Focusable, SharedString, Window, div, rems};
@@ -21,6 +21,7 @@ impl PdfPreviewWindow {
         literature: Arc<Literature>,
         attachment_id: String,
         path: PathBuf,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let title = literature
@@ -55,6 +56,17 @@ impl PdfPreviewWindow {
                     reader.init_workers(response_rx, cx);
                     reader
                 });
+
+                cx.subscribe_in(
+                    &reader,
+                    window,
+                    |_, _, event: &PdfReaderEvent, window, _| match event {
+                        PdfReaderEvent::CloseRequested => {
+                            window.remove_window();
+                        }
+                    },
+                )
+                .detach();
 
                 (Some(reader), None)
             }

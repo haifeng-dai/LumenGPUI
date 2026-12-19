@@ -111,6 +111,7 @@ impl super::super::MainWindow {
                                             literature,
                                             attachment_id,
                                             path,
+                                            window,
                                             cx,
                                         )
                                     });

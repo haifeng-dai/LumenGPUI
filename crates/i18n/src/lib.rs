@@ -668,7 +668,6 @@ pub enum I18nKey {
     NoNotes,
     CopyAsImage,
     PdfEngineError,
-    CloseWindow,
     TranslationNotImplemented,
     CreatePip,
     DeletePage,
