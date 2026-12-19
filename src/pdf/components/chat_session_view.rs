@@ -128,11 +128,7 @@ impl ChatSessionView {
                 let mut cx = cx.clone();
                 async move {
                     match delegate
-                        .chat_stream(
-                            session_id.clone(),
-                            messages_for_ai.clone(),
-                            system_prompt.clone(),
-                        )
+                        .chat_stream(session_id.clone(), messages_for_ai, system_prompt)
                         .await
                     {
                         Ok(mut rx) => {

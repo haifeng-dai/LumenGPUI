@@ -54,24 +54,22 @@ impl LiteratureItemViewModel {
         fallback_color: Hsla,
     ) -> Vec<LiteratureItemViewModel> {
         // Pre-compute tag color map once
-        let tag_color_map: HashMap<String, Hsla> = tags
+        let tag_color_map: HashMap<&str, Hsla> = tags
             .iter()
             .map(|(tag, _)| {
                 let color = Self::parse_hex_color(&tag.color, fallback_color);
-                (tag.name.clone(), color)
+                (tag.name.as_str(), color)
             })
             .collect();
 
-        // Build a lookup map for quick literature access
-        let lit_map: HashMap<&str, Arc<Literature>> = literatures
-            .iter()
-            .map(|l| (l.id.as_str(), l.clone()))
-            .collect();
+        // Build a lookup map for quick literature access (borrowed &Arc, clone only visible items)
+        let lit_map: HashMap<&str, &Arc<Literature>> =
+            literatures.iter().map(|l| (l.id.as_str(), l)).collect();
 
         visible_literatures
             .iter()
             .filter_map(|lit_id| {
-                let literature = lit_map.get(lit_id.as_str())?.clone();
+                let literature = (*lit_map.get(lit_id.as_str())?).clone();
                 let is_selected = selected_ids.contains(&literature.id);
 
                 // Pre-compute tag colors for this literature
@@ -80,7 +78,7 @@ impl LiteratureItemViewModel {
                     .iter()
                     .map(|tag_name| {
                         let color = tag_color_map
-                            .get(tag_name)
+                            .get(tag_name.as_str())
                             .copied()
                             .unwrap_or(fallback_color);
                         (tag_name.clone(), color)
@@ -107,12 +105,11 @@ impl LiteratureItemViewModel {
                 let journal = literature
                     .publication
                     .as_ref()
-                    .map(|p| p.name.clone())
-                    .unwrap_or_default();
-                let year = literature.year.map(|y| y.to_string()).unwrap_or_default();
-                let volume = literature.volume.clone().unwrap_or_default();
-                let issue = literature.issue.clone().unwrap_or_default();
-                let pages = literature.pages.clone().unwrap_or_default();
+                    .map(|p| p.name.as_str())
+                    .unwrap_or("");
+                let volume = literature.volume.as_deref().unwrap_or("");
+                let issue = literature.issue.as_deref().unwrap_or("");
+                let pages = literature.pages.as_deref().unwrap_or("");
 
                 let mut meta_parts = Vec::new();
                 if !volume.is_empty() {
@@ -126,12 +123,12 @@ impl LiteratureItemViewModel {
                 }
                 let meta_line = meta_parts.join(" | ");
 
-                let mut meta_text_parts = Vec::new();
-                if !year.is_empty() {
-                    meta_text_parts.push(year);
+                let mut meta_text_parts: Vec<String> = Vec::new();
+                if let Some(year) = literature.year {
+                    meta_text_parts.push(year.to_string());
                 }
                 if !journal.is_empty() {
-                    meta_text_parts.push(journal);
+                    meta_text_parts.push(journal.to_owned());
                 }
                 meta_text_parts.push(type_name.to_string());
                 if !meta_line.is_empty() {
@@ -190,7 +187,7 @@ pub struct LiteratureListView {
 impl LiteratureListView {
     /// 创建新的文献列表视图
     pub fn new(app: Arc<MainApp>, data_store: Entity<DataStore>, cx: &mut Context<Self>) -> Self {
-        let (visible_literatures, _selected_ids, view_models) = {
+        let (visible_literatures, view_models) = {
             let ds = data_store.read(cx);
             let ui = cx.global::<UiState>();
             let visible: Vec<String> = get_folder_literatures(
@@ -204,17 +201,16 @@ impl LiteratureListView {
             .iter()
             .map(|lit| lit.id.clone())
             .collect();
-            let sel = ui.selected_literature_ids.clone();
             let lang = app.current_language();
             let vms = LiteratureItemViewModel::build_all(
                 &ds.literatures,
                 &ds.tags,
                 lang,
                 &visible,
-                &sel,
+                &ui.selected_literature_ids,
                 cx.theme().muted_foreground,
             );
-            (visible, sel, vms)
+            (visible, vms)
         };
         let len = visible_literatures.len();
         debug!("文献列表: 初始化 ({} 篇可见)", len);
@@ -627,7 +623,7 @@ impl LiteratureListView {
                     );
                 }
 
-                let id = lit_id.to_string();
+                let id = literature.id.clone();
                 let view_click = view.clone();
                 let focus_handle_click = focus_handle.clone();
                 card.on_click(move |event, window, app| {

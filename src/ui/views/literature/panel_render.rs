@@ -41,7 +41,7 @@ impl Render for LiteraturePanel {
         };
         let (folders, mut tags) = {
             let ds = self.data_store.read(cx);
-            let mut tag_counts = std::collections::HashMap::<String, usize>::new();
+            let mut tag_counts = std::collections::HashMap::<&str, usize>::new();
             let folder_literatures = services::query::data::get_folder_literatures(
                 &ds.literatures,
                 &ds.tags,
@@ -52,13 +52,17 @@ impl Render for LiteraturePanel {
             );
             for literature in folder_literatures {
                 for name in &literature.tags {
-                    *tag_counts.entry(name.clone()).or_default() += 1;
+                    *tag_counts.entry(name.as_str()).or_default() += 1;
                 }
             }
             let tags: Vec<(Arc<models::Tag>, usize)> = ds
                 .tags
                 .iter()
-                .filter_map(|(tag, _)| tag_counts.get(&tag.name).map(|count| (tag.clone(), *count)))
+                .filter_map(|(tag, _)| {
+                    tag_counts
+                        .get(tag.name.as_str())
+                        .map(|count| (tag.clone(), *count))
+                })
                 .collect();
             (ds.folders.clone(), tags)
         };
@@ -173,7 +177,7 @@ impl Render for LiteraturePanel {
                             }),
                             text: t(I18nKey::AllLiterature, lang).to_string(),
                             count: all_count.to_string(),
-                            is_selected: selected_folder_id.as_ref() == Some(&models::ids::FOLDER_ALL.to_string()),
+                            is_selected: selected_folder_id.as_deref() == Some(models::ids::FOLDER_ALL),
                             id: models::ids::FOLDER_ALL.to_string(),
                             theme: theme.clone(),
                         },
@@ -189,8 +193,7 @@ impl Render for LiteraturePanel {
                             }),
                             text: t(I18nKey::Uncategorized, lang).to_string(),
                             count: uncategorized_count.to_string(),
-                            is_selected: selected_folder_id.as_ref()
-                                == Some(&models::ids::FOLDER_UNCATEGORIZED.to_string()),
+                            is_selected: selected_folder_id.as_deref() == Some(models::ids::FOLDER_UNCATEGORIZED),
                             id: models::ids::FOLDER_UNCATEGORIZED.to_string(),
                             theme: theme.clone(),
                         },
@@ -206,7 +209,7 @@ impl Render for LiteraturePanel {
                             }),
                             text: t(I18nKey::Trash, lang).to_string(),
                             count: trash_count.to_string(),
-                            is_selected: selected_folder_id.as_ref() == Some(&models::ids::FOLDER_TRASH.to_string()),
+                            is_selected: selected_folder_id.as_deref() == Some(models::ids::FOLDER_TRASH),
                             id: models::ids::FOLDER_TRASH.to_string(),
                             theme: theme.clone(),
                         },
@@ -293,8 +296,8 @@ impl Render for LiteraturePanel {
                                         let theme = cx.theme().clone();
                                         for ix in visible_range {
                                             let entry = &entries_clone[ix];
-                                            let is_selected = selected_id.as_ref()
-                                                == Some(&entry.folder.id);
+                                            let is_selected =
+                                                selected_id.as_deref() == Some(entry.folder.id.as_str());
                                             let is_renaming = this
                                                 .renaming
                                                 .as_ref()
@@ -875,7 +878,7 @@ impl Render for LiteraturePanel {
                                                         .child(muted_input(input_state, &theme))
                                                         .into_any_element();
                                             }
-                                            self.render_tag_item(tag, selected_tag_id.as_ref(), &theme, cx).into_any_element()
+                                            self.render_tag_item(tag, selected_tag_id.as_deref(), &theme, cx).into_any_element()
                                         }))
                                 )
                     )

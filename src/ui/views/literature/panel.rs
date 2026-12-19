@@ -381,11 +381,11 @@ impl LiteraturePanel {
     pub(crate) fn render_tag_item(
         &self,
         tag: &Tag,
-        selected_id: Option<&String>,
+        selected_id: Option<&str>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let is_selected = selected_id == Some(&tag.id);
+        let is_selected = selected_id == Some(tag.id.as_str());
         let tag_id = tag.id.clone();
         let tag_id_right = tag.id.clone();
 

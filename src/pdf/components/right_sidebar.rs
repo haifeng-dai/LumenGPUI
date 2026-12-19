@@ -142,19 +142,19 @@ impl PdfReaderView {
         let theme_muted_foreground = theme.muted_foreground;
         let result = &self.translation_result;
 
-        let original_text = result
-            .as_ref()
-            .map(|r| r.original.clone())
-            .unwrap_or_default();
-        let original_for_copy = original_text.clone();
+        let original_text = result.as_ref().map(|r| r.original.as_str()).unwrap_or("");
         let is_placeholder = original_text.is_empty();
         let original_display: gpui::SharedString = if is_placeholder {
             i18n::t(I18nKey::SelectTextToTranslate, self.language).into()
         } else {
-            original_text.into()
+            original_text.to_owned().into()
         };
-
-        let translated_text = result.as_ref().and_then(|r| r.translated.clone());
+        let original_for_copy = if is_placeholder {
+            None
+        } else {
+            Some(original_text.to_owned())
+        };
+        let translated_text = result.as_ref().and_then(|r| r.translated.as_deref());
 
         v_flex()
             .w_full()
@@ -247,7 +247,7 @@ impl PdfReaderView {
                                             }
                                         }
                                     ))
-                                    .when(!original_for_copy.is_empty(), |this| {
+                                    .when_some(original_for_copy, |this, original_for_copy| {
                                         this.child(
                                             Button::new("append-translation-toggle")
                                                 .ghost()
@@ -380,7 +380,8 @@ impl PdfReaderView {
                                                 cx.notify();
                                             })),
                                     )
-                                    .when_some(self.translation_result.clone(), |this, res| {
+                                    .when_some(result.as_ref().map(|r| r.original.as_str()), |this, orig| {
+                                        let orig = orig.to_owned();
                                         this.child(
                                             Button::new("retry-translation")
                                                 .ghost()
@@ -389,14 +390,15 @@ impl PdfReaderView {
                                                 .w(rems(1.5))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.translate_text(
-                                                        res.original.clone(),
+                                                        orig.clone(),
                                                         true,
                                                         cx,
                                                     );
                                                 })),
                                         )
                                     })
-                                    .when_some(translated_text.clone(), |this, text| {
+                                    .when_some(translated_text, |this, text| {
+                                        let text = text.to_owned();
                                         let copied_result = self.copied_translation_result;
                                         this.child(
                                             Button::new("copy-translated")
@@ -962,15 +964,15 @@ impl PdfReaderView {
 
         let content: gpui::AnyElement = if self.chat_creating {
             self.render_chat_create_form(window, cx).into_any_element()
-        } else if let Some(session_id) = &self.active_chat_session_id.clone() {
+        } else if let Some(session_id) = self.active_chat_session_id.clone() {
             if self.chat_session_view.is_none()
                 && let Some(delegate) = &self.delegate
             {
-                let messages = delegate.list_chat_messages(session_id);
+                let messages = delegate.list_chat_messages(&session_id);
                 let session = self
                     .chat_sessions
                     .iter()
-                    .find(|s| s.id == *session_id)
+                    .find(|s| s.id == session_id)
                     .cloned();
                 if let Some(s) = session {
                     let parent_handle = cx.entity().downgrade();
@@ -978,9 +980,9 @@ impl PdfReaderView {
                         ChatSessionView::new(
                             self.delegate.clone(),
                             self.language,
-                            session_id.clone(),
-                            s.title.clone(),
-                            s.system_prompt.clone(),
+                            session_id,
+                            s.title,
+                            s.system_prompt,
                             messages,
                             parent_handle,
                             cx,

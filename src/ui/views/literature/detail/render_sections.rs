@@ -21,11 +21,12 @@ impl super::LiteratureDetailView {
         theme: &Theme,
         lang: Language,
     ) -> impl IntoElement {
-        let folder_paths = buffer.folder_paths.clone();
-        let list: Vec<Vec<String>> = if folder_paths.is_empty() {
-            vec![vec![t(I18nKey::Uncategorized, lang).to_string()]]
+        let default_path;
+        let list: Vec<&[String]> = if buffer.folder_paths.is_empty() {
+            default_path = [t(I18nKey::Uncategorized, lang).to_string()];
+            vec![&default_path[..]]
         } else {
-            folder_paths
+            buffer.folder_paths.iter().map(Vec::as_slice).collect()
         };
 
         v_flex()
@@ -49,10 +50,15 @@ impl super::LiteratureDetailView {
                             .items_center()
                             .gap_1()
                             .line_height(rems(0.9))
-                            .children(path.into_iter().enumerate().map(|(p_idx, name)| {
+                            .children(path.iter().enumerate().map(|(p_idx, name)| {
                                 h_flex()
                                     .items_center()
-                                    .child(div().text_xs().text_color(theme.foreground).child(name))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.foreground)
+                                            .child(name.clone()),
+                                    )
                                     .when(p_idx < path_len - 1, |this| {
                                         this.child(
                                             Icon::new(IconName::ChevronRight)
@@ -78,7 +84,7 @@ impl super::LiteratureDetailView {
         let app_selector = self.app.clone();
         let lang = self.app.current_language();
 
-        let mut tags = buffer.tags.clone();
+        let mut tags: Vec<&_> = buffer.tags.iter().collect();
         tags.sort_by_key(|a| a.name.to_lowercase());
 
         v_flex()
@@ -314,8 +320,8 @@ impl super::LiteratureDetailView {
         let surface = surface(cx);
         let app = self.app.clone();
         let lit_id = buffer.literature.id.clone();
-        let references = buffer.references.clone();
-        let cited_by = buffer.cited_by.clone();
+        let references = &buffer.references;
+        let cited_by = &buffer.cited_by;
         let parent_view = self.parent_view.clone();
         let theme_clone = theme.clone();
         let lang = self.app.current_language();
