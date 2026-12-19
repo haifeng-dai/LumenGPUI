@@ -345,53 +345,45 @@ impl PdfReaderView {
         }
 
         let range_end = (last + 1).min(self.total_pages.saturating_sub(1));
-        let scale = self.render_zoom * self.window_scale_factor * 1.2;
         let rem_px = self.last_rem_size;
 
         // 视区内的页面先发（上到下），再优先预取下一页，最后预取上一页
         for page in first..=last.min(self.total_pages.saturating_sub(1)) {
-            self.ensure_page_data_loaded(page, scale, rem_px, cx);
+            self.ensure_page_data_loaded(page, rem_px, cx);
         }
         // 缓冲：下一页
         if range_end > last {
-            self.ensure_page_data_loaded(range_end, scale, rem_px, cx);
+            self.ensure_page_data_loaded(range_end, rem_px, cx);
         }
         // 缓冲：上一页
         if first > 0 {
-            self.ensure_page_data_loaded(first - 1, scale, rem_px, cx);
+            self.ensure_page_data_loaded(first - 1, rem_px, cx);
         }
     }
 
-    /// 对单个页面：若图像/文本/链接缺失则发送对应请求。
-    fn ensure_page_data_loaded(
-        &mut self,
-        page: usize,
-        scale: f32,
-        rem_px: f32,
-        cx: &mut Context<Self>,
-    ) {
+    /// 对单个页面：若图像/文本/链接缺失，或放大跨越更大的 √2 桶（对齐 NSH：只升不降、原地替换），则调度请求。
+    fn ensure_page_data_loaded(&mut self, page: usize, rem_px: f32, cx: &mut Context<Self>) {
         let page_u16 = page as u16;
-
-        // 图像：无图或缩放刚变 → 若已有 ParsedSvg 则直接后台重新光栅化，否则向 Worker 请求 SVG
-        if (self.page_images[page].is_none() || self.zoom_changed)
-            && !self.page_render_requests_pending.contains(&page_u16)
-        {
-            self.page_render_requests_pending.insert(page_u16);
-            if let Some(parsed) = self.page_parsed_svgs.get(page).and_then(|p| p.clone()) {
-                self.rasterize_parsed_page(page_u16, parsed, cx);
-            } else {
-                let _ = scale;
-                self.pdf_service.send_render(page_u16);
-            }
-        }
-
-        // 文本
         let (display_w, display_h) = super::super::helpers::page_display_size(
             &self.page_sizes,
             page,
             self.zoom_level,
             rem_px,
         );
+        let target_bucket = helpers::svg_bucket_px(display_w.max(display_h) * self.window_scale_factor);
+        let current_longest = helpers::image_longest_side(self.page_images[page].as_ref());
+        let needs_raster = self.page_images[page].is_none()
+            || (self.zoom_changed && target_bucket > current_longest);
+
+        if needs_raster && !self.page_render_requests_pending.contains(&page_u16) {
+            self.page_render_requests_pending.insert(page_u16);
+            if let Some(parsed) = self.page_parsed_svgs.get(page).and_then(|p| p.clone()) {
+                self.rasterize_parsed_page(page_u16, parsed, cx);
+            } else {
+                self.pdf_service.send_render(page_u16);
+            }
+        }
+
         self.load_page_text_with_size(page_u16, display_w, cx);
         self.load_page_links_with_size(page_u16, display_w, display_h, cx);
     }
