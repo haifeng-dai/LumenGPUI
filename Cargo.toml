@@ -26,18 +26,11 @@ anyhow = "1.0.100"
 chrono = "0.4"
 fontdb = "0.23"
 futures-util = "0.3"
-gpui = { package = "gpui-fast", version = "0.1.23" }
-gpui-base = { version = "1.0", default-features = false, features = [
-    "gpui-fast",
-] }
-gpui-component = { version = "1.0", default-features = false, features = [
-    "gpui-fast",
-] }
-gpui-kit-assets = { version = "1.0", default-features = false, features = [
-    "gpui-fast",
-    "bundled",
-] }
-gpui_platform = { package = "gpui-fast-platform", version = "0.1.23", features = [
+gpui = "=0.3.0"
+gpui-base = "1.0"
+gpui-component = "1.0"
+gpui-kit-assets = "1.0"
+gpui_platform = { version = "=0.3.0", features = [
     "font-kit",
     "wayland",
     "x11",
