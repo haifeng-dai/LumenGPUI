@@ -906,7 +906,7 @@ impl PdfReaderView {
 
                                 // 选中时在首尾字符块绘制文字扩选把手 (TextStart & TextEnd)
                                 let ann_id = ann.id.clone();
-                                let handle_color = color.opacity(0.85);
+                                let handle_color = gpui::black();
 
                                 // 1. 起始位置把手
                                 if let Some(first_block) = blocks.first() {
@@ -951,7 +951,7 @@ impl PdfReaderView {
                                                     .bg(handle_color)
                                                     .rounded_full()
                                                     .border_2()
-                                                    .border_color(cx.theme().border)
+                                                    .border_color(handle_color)
                                             )
                                             .child(
                                                 div()
@@ -1009,7 +1009,7 @@ impl PdfReaderView {
                                                     .bg(handle_color)
                                                     .rounded_full()
                                                     .border_2()
-                                                    .border_color(cx.theme().border)
+                                                    .border_color(handle_color)
                                             )
                                             .child(
                                                 div()
