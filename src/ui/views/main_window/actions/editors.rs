@@ -334,7 +334,7 @@ impl super::super::MainWindow {
         let this_weak = cx.entity().downgrade();
         let size = size(px(600.0), px(700.0));
 
-        self.open_modal_window(size, cx, move |window, cx| {
+        self.open_modal_window(size, false, cx, move |window, cx| {
             debug!("EDITOR: open_modal_window 回调执行，创建 LiteratureEditor");
             LiteratureEditor::new(app, lit, window, cx, move |result, window, cx| {
                 debug!("EDITOR: 编辑器回调触发 (result={})", result.is_some());

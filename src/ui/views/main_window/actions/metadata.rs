@@ -65,7 +65,7 @@ impl super::super::MainWindow {
         let on_select = Arc::new(on_select);
         let size = size(px(660.0), px(580.0));
 
-        self.open_modal_window(size, cx, move |_window, _cx| {
+        self.open_modal_window(size, false, cx, move |_window, _cx| {
             MetadataSelector::new(app, candidates, move |result, window, cx| {
                 if let Some(lit) = result
                     && let Some(this) = this_weak.upgrade()

@@ -12,7 +12,7 @@ impl super::super::MainWindow {
         let app = self.app.clone();
         let size = size(px(850.0), px(600.0));
 
-        self.open_modal_window(size, cx, move |window, cx| {
+        self.open_modal_window(size, true, cx, move |window, cx| {
             SettingsWindow::new(app, window, cx, target_tab)
         });
     }
@@ -20,6 +20,7 @@ impl super::super::MainWindow {
     pub(crate) fn open_modal_window<V: Render>(
         &mut self,
         size: Size<Pixels>,
+        client_decorations: bool,
         cx: &mut Context<Self>,
         build_view: impl FnOnce(&mut Window, &mut Context<V>) -> V + Send + 'static,
     ) {
@@ -49,6 +50,9 @@ impl super::super::MainWindow {
                 is_resizable: false,
                 is_minimizable: false,
                 app_owns_titlebar_drag: true,
+                #[cfg(target_os = "linux")]
+                window_decorations: client_decorations
+                    .then_some(gpui::WindowDecorations::Client),
                 kind: WindowKind::Floating,
                 ..Default::default()
             },

@@ -27,10 +27,22 @@ chrono = "0.4"
 fontdb = "0.23"
 futures-util = "0.3"
 gpui = { package = "gpui-fast", version = "0.1.23" }
-gpui-base = { version = "1.0", default-features = false, features = ["gpui-fast"] }
-gpui-component = { version = "1.0", default-features = false, features = ["gpui-fast"] }
-gpui-kit-assets = { version = "1.0", default-features = false, features = ["gpui-fast", "bundled"] }
-gpui_platform = { package = "gpui-fast-platform", version = "0.1.23", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
+gpui-base = { version = "1.0", default-features = false, features = [
+    "gpui-fast",
+] }
+gpui-component = { version = "1.0", default-features = false, features = [
+    "gpui-fast",
+] }
+gpui-kit-assets = { version = "1.0", default-features = false, features = [
+    "gpui-fast",
+    "bundled",
+] }
+gpui_platform = { package = "gpui-fast-platform", version = "0.1.23", features = [
+    "font-kit",
+    "wayland",
+    "x11",
+    "runtime_shaders",
+] }
 log = "0.4.29"
 mitex = "=0.2.4"
 quick-xml = "0.42"
@@ -126,7 +138,7 @@ strip = true
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winresource = "0.1"
 
-# objc 0.2 的 msg_send! 宏会展开出 #[cfg(feature = "cargo-clippy")]，Rust 1.80+ 对未声明 cfg 值报警告。
-# 声明该 feature 值为预期以消除误报（仅抑制 cargo-clippy，其它未知 cfg 仍正常告警）。
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }
+# 本地补丁：wgpu-hal 31.0.1 在未启用 VK_KHR_cooperative_matrix 实例扩展时
+# 仍调用 vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR，新版 NVIDIA 驱动返回空指针导致段错误。
+[patch.crates-io]
+wgpu-hal = { path = "patches/wgpu-hal" }

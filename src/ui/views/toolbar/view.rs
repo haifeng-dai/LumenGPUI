@@ -1,15 +1,12 @@
 use crate::app_state::data::DataStore;
 use crate::ui::{components::FetchMode, views::main_window::Cancel};
 use components::IconName;
-use components::add_drag_behavior;
 use gpui::{
-    AppContext, DismissEvent, Entity, EventEmitter, MouseButton, Pixels, Window, WindowControlArea,
-    div, prelude::*, rems,
+    AppContext, DismissEvent, Entity, EventEmitter, MouseButton, Pixels, Window, div, prelude::*,
+    rems,
 };
-#[cfg(not(windows))]
-use gpui_component::InteractiveElementExt;
 use gpui_component::{
-    ActiveTheme, Selectable, Sizable,
+    ActiveTheme, Selectable,
     button::{Button, ButtonVariants},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -37,8 +34,6 @@ pub enum ToolbarEvent {
     SortChanged(SortField, SortOrder),
     /// 订阅文章排序方式改变
     FeedSortChanged(FeedSortField, SortOrder),
-    /// 打开设置
-    OpenSettings,
     /// 打开添加订阅对话框（订阅视图下的加号按钮，与右键菜单行为一致）
     AddSubscription,
 }
@@ -416,7 +411,7 @@ impl ToolbarView {
     }
 
     /// 工具栏横条（不含下拉菜单）
-    pub fn render_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub fn render_bar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (view_mode, has_selected_id) = {
             let ui = cx.global::<crate::app_state::ui::UiState>();
             let has_selected_id = if ui.view_mode == AppViewMode::Library {
@@ -462,12 +457,7 @@ impl ToolbarView {
                                 ),
                         ),
                     )
-                    .child({
-                        let spacer = div().id("toolbar-spacer").flex_grow(1.0).h_full();
-                        #[cfg(not(windows))]
-                        let spacer = spacer.on_double_click(|_, window, _| window.zoom_window());
-                        add_drag_behavior(spacer, window, cx)
-                    })
+                    .child(div().id("toolbar-spacer").flex_grow(1.0).h_full())
                     .child(
                         h_flex()
                             .gap_2()
@@ -523,146 +513,6 @@ impl ToolbarView {
                                         }
                                     })),
                             )
-                            .child(
-                                Button::new("open-settings")
-                                    .icon(IconName::Settings)
-                                    .ghost()
-                                    .h(rems(1.5))
-                                    .w(rems(1.5))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.emit(ToolbarEvent::OpenSettings);
-                                    })),
-                            )
-                            // 窗口控件（详情栏关闭时显示，macOS 使用原生红绿灯）
-                            .when(!has_selected_id && cfg!(not(target_os = "macos")), |this| {
-                                let theme = cx.theme().clone();
-                                this.child(
-                                    h_flex()
-                                        .gap_0()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .id("win-minimize")
-                                                .flex()
-                                                .w(rems(1.5))
-                                                .h(rems(1.5))
-                                                .flex_shrink_0()
-                                                .justify_center()
-                                                .items_center()
-                                                .text_color(theme.foreground)
-                                                .hover(|style| {
-                                                    style
-                                                        .bg(theme.secondary_hover)
-                                                        .text_color(theme.secondary_foreground)
-                                                })
-                                                .when(cfg!(windows), |this| {
-                                                    this.window_control_area(WindowControlArea::Min)
-                                                })
-                                                .when(cfg!(not(windows)), |this| {
-                                                    this.on_mouse_down(
-                                                        MouseButton::Left,
-                                                        |_, window, cx| {
-                                                            if cfg!(target_os = "linux") {
-                                                                window.prevent_default();
-                                                            }
-                                                            cx.stop_propagation();
-                                                        },
-                                                    )
-                                                    .on_click(|_, window, _| {
-                                                        window.minimize_window()
-                                                    })
-                                                })
-                                                .child(
-                                                    gpui_component::Icon::new(
-                                                        gpui_component::IconName::WindowMinimize,
-                                                    )
-                                                    .small(),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("win-maximize")
-                                                .flex()
-                                                .w(rems(1.5))
-                                                .h(rems(1.5))
-                                                .flex_shrink_0()
-                                                .justify_center()
-                                                .items_center()
-                                                .text_color(theme.foreground)
-                                                .hover(|style| {
-                                                    style
-                                                        .bg(theme.secondary_hover)
-                                                        .text_color(theme.secondary_foreground)
-                                                })
-                                                .when(cfg!(windows), |this| {
-                                                    this.window_control_area(WindowControlArea::Max)
-                                                })
-                                                .when(cfg!(not(windows)), |this| {
-                                                    this.on_mouse_down(
-                                                        MouseButton::Left,
-                                                        |_, window, cx| {
-                                                            if cfg!(target_os = "linux") {
-                                                                window.prevent_default();
-                                                            }
-                                                            cx.stop_propagation();
-                                                        },
-                                                    )
-                                                    .on_click(|_, window, _| window.zoom_window())
-                                                })
-                                                .child(
-                                                    gpui_component::Icon::new(
-                                                        if window.is_maximized() {
-                                                            gpui_component::IconName::WindowRestore
-                                                        } else {
-                                                            gpui_component::IconName::WindowMaximize
-                                                        },
-                                                    )
-                                                    .small(),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("win-close")
-                                                .flex()
-                                                .w(rems(1.5))
-                                                .h(rems(1.5))
-                                                .flex_shrink_0()
-                                                .justify_center()
-                                                .items_center()
-                                                .hover(|style| {
-                                                    style
-                                                        .bg(theme.danger)
-                                                        .text_color(theme.danger_foreground)
-                                                })
-                                                .when(cfg!(windows), |this| {
-                                                    this.window_control_area(
-                                                        WindowControlArea::Close,
-                                                    )
-                                                })
-                                                .when(cfg!(not(windows)), |this| {
-                                                    this.on_mouse_down(
-                                                        MouseButton::Left,
-                                                        |_, window, cx| {
-                                                            if cfg!(target_os = "linux") {
-                                                                window.prevent_default();
-                                                            }
-                                                            cx.stop_propagation();
-                                                        },
-                                                    )
-                                                    .on_click(|_, window, _| window.remove_window())
-                                                })
-                                                .child(
-                                                    gpui_component::Icon::new(
-                                                        gpui_component::IconName::WindowClose,
-                                                    )
-                                                    .small(),
-                                                ),
-                                        ),
-                                )
-                            })
                             .when(has_selected_id, |this| {
                                 this.child(
                                     Button::new("close-details-panel")

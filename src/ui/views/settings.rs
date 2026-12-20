@@ -8,8 +8,7 @@ mod sync;
 mod translation;
 
 use crate::app_state::config::ConfigStore;
-use components::IconName;
-use components::muted_input;
+use components::{IconName, make_window_controls, muted_input};
 use gpui::prelude::*;
 use gpui::{
     App, AppContext, AsyncApp, Entity, EntityInputHandler, PathPromptOptions, SharedString, Window,
@@ -507,6 +506,7 @@ impl gpui::Render for SettingsWindow {
 
         let settings = Settings::new("app-settings")
             .sidebar_width(sidebar_w)
+            .sidebar_size_range(sidebar_w..sidebar_w)
             .default_selected_index(gpui_component::setting::SelectIndex {
                 page_ix: default_ix,
                 group_ix: None,
@@ -515,25 +515,33 @@ impl gpui::Render for SettingsWindow {
 
         let content = div().size_full().child(settings);
 
-        // --- 沉浸式拖拽层（透明覆盖，不占布局空间）---
-        let drag_overlay = components::add_drag_behavior(
-            div()
-                .id("settings-drag-overlay")
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(40.0)),
-            window,
-            cx,
-        );
+        // --- 右侧顶部标题栏覆盖层：仅覆盖右侧内容区，避免遮挡左侧搜索框 ---
+        let right_title_bar = h_flex()
+            .id("settings-right-title-bar")
+            .absolute()
+            .top_0()
+            .right_0()
+            .left(sidebar_w)
+            .h(px(40.0))
+            .items_center()
+            .child(components::add_drag_behavior(
+                div()
+                    .id("settings-drag-area")
+                    .flex_grow(1.0)
+                    .h_full(),
+                window,
+                cx,
+            ))
+            .when(!cfg!(target_os = "macos"), |this| {
+                this.child(make_window_controls(window, cx))
+            });
 
         div()
             .relative()
             .size_full()
             .bg(theme.background)
             .child(content)
-            .child(drag_overlay)
+            .child(right_title_bar)
             .child(
                 h_flex()
                     .absolute()

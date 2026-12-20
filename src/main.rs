@@ -325,6 +325,8 @@ fn main() {
                     window_min_size: Some(size(px(min_width), px(min_height))),
                     titlebar: Some(TitleBar::title_bar_options()),
                     app_owns_titlebar_drag: true,
+                    #[cfg(target_os = "linux")]
+                    window_decorations: Some(gpui::WindowDecorations::Client),
                     app_id: Some("LumenGPUI".to_string()),
                     ..Default::default()
                 },

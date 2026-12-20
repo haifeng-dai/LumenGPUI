@@ -96,15 +96,6 @@ impl super::MainWindow {
                                 });
                             });
                         }
-                        ToolbarEvent::OpenSettings => {
-                            let _ = cx.update_window(window_handle, |_, _window, cx| {
-                                if let Some(this) = this_weak.upgrade() {
-                                    this.update(cx, |this, cx| {
-                                        this.open_settings_modal(cx, None);
-                                    });
-                                }
-                            });
-                        }
                         ToolbarEvent::AddSubscription => {
                             let _ = cx.update_window(window_handle, |_, window, cx| {
                                 if let Some(this) = this_weak.upgrade() {
