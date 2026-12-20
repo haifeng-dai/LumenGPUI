@@ -3,7 +3,9 @@
 use log::{error, info};
 use models::{Annotation, AnnotationColor, AnnotationKind};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 // Extract via an isolated temporary file so a failed export cannot truncate an
 // existing destination or the source document.
