@@ -24,6 +24,7 @@ components = { path = "crates/components" }
 latex = { path = "crates/latex" }
 anyhow = "1.0.100"
 chrono = "0.4"
+fontdb = "0.23"
 futures-util = "0.3"
 gpui = { package = "gpui-fast", version = "0.1.23" }
 gpui-base = { version = "1.0", default-features = false, features = ["gpui-fast"] }
@@ -31,13 +32,18 @@ gpui-component = { version = "1.0", default-features = false, features = ["gpui-
 gpui-kit-assets = { version = "1.0", default-features = false, features = ["gpui-fast", "bundled"] }
 gpui_platform = { package = "gpui-fast-platform", version = "0.1.23", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
 log = "0.4.29"
+mitex = "=0.2.4"
 quick-xml = "0.42"
 reqwest = { version = "0.13.1", default-features = false }
 rusqlite = { version = "0.41", features = ["bundled", "backup"] }
 serde = "1.0"
 serde_json = "1.0"
 sha2 = "0.11"
+thiserror = "2"
 tokio = "1.49.0"
+typst = "=0.14.2"
+typst-assets = { version = "=0.14.2", features = ["fonts"] }
+typst-svg = "=0.14.2"
 unicode-normalization = "0.1.25"
 urlencoding = "2.1.3"
 uuid = "1.0"

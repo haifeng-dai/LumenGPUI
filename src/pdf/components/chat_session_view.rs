@@ -1,6 +1,9 @@
 use crate::pdf::PdfReaderView;
 use crate::pdf::components::edit_chat_dialog::EditChatSessionDialog;
-use crate::pdf::components::streaming_bubble::{CHAT_BODY_FONT_SIZE, StreamingBubbleView};
+use crate::pdf::components::streaming_bubble::{
+    CHAT_BODY_FONT_SIZE, CHAT_REASONING_FONT_SIZE, StreamingBubbleView, chat_body_style,
+    chat_reasoning_style,
+};
 use components::{IconName, selector_fill};
 use gpui::prelude::*;
 use gpui::{
@@ -10,13 +13,11 @@ use gpui::{
 use gpui_component::Root;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_component::text::TextViewStyle;
 use gpui_component::{ActiveTheme, Disableable, Icon, h_flex, label::Label, v_flex};
 use i18n::{I18nKey, Language};
 use log::debug;
 use services::pdf::PdfReaderDelegate;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 pub struct ChatSessionView {
     delegate: Option<Arc<dyn PdfReaderDelegate>>,
@@ -26,8 +27,9 @@ pub struct ChatSessionView {
     system_prompt: String,
 
     chat_messages: Vec<models::chat::ChatMessage>,
+    messages_generation: u64,
     streaming_bubble_view: Option<gpui::Entity<StreamingBubbleView>>,
-    chat_reasoning_expanded: std::collections::HashSet<i64>,
+    chat_reasoning_expanded: std::collections::HashSet<String>,
     is_chat_streaming: bool,
     chat_input_state: Option<gpui::Entity<TextareaState>>,
     chat_input_sub: Option<gpui::Subscription>,
@@ -67,6 +69,7 @@ impl ChatSessionView {
             session_title,
             system_prompt,
             chat_messages: messages,
+            messages_generation: 0,
             streaming_bubble_view: None,
             chat_reasoning_expanded: std::collections::HashSet::new(),
             is_chat_streaming: false,
@@ -93,6 +96,14 @@ impl ChatSessionView {
         view
     }
 
+    fn message_view_key(&self, ix: usize, msg: &models::chat::ChatMessage) -> String {
+        if !msg.id.is_empty() {
+            msg.id.clone()
+        } else {
+            format!("local-{}-{ix}", self.messages_generation)
+        }
+    }
+
     fn reload_siblings(&mut self) {
         self.message_siblings.clear();
         if let Some(ref delegate) = self.delegate {
@@ -116,158 +127,177 @@ impl ChatSessionView {
         );
 
         let lang = self.language;
+        let expected_session_id = session_id.clone();
+        let captured_parent_id = self.chat_messages.last().map(|m| m.id.clone());
+        let was_at_end = self.list_state.is_scrolled_to_end().unwrap_or(true);
         let bubble = cx.new(|cx| StreamingBubbleView::new(lang, cx));
+        let expected_bubble_id = bubble.entity_id();
         self.streaming_bubble_view = Some(bubble.clone());
         self.is_chat_streaming = true;
-        self.list_state.reset(self.chat_messages.len() + 1);
+        // A normal send adds a user row and a bubble. After editing, reset()
+        // has already installed the user row, so only the bubble is missing.
+        let rows = self.list_state.item_count();
+        let history = self.chat_messages.len();
+        let start = rows.min(history);
+        self.list_state.splice(start..rows, history + 1 - start);
+        if was_at_end {
+            self.list_state.scroll_to_end();
+        }
         cx.notify();
 
         if let Some(ref delegate) = self.delegate.clone() {
             let delegate = delegate.clone();
-            cx.spawn(|this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
-                let mut cx = cx.clone();
-                async move {
-                    match delegate
-                        .chat_stream(session_id.clone(), messages_for_ai, system_prompt)
-                        .await
-                    {
-                        Ok(mut rx) => {
-                            let notify_interval = Duration::from_millis(50);
-                            let mut last_notify = Instant::now() - notify_interval;
-                            while let Some(chunk) = rx.recv().await {
-                                let now = Instant::now();
-                                let should_notify =
-                                    now.duration_since(last_notify) >= notify_interval;
-                                if should_notify {
-                                    bubble.update(&mut cx, |v, cx| match chunk {
-                                        models::chat::ChatResponseChunk::Content(ref text) => {
-                                            v.append_content(text, cx);
-                                        }
-                                        models::chat::ChatResponseChunk::Reasoning(ref text) => {
-                                            v.append_reasoning(text, cx);
-                                        }
-                                    });
-                                    last_notify = now;
-                                } else {
-                                    bubble.update(&mut cx, |v, _cx| match chunk {
-                                        models::chat::ChatResponseChunk::Content(ref text) => {
-                                            v.text.push_str(text);
-                                        }
-                                        models::chat::ChatResponseChunk::Reasoning(ref text) => {
-                                            v.reasoning.push_str(text);
-                                        }
+            cx.spawn(
+                move |this: gpui::WeakEntity<Self>, cx: &mut gpui::AsyncApp| {
+                    let mut cx = cx.clone();
+                    async move {
+                        match delegate
+                            .chat_stream(session_id.clone(), messages_for_ai, system_prompt)
+                            .await
+                        {
+                            Ok(mut rx) => {
+                                while let Some(chunk) = rx.recv().await {
+                                    bubble.update(&mut cx, |v, cx| {
+                                        v.ingest(&chunk, cx);
                                     });
                                 }
-                            }
-                            let _ = this.update(&mut cx, |this, cx| {
-                                let (msg, reasoning) =
-                                    if let Some(ref sv) = this.streaming_bubble_view {
-                                        sv.update(cx, |v, _| v.take_final())
-                                    } else {
-                                        (String::new(), String::new())
-                                    };
-                                this.streaming_bubble_view = None;
-                                this.is_chat_streaming = false;
-                                let sid = session_id.clone();
-                                let reasoning_opt = if reasoning.is_empty() {
-                                    None
-                                } else {
-                                    Some(reasoning.as_str())
-                                };
-                                let parent_id = this.chat_messages.last().map(|m| m.id.clone());
-                                let mut msg_id = String::new();
-                                if let Some(ref delegate) = this.delegate
-                                    && let Some(id) = delegate.add_chat_message_with_parent(
-                                        &sid,
-                                        "assistant",
-                                        &msg,
-                                        &[],
-                                        reasoning_opt,
-                                        parent_id.as_deref(),
-                                    )
-                                {
-                                    msg_id = id;
-                                }
-                                let assistant_msg = models::chat::ChatMessage {
-                                    id: msg_id,
-                                    session_id: sid,
-                                    role: "assistant".to_string(),
-                                    content: msg,
-                                    reasoning: if reasoning.is_empty() {
+                                let _ = this.update(&mut cx, |this, cx| {
+                                    let is_current = this.session_id == expected_session_id
+                                        && this
+                                            .streaming_bubble_view
+                                            .as_ref()
+                                            .is_some_and(|sv| sv.entity_id() == expected_bubble_id);
+                                    if !is_current {
+                                        return;
+                                    }
+                                    let (msg, reasoning) = bubble.update(cx, |v, _| v.take_final());
+                                    let was_at_end =
+                                        this.list_state.is_scrolled_to_end().unwrap_or(true);
+                                    this.streaming_bubble_view = None;
+                                    this.is_chat_streaming = false;
+                                    let sid = expected_session_id.clone();
+                                    let reasoning_opt = if reasoning.is_empty() {
                                         None
                                     } else {
-                                        Some(reasoning)
-                                    },
-                                    attachments: Vec::new(),
-                                    created_at: chrono::Utc::now().timestamp(),
-                                    parent_id,
-                                };
-                                this.chat_messages.push(assistant_msg);
-                                this.list_state.reset(this.chat_messages.len());
-                                cx.notify();
-                            });
-                        }
-                        Err(e) => {
-                            let _ = this.update(&mut cx, |this, cx| {
-                                this.streaming_bubble_view = None;
-                                this.is_chat_streaming = false;
-                                let err_msg = format!("Error: {e}");
-                                let sid = session_id.clone();
-                                let parent_id = this.chat_messages.last().map(|m| m.id.clone());
-                                let mut msg_id = String::new();
-                                if let Some(ref delegate) = this.delegate
-                                    && let Some(id) = delegate.add_chat_message_with_parent(
-                                        &sid,
-                                        "assistant",
-                                        &err_msg,
-                                        &[],
-                                        None,
-                                        parent_id.as_deref(),
-                                    )
-                                {
-                                    msg_id = id;
-                                }
-                                this.chat_messages.push(models::chat::ChatMessage {
-                                    id: msg_id,
-                                    session_id: sid,
-                                    role: "assistant".to_string(),
-                                    content: err_msg,
-                                    reasoning: None,
-                                    attachments: Vec::new(),
-                                    created_at: chrono::Utc::now().timestamp(),
-                                    parent_id,
+                                        Some(reasoning.as_str())
+                                    };
+                                    let parent_id = captured_parent_id.clone();
+                                    let mut msg_id = String::new();
+                                    if let Some(ref delegate) = this.delegate
+                                        && let Some(id) = delegate.add_chat_message_with_parent(
+                                            &sid,
+                                            "assistant",
+                                            &msg,
+                                            &[],
+                                            reasoning_opt,
+                                            parent_id.as_deref(),
+                                        )
+                                    {
+                                        msg_id = id;
+                                    }
+                                    let replaced_ix = this.chat_messages.len();
+                                    let assistant_msg = models::chat::ChatMessage {
+                                        id: msg_id,
+                                        session_id: sid,
+                                        role: "assistant".to_string(),
+                                        content: msg,
+                                        reasoning: if reasoning.is_empty() {
+                                            None
+                                        } else {
+                                            Some(reasoning)
+                                        },
+                                        attachments: Vec::new(),
+                                        created_at: chrono::Utc::now().timestamp(),
+                                        parent_id,
+                                    };
+                                    this.chat_messages.push(assistant_msg);
+                                    this.list_state
+                                        .remeasure_items(replaced_ix..replaced_ix + 1);
+                                    if was_at_end {
+                                        this.list_state.scroll_to_end();
+                                    }
+                                    cx.notify();
                                 });
-                                this.list_state.reset(this.chat_messages.len());
-                                cx.notify();
-                            });
+                            }
+                            Err(e) => {
+                                let _ = this.update(&mut cx, |this, cx| {
+                                    let is_current = this.session_id == expected_session_id
+                                        && this
+                                            .streaming_bubble_view
+                                            .as_ref()
+                                            .is_some_and(|sv| sv.entity_id() == expected_bubble_id);
+                                    if !is_current {
+                                        return;
+                                    }
+                                    let _ = bubble.update(cx, |v, _| v.take_final());
+                                    let was_at_end =
+                                        this.list_state.is_scrolled_to_end().unwrap_or(true);
+                                    this.streaming_bubble_view = None;
+                                    this.is_chat_streaming = false;
+                                    let err_msg = format!("Error: {e}");
+                                    let sid = expected_session_id.clone();
+                                    let parent_id = captured_parent_id.clone();
+                                    let mut msg_id = String::new();
+                                    if let Some(ref delegate) = this.delegate
+                                        && let Some(id) = delegate.add_chat_message_with_parent(
+                                            &sid,
+                                            "assistant",
+                                            &err_msg,
+                                            &[],
+                                            None,
+                                            parent_id.as_deref(),
+                                        )
+                                    {
+                                        msg_id = id;
+                                    }
+                                    let replaced_ix = this.chat_messages.len();
+                                    this.chat_messages.push(models::chat::ChatMessage {
+                                        id: msg_id,
+                                        session_id: sid,
+                                        role: "assistant".to_string(),
+                                        content: err_msg,
+                                        reasoning: None,
+                                        attachments: Vec::new(),
+                                        created_at: chrono::Utc::now().timestamp(),
+                                        parent_id,
+                                    });
+                                    this.list_state
+                                        .remeasure_items(replaced_ix..replaced_ix + 1);
+                                    if was_at_end {
+                                        this.list_state.scroll_to_end();
+                                    }
+                                    cx.notify();
+                                });
+                            }
                         }
                     }
-                }
-            })
+                },
+            )
             .detach();
         }
     }
 
     fn render_chat_bubble(
         &self,
+        ix: usize,
         msg: &models::chat::ChatMessage,
         cached_attachments: &[models::Attachment],
         theme: &gpui_component::Theme,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let is_user = msg.role == "user";
         let is_quote = msg.role == "quote";
+        let msg_key = self.message_view_key(ix, msg);
 
         let bubble_color = if is_user { theme.primary } else { theme.muted };
 
         let reasoning = msg.reasoning.as_deref();
 
-        let display_content = msg.content.clone();
-
         if is_quote {
             let expanded = self.chat_quote_expanded.contains(&msg.created_at);
-            let is_long = display_content.len() > 100;
+            let is_long = msg.content.len() > 100;
+            let display_content = msg.content.clone();
             let created_at = msg.created_at;
             return v_flex().w_full().items_end().child(
                 v_flex()
@@ -348,12 +378,18 @@ impl ChatSessionView {
                                                     let msg_id = msg.id.clone();
                                                     let session_id = self.session_id.clone();
                                                     move |this, _, _window, cx| {
+                                                        if this.is_chat_streaming {
+                                                            return;
+                                                        }
                                                         if let Some(ref delegate) = this.delegate {
                                                             let _ = delegate
                                                                 .truncate_chat_messages_after(
                                                                     &session_id,
                                                                     &msg_id,
                                                                 );
+                                                            this.messages_generation = this
+                                                                .messages_generation
+                                                                .wrapping_add(1);
                                                             this.chat_messages = delegate
                                                                 .list_chat_messages(&session_id);
                                                             this.reload_siblings();
@@ -467,32 +503,34 @@ impl ChatSessionView {
                         ))
                     })
                     .when_some(reasoning, |this, r| {
-                        let is_expanded = self.chat_reasoning_expanded.contains(&msg.created_at);
-                        let created_at = msg.created_at;
+                        let is_expanded = self.chat_reasoning_expanded.contains(&msg_key);
+                        let toggle_key = msg_key.clone();
+                        let toggle_id = gpui::SharedString::from(format!(
+                            "reasoning-toggle-{}-{}",
+                            self.session_id, msg_key
+                        ));
+                        let reasoning_view_id =
+                            format!("chat-reasoning-{}-{}", self.session_id, msg_key);
                         this.child(
                             v_flex()
                                 .w_full()
                                 .my_1()
                                 .child(
                                     h_flex()
-                                        .id(gpui::SharedString::from(format!(
-                                            "reasoning-toggle-{}",
-                                            created_at
-                                        )))
+                                        .id(toggle_id)
                                         .cursor_pointer()
                                         .items_center()
                                         .gap_1()
                                         .on_mouse_down(
                                             gpui::MouseButton::Left,
                                             cx.listener(move |this, _, _, cx| {
-                                                if this
-                                                    .chat_reasoning_expanded
-                                                    .contains(&created_at)
+                                                if this.chat_reasoning_expanded.contains(&toggle_key)
                                                 {
                                                     this.chat_reasoning_expanded
-                                                        .remove(&created_at);
+                                                        .remove(&toggle_key);
                                                 } else {
-                                                    this.chat_reasoning_expanded.insert(created_at);
+                                                    this.chat_reasoning_expanded
+                                                        .insert(toggle_key.clone());
                                                 }
                                                 cx.notify();
                                             }),
@@ -515,22 +553,19 @@ impl ChatSessionView {
                                 .when(is_expanded, |this| {
                                     this.child(
                                         h_flex()
+                                            .w_full()
+                                            .min_w_0()
                                             .pl_2()
                                             .border_l_1()
                                             .border_color(theme.muted_foreground.opacity(0.3))
                                             .child(
-                                                crate::ui::components::render_math_markdown(
-                                                    format!("chat-reasoning-{}", created_at),
+                                                crate::ui::components::render_static_math_markdown(
+                                                    reasoning_view_id,
                                                     r,
-                                                    px(13.),
+                                                    CHAT_REASONING_FONT_SIZE,
                                                     Some(theme.muted_foreground),
-                                                    Some(TextViewStyle::default().heading_font_size(|level, _| match level {
-                                                        1 => px(16.),
-                                                        2 => px(15.),
-                                                        3 => px(14.),
-                                                        4 => px(13.),
-                                                        _ => px(12.),
-                                                    })),
+                                                    Some(chat_reasoning_style()),
+                                                    window,
                                                     cx,
                                                 ),
                                             ),
@@ -571,6 +606,9 @@ impl ChatSessionView {
                                                         let attachments = attachments.clone();
                                                         let session_id = session_id.clone();
                                                         move |this, _, _window, cx| {
+                                                            if this.is_chat_streaming {
+                                                                return;
+                                                            }
                                                             let new_text = this.editing_input_state.as_ref().unwrap().read(cx).text().to_string();
                                                             if new_text.is_empty() { return; }
                                                             if let Some(ref delegate) = this.delegate {
@@ -587,7 +625,8 @@ impl ChatSessionView {
                                                                 if let Some(new_id) = new_msg_id {
                                                                     let _ = delegate.switch_active_message(&session_id, &new_id);
                                                                 }
-                                                                this.chat_messages = delegate.list_chat_messages(&session_id);
+                                                                this.messages_generation = this.messages_generation.wrapping_add(1);
+                                                    this.chat_messages = delegate.list_chat_messages(&session_id);
                                                                 this.reload_siblings();
                                                                 this.list_state.reset(this.chat_messages.len());
                                                                 this.start_chat_stream(session_id.clone(), cx);
@@ -624,21 +663,16 @@ impl ChatSessionView {
                                 )
                         } else {
                             let theme = theme.clone();
-                            let mut display_content = display_content.clone();
-                            let mut parsed_quote = None;
-
-                            if display_content.starts_with("> [PDF 引用]:") {
-                                if let Some(pos) = display_content.find("\n\n") {
-                                    let quote_line = &display_content[..pos];
-                                    let quote_text = quote_line.trim_start_matches("> [PDF 引用]:").trim();
-                                    parsed_quote = Some(quote_text.to_string());
-                                    display_content = display_content[pos + 2..].to_string();
+                            let (parsed_quote, display_content): (Option<String>, &str) =
+                                if let Some(rest) = msg.content.strip_prefix("> [PDF 引用]:") {
+                                    if let Some(pos) = rest.find("\n\n") {
+                                        (Some(rest[..pos].trim().to_string()), &rest[pos + 2..])
+                                    } else {
+                                        (Some(rest.trim().to_string()), "")
+                                    }
                                 } else {
-                                    let quote_text = display_content.trim_start_matches("> [PDF 引用]:").trim();
-                                    parsed_quote = Some(quote_text.to_string());
-                                    display_content = String::new();
-                                }
-                            }
+                                    (None, msg.content.as_str())
+                                };
 
                             let is_expanded = self.chat_quote_expanded.contains(&msg.created_at);
                             let created_at = msg.created_at;
@@ -737,18 +771,13 @@ impl ChatSessionView {
                                             })
                                     )
                                 })
-                                .child(crate::ui::components::render_math_markdown(
-                                    format!("chat-msg-{}-{}", msg.role, msg.created_at),
-                                    &display_content,
+                                .child(crate::ui::components::render_static_math_markdown(
+                                    format!("chat-msg-{}-{}-{}", self.session_id, msg.role, msg_key),
+                                    display_content,
                                     CHAT_BODY_FONT_SIZE,
                                     Some(theme.foreground),
-                                    Some(TextViewStyle::default().heading_font_size(|level, _| match level {
-                                        1 => CHAT_BODY_FONT_SIZE + px(8.),
-                                        2 => CHAT_BODY_FONT_SIZE + px(6.),
-                                        3 => CHAT_BODY_FONT_SIZE + px(4.),
-                                        4 => CHAT_BODY_FONT_SIZE + px(2.),
-                                        _ => CHAT_BODY_FONT_SIZE + px(1.),
-                                    })),
+                                    Some(chat_body_style()),
+                                    window,
                                     cx,
                                 ))
                                 .when(!is_user && !msg.content.is_empty(), |this| {
@@ -758,7 +787,7 @@ impl ChatSessionView {
                                     } else {
                                         msg.id.clone()
                                     };
-                                    let is_copied = self.copied_message_id.as_deref() == Some(&msg_id);
+                                    let is_copied = self.copied_message_id.as_deref() == Some(msg_id.as_str());
                                     let time_label = formatted_time.clone();
                                     this.child(
                                         h_flex()
@@ -793,7 +822,7 @@ impl ChatSessionView {
                                                                             .await;
                                                                         let _ = cx.update_window(window_handle, |_, _, cx| {
                                                                             let _ = this.update(cx, |this, cx| {
-                                                                                if this.copied_message_id.as_deref() == Some(&msg_id) {
+                                                                                if this.copied_message_id.as_deref() == Some(msg_id.as_str()) {
                                                                                     this.copied_message_id = None;
                                                                                     cx.notify();
                                                                                 }
@@ -834,7 +863,7 @@ impl ChatSessionView {
                 let msg_content = msg.content.clone();
                 let msg_attachments = msg.attachments.clone();
                 let session_id = self.session_id.clone();
-                let is_copied = self.copied_message_id.as_deref() == Some(&msg_id);
+                let is_copied = self.copied_message_id.as_deref() == Some(msg_id.as_str());
 
                 let time_label = formatted_time;
                 this.child(
@@ -886,7 +915,7 @@ impl ChatSessionView {
                                                                 .await;
                                                             let _ = cx.update_window(window_handle, |_, _, cx| {
                                                                 let _ = this.update(cx, |this, cx| {
-                                                                    if this.copied_message_id.as_deref() == Some(&msg_id) {
+                                                                    if this.copied_message_id.as_deref() == Some(msg_id.as_str()) {
                                                                         this.copied_message_id = None;
                                                                         cx.notify();
                                                                     }
@@ -915,14 +944,20 @@ impl ChatSessionView {
                                 .child(
                                     div()
                                         .id(gpui::SharedString::from(format!("edit-btn-{}", msg_id)))
-                                        .cursor_pointer()
                                         .p_0p5()
                                         .rounded_sm()
-                                        .hover(|s| s.bg(theme.muted.opacity(0.4)))
+                                        .when(self.is_chat_streaming, |s| s.opacity(0.4))
+                                        .when(!self.is_chat_streaming, |s| {
+                                            s.cursor_pointer()
+                                                .hover(|s| s.bg(theme.muted.opacity(0.4)))
+                                        })
                                         .on_click(cx.listener({
                                             let msg_id = msg_id.clone();
                                             let msg_content = msg_content.clone();
                                             move |this, _, window, cx| {
+                                                if this.is_chat_streaming {
+                                                    return;
+                                                }
                                                 this.editing_message_id = Some(msg_id.clone());
                                                 let content_clone = msg_content.clone();
                                                 this.editing_input_state = Some(cx.new(|cx| {
@@ -941,16 +976,22 @@ impl ChatSessionView {
                                 .child(
                                     div()
                                         .id(gpui::SharedString::from(format!("rollback-btn-{}", msg_id)))
-                                        .cursor_pointer()
                                         .p_0p5()
                                         .rounded_sm()
-                                        .hover(|s| s.bg(theme.muted.opacity(0.4)))
+                                        .when(self.is_chat_streaming, |s| s.opacity(0.4))
+                                        .when(!self.is_chat_streaming, |s| {
+                                            s.cursor_pointer()
+                                                .hover(|s| s.bg(theme.muted.opacity(0.4)))
+                                        })
                                         .on_click(cx.listener({
                                             let msg_id = msg_id.clone();
                                             let msg_content = msg_content.clone();
                                             let msg_attachments = msg_attachments.clone();
                                             let session_id = session_id.clone();
                                             move |this, _, window, cx| {
+                                                if this.is_chat_streaming {
+                                                    return;
+                                                }
                                                 // 1. 将文本装填到底部对话输入框
                                                 if let Some(ref input_state) = this.chat_input_state {
                                                     input_state.update(cx, |s, cx| {
@@ -977,6 +1018,7 @@ impl ChatSessionView {
                                                 // 3. 执行删除操作
                                                 if let Some(ref delegate) = this.delegate {
                                                     let _ = delegate.truncate_chat_messages_after(&session_id, &msg_id);
+                                                    this.messages_generation = this.messages_generation.wrapping_add(1);
                                                     this.chat_messages = delegate.list_chat_messages(&session_id);
                                                     this.reload_siblings();
                                                     this.list_state.reset(this.chat_messages.len());
@@ -1004,16 +1046,20 @@ impl ChatSessionView {
                                 .ghost()
                                 .icon(IconName::ChevronLeft)
                                 .compact()
-                                .disabled(current_idx == 0)
+                                .disabled(self.is_chat_streaming || current_idx == 0)
                                 .on_click(cx.listener({
                                     let siblings = siblings.clone();
                                     let session_id = self.session_id.clone();
                                     move |this, _, _, cx| {
+                                        if this.is_chat_streaming {
+                                            return;
+                                        }
                                         if current_idx > 0 {
                                             let target_msg_id = &siblings[current_idx - 1];
                                             if let Some(ref delegate) = this.delegate
                                                 && let Ok(leaf_id) = delegate.find_deepest_leaf(target_msg_id) {
                                                     let _ = delegate.switch_active_message(&session_id, &leaf_id);
+                                                    this.messages_generation = this.messages_generation.wrapping_add(1);
                                                     this.chat_messages = delegate.list_chat_messages(&session_id);
                                                     this.reload_siblings();
                                                     this.list_state.reset(this.chat_messages.len());
@@ -1033,16 +1079,22 @@ impl ChatSessionView {
                                 .ghost()
                                 .icon(IconName::ChevronRight)
                                 .compact()
-                                .disabled(current_idx == siblings.len() - 1)
+                                .disabled(
+                                    self.is_chat_streaming || current_idx == siblings.len() - 1,
+                                )
                                 .on_click(cx.listener({
                                     let siblings = siblings.clone();
                                     let session_id = self.session_id.clone();
                                     move |this, _, _, cx| {
+                                        if this.is_chat_streaming {
+                                            return;
+                                        }
                                         if current_idx < siblings.len() - 1 {
                                             let target_msg_id = &siblings[current_idx + 1];
                                             if let Some(ref delegate) = this.delegate
                                                 && let Ok(leaf_id) = delegate.find_deepest_leaf(target_msg_id) {
                                                     let _ = delegate.switch_active_message(&session_id, &leaf_id);
+                                                    this.messages_generation = this.messages_generation.wrapping_add(1);
                                                     this.chat_messages = delegate.list_chat_messages(&session_id);
                                                     this.reload_siblings();
                                                     this.list_state.reset(this.chat_messages.len());
@@ -1093,7 +1145,7 @@ impl gpui::Render for ChatSessionView {
         {
             let sub = cx.subscribe(entity, |this, _, event: &InputEvent, cx| {
                 if let InputEvent::PressEnter { secondary, .. } = event {
-                    if *secondary {
+                    if *secondary || this.is_chat_streaming {
                         return;
                     }
                     // Enter without Shift → send
@@ -1321,6 +1373,7 @@ impl gpui::Render for ChatSessionView {
                                 let result = view.update(cx, |this, cx| {
                                     if ix < this.chat_messages.len() {
                                         this.render_chat_bubble(
+                                            ix,
                                             &this.chat_messages[ix],
                                             &this.cached_attachments,
                                             &theme,

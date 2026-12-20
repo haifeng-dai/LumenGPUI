@@ -133,7 +133,7 @@ impl PdfReaderView {
 
     fn render_translation_content(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -472,15 +472,15 @@ impl PdfReaderView {
                                         .into_any_element()
                                 }
                                 Some(res) => match &res.translated {
-                                    Some(t) => crate::ui::components::render_math_markdown(
+                                    Some(t) => crate::ui::components::render_static_math_markdown(
                                         "pdf-translation-content",
                                         t,
                                         px(self.translation_font_size),
                                         Some(theme_foreground),
                                         None,
+                                        window,
                                         cx,
-                                    )
-                                    .into_any_element(),
+                                    ),
                                     None => Label::new(i18n::t(
                                         I18nKey::TranslationPending,
                                         self.language,
@@ -1467,7 +1467,7 @@ pub fn render_shared_note_card<V: 'static>(
     note: &models::LiteratureNote,
     is_expanded: bool,
     theme: gpui_component::Theme,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut Context<V>,
     on_edit: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
     on_delete: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
@@ -1568,8 +1568,8 @@ pub fn render_shared_note_card<V: 'static>(
             {
                 let mut content_container = v_flex().gap_0p5();
                 if is_expanded {
-                    content_container =
-                        content_container.child(crate::ui::components::render_math_markdown(
+                    content_container = content_container.child(
+                        crate::ui::components::render_static_math_markdown(
                             format!("note-content-{}", note_id),
                             &note.content,
                             px(14.0),
@@ -1585,8 +1585,10 @@ pub fn render_shared_note_card<V: 'static>(
                                     },
                                 ),
                             ),
+                            window,
                             cx,
-                        ));
+                        ),
+                    );
                 } else {
                     content_container = content_container.child(
                         Label::new(note.content.clone())

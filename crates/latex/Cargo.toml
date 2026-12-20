@@ -4,5 +4,9 @@ version = "0.2.8"
 edition = "2024"
 
 [dependencies]
-gpui = { workspace = true }
-log = { workspace = true }
+typst.workspace = true
+typst-svg.workspace = true
+typst-assets.workspace = true
+mitex.workspace = true
+fontdb.workspace = true
+thiserror.workspace = true

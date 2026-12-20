@@ -1,0 +1,17 @@
+[
+  {"name": "greek_and_var", "latex": "\\alpha + \\beta = \\gamma", "display": false},
+  {"name": "sub_sup", "latex": "x_i^2 + y_{i,j}^{n+1}", "display": false},
+  {"name": "fraction", "latex": "\\frac{a}{b}", "display": false},
+  {"name": "nested_fraction", "latex": "\\frac{1}{1 + \\frac{1}{x}}", "display": true},
+  {"name": "sqrt", "latex": "\\sqrt{x^2 + y^2}", "display": false},
+  {"name": "nth_root", "latex": "\\sqrt[3]{x + 1}", "display": true},
+  {"name": "sum_int_lim", "latex": "\\sum_{i=1}^n x_i + \\int_0^\\infty e^{-t} dt + \\lim_{x\\to 0} \\frac{\\sin x}{x}", "display": true},
+  {"name": "blackboard_bold", "latex": "\\mathbb{R}^d, \\mathbf{x}", "display": false},
+  {"name": "pmatrix", "latex": "\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}", "display": true},
+  {"name": "bmatrix", "latex": "\\begin{bmatrix} 1 & 0 \\\\ 0 & 1 \\end{bmatrix}", "display": true},
+  {"name": "cases", "latex": "f(x) = \\begin{cases} x^2, & x \\ge 0 \\\\ -x, & x < 0 \\end{cases}", "display": true},
+  {"name": "aligned", "latex": "\\begin{aligned} a &= b + c \\\\ &= d \\end{aligned}", "display": true},
+  {"name": "text_and_mathrm", "latex": "\\text{loss}(x) + \\mathrm{Re}(z)", "display": false},
+  {"name": "binom", "latex": "\\binom{n}{k}", "display": false},
+  {"name": "stackrel", "latex": "x \\stackrel{\\text{def}}{=} y", "display": false}
+]

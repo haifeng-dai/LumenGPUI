@@ -1,8 +1,8 @@
 pub mod detail_widgets;
 pub mod folder_selector;
 pub mod literature_editor;
-pub mod math_markdown;
 pub mod metadata_selector;
+pub mod static_math;
 pub mod tag_selector;
 pub mod toast;
 
@@ -12,9 +12,8 @@ pub use detail_widgets::{
     CollapsibleText, DetailRow, LinkRow, render_copy_button, render_icon_button,
 };
 pub use folder_selector::FolderSelector;
-pub use latex::MathElement;
 pub use literature_editor::LiteratureEditor;
-pub use math_markdown::render_math_markdown;
 pub use metadata_selector::MetadataSelector;
+pub use static_math::{render_static_math_markdown, render_streaming_math_markdown};
 pub use tag_selector::TagSelector;
 pub use toast::ToastOverlay;
