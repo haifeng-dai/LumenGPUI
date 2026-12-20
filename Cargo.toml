@@ -97,7 +97,7 @@ database = { workspace = true }
 parser = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc = "0.2"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSProcessInfo", "NSString"] }
 
 # 减小 dev 调试信息体积，避免 macOS ld __eh_frame 超过 16MB 警告并加快链接
 [profile.dev]

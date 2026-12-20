@@ -58,13 +58,7 @@ pub(crate) fn init_bootstrap() -> BootstrapContext {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn set_mac_app_name() {
-    use objc::{class, msg_send, runtime::Object, sel, sel_impl};
-    use std::ffi::CString;
-    unsafe {
-        let info: *mut Object = msg_send![class!(NSProcessInfo), processInfo];
-        let name = CString::new("LumenGPUI").expect("app name contains no nul byte");
-        let ns_string: *mut Object =
-            msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
-        let _: () = msg_send![info, setProcessName: ns_string];
-    }
+    use objc2_foundation::{NSProcessInfo, NSString};
+    let info = NSProcessInfo::processInfo();
+    info.setProcessName(&NSString::from_str("LumenGPUI"));
 }
