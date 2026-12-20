@@ -152,36 +152,13 @@ impl super::LiteratureDetailView {
                             title.to_string(),
                         )),
                 )
-                .child(
-                    h_flex()
-                        .w_full()
-                        .justify_between()
-                        .items_center()
-                        .gap_4()
-                        .child(self.render_reading_status_switcher(
-                            reading_status,
-                            lit_id,
-                            theme,
-                            lang,
-                            cx,
-                        ))
-                        .child(crate::ui::components::detail_widgets::render_copy_button(
-                            "copy-title",
-                            self.copied_field.as_ref() == Some(&"title".to_string()),
-                            theme,
-                            cx.listener({
-                                let title = title.to_string();
-                                move |this, _, window, cx| {
-                                    this.copy_text(
-                                        title.clone(),
-                                        "title".to_string(),
-                                        window.window_handle(),
-                                        cx,
-                                    );
-                                }
-                            }),
-                        )),
-                ),
+                .child(self.render_reading_status_switcher(
+                    reading_status,
+                    lit_id,
+                    theme,
+                    lang,
+                    cx,
+                )),
         )
     }
 
@@ -208,23 +185,11 @@ impl super::LiteratureDetailView {
         &self,
         label: &str,
         value: &str,
-        field_id: &str,
+        _field_id: &str,
         theme: &Theme,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        DetailRow::new(
-            label.to_string(),
-            value.to_string(),
-            self.copied_field.as_ref() == Some(&field_id.to_string()),
-            cx.listener({
-                let val = value.to_string();
-                let field_id = field_id.to_string();
-                move |this, _, window, cx| {
-                    this.copy_text(val.clone(), field_id.clone(), window.window_handle(), cx);
-                }
-            }),
-        )
-        .render(theme)
+        DetailRow::new(label.to_string(), value.to_string()).render(theme)
     }
 
     pub(super) fn render_link_row(

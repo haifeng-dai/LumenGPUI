@@ -3,9 +3,11 @@ use crate::ui::components::{CollapsibleText, DetailRow, LinkRow};
 use components::IconName;
 use gpui::prelude::*;
 use gpui::{
-    AnyWindowHandle, AppContext, AsyncApp, Entity, FontWeight, WeakEntity, Window, div, rems,
+    AnyWindowHandle, AppContext, AsyncApp, Entity, FontWeight, SharedString, WeakEntity, Window,
+    div, rems,
 };
-use gpui_component::{ActiveTheme, Icon, h_flex, label::Label, v_flex};
+use gpui_base::SelectableText;
+use gpui_component::{ActiveTheme, Icon, h_flex};
 use i18n::{I18nKey, t, tf};
 use models::FeedItem;
 use services::app::MainApp;
@@ -226,32 +228,15 @@ impl Render for SubscriptionDetailView {
                     .py_3()
                     .overflow_y_scroll()
                     .child(
-                        v_flex()
-                            .group("row_group")
-                            .items_start()
-                            .gap_1()
-                            .child(
-                                Label::new(item.title.clone())
-                                    .text_base()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(theme.foreground)
-                                    .line_clamp(10),
-                            )
-                            .child(crate::ui::components::detail_widgets::render_copy_button(
-                                "copy-title",
-                                self.copied_field.as_ref() == Some(&"title".to_string()),
-                                &theme,
-                                cx.listener({
-                                    let title = item.title.clone();
-                                    move |this, _, window, cx| {
-                                        this.copy_text(
-                                            title.clone(),
-                                            "title".to_string(),
-                                            window.window_handle(),
-                                            cx,
-                                        );
-                                    }
-                                }),
+                        div()
+                            .w_full()
+                            .text_base()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.foreground)
+                            .mb_2()
+                            .child(SelectableText::new(
+                                SharedString::from(format!("feed-title-{}", item.id)),
+                                item.title.clone(),
                             )),
                     )
                     .when_some(item.journal.clone(), |this, journal| {
@@ -259,161 +244,40 @@ impl Render for SubscriptionDetailView {
                             this
                         } else {
                             this.child(
-                                DetailRow::new(
-                                    t(I18nKey::PublicationGenericName, lang),
-                                    journal.clone(),
-                                    self.copied_field.as_ref() == Some(&"journal".to_string()),
-                                    cx.listener({
-                                        let val = journal.clone();
-                                        move |this, _, window, cx| {
-                                            this.copy_text(
-                                                val.clone(),
-                                                "journal".to_string(),
-                                                window.window_handle(),
-                                                cx,
-                                            );
-                                        }
-                                    }),
-                                )
-                                .render(&theme),
+                                DetailRow::new(t(I18nKey::PublicationGenericName, lang), journal)
+                                    .render(&theme),
                             )
                         }
                     })
                     .child(h_flex().gap_4().when_some(item.year, |this, year| {
-                        let year_str = year.to_string();
                         this.child(
-                            DetailRow::new(
-                                t(I18nKey::Year, lang),
-                                year_str.clone(),
-                                self.copied_field.as_ref() == Some(&"year".to_string()),
-                                cx.listener({
-                                    let val = year_str.clone();
-                                    move |this, _, window, cx| {
-                                        this.copy_text(
-                                            val.clone(),
-                                            "year".to_string(),
-                                            window.window_handle(),
-                                            cx,
-                                        );
-                                    }
-                                }),
-                            )
-                            .render(&theme),
+                            DetailRow::new(t(I18nKey::Year, lang), year.to_string()).render(&theme),
                         )
                     }))
                     .child(
                         h_flex()
                             .gap_4()
                             .when_some(item.volume.clone(), |this, vol| {
-                                this.child(
-                                    DetailRow::new(
-                                        "Vol.",
-                                        vol.clone(),
-                                        self.copied_field.as_ref() == Some(&"vol".to_string()),
-                                        cx.listener({
-                                            let val = vol.clone();
-                                            move |this, _, window, cx| {
-                                                this.copy_text(
-                                                    val.clone(),
-                                                    "vol".to_string(),
-                                                    window.window_handle(),
-                                                    cx,
-                                                );
-                                            }
-                                        }),
-                                    )
-                                    .render(&theme),
-                                )
+                                this.child(DetailRow::new("Vol.", vol).render(&theme))
                             })
                             .when_some(item.issue.clone(), |this, iss| {
-                                this.child(
-                                    DetailRow::new(
-                                        "No.",
-                                        iss.clone(),
-                                        self.copied_field.as_ref() == Some(&"issue".to_string()),
-                                        cx.listener({
-                                            let val = iss.clone();
-                                            move |this, _, window, cx| {
-                                                this.copy_text(
-                                                    val.clone(),
-                                                    "issue".to_string(),
-                                                    window.window_handle(),
-                                                    cx,
-                                                );
-                                            }
-                                        }),
-                                    )
-                                    .render(&theme),
-                                )
+                                this.child(DetailRow::new("No.", iss).render(&theme))
                             })
                             .when_some(item.pages.clone(), |this, pag| {
-                                this.child(
-                                    DetailRow::new(
-                                        "Pages",
-                                        pag.clone(),
-                                        self.copied_field.as_ref() == Some(&"pages".to_string()),
-                                        cx.listener({
-                                            let val = pag.clone();
-                                            move |this, _, window, cx| {
-                                                this.copy_text(
-                                                    val.clone(),
-                                                    "pages".to_string(),
-                                                    window.window_handle(),
-                                                    cx,
-                                                );
-                                            }
-                                        }),
-                                    )
-                                    .render(&theme),
-                                )
+                                this.child(DetailRow::new("Pages", pag).render(&theme))
                             }),
                     )
                     .when(!buffer.authors_text.is_empty(), |this| {
-                        let authors = buffer.authors_text.clone();
                         this.child(
-                            DetailRow::new(
-                                t(I18nKey::Authors, lang),
-                                authors.clone(),
-                                self.copied_field.as_ref() == Some(&"authors".to_string()),
-                                cx.listener({
-                                    let val = authors.clone();
-                                    move |this, _, window, cx| {
-                                        this.copy_text(
-                                            val.clone(),
-                                            "authors".to_string(),
-                                            window.window_handle(),
-                                            cx,
-                                        );
-                                    }
-                                }),
-                            )
-                            .render(&theme),
+                            DetailRow::new(t(I18nKey::Authors, lang), buffer.authors_text.clone())
+                                .render(&theme),
                         )
                     })
                     .when_some(item.doi.clone(), |s, doi| {
                         if doi.trim().is_empty() {
                             s
                         } else {
-                            let val = doi.clone();
-                            s.child(
-                                DetailRow::new(
-                                    "DOI",
-                                    val.clone(),
-                                    self.copied_field.as_ref() == Some(&"doi".to_string()),
-                                    cx.listener({
-                                        let val = val.clone();
-                                        move |this, _, window, cx| {
-                                            this.copy_text(
-                                                val.clone(),
-                                                "doi".to_string(),
-                                                window.window_handle(),
-                                                cx,
-                                            );
-                                        }
-                                    }),
-                                )
-                                .render(&theme),
-                            )
+                            s.child(DetailRow::new("DOI", doi).render(&theme))
                         }
                     })
                     .when_some(item.url.clone(), |s, url| {
@@ -470,19 +334,6 @@ impl Render for SubscriptionDetailView {
                         DetailRow::new(
                             t(I18nKey::UpdatedAt, lang),
                             item.published_at.clone().unwrap_or(item.added_at.clone()),
-                            self.copied_field.as_ref() == Some(&"updated_at".to_string()),
-                            cx.listener({
-                                let val =
-                                    item.published_at.clone().unwrap_or(item.added_at.clone());
-                                move |this, _, window, cx| {
-                                    this.copy_text(
-                                        val.clone(),
-                                        "updated_at".to_string(),
-                                        window.window_handle(),
-                                        cx,
-                                    );
-                                }
-                            }),
                         )
                         .render(&theme),
                     )
@@ -495,21 +346,9 @@ impl Render for SubscriptionDetailView {
                                 buffer.abstract_display.clone()
                             },
                             self.abstract_expanded,
-                            self.copied_field.as_ref() == Some(&"abstract".to_string()),
                             (t(I18nKey::Expand, lang), t(I18nKey::Collapse, lang)),
                             cx.listener(|this, _, _window, cx| {
                                 this.toggle_abstract(cx);
-                            }),
-                            cx.listener({
-                                let val = item.abstract_text.clone().unwrap_or_default();
-                                move |this, _, window, cx| {
-                                    this.copy_text(
-                                        val.clone(),
-                                        "abstract".to_string(),
-                                        window.window_handle(),
-                                        cx,
-                                    );
-                                }
                             }),
                         )
                         .show_toggle(item.abstract_text.is_some())

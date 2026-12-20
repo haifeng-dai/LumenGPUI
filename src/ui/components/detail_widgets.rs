@@ -74,24 +74,15 @@ pub fn render_copy_button(
 pub struct DetailRow {
     label: SharedString,
     value: SharedString,
-    is_copied: bool,
-    on_copy: ClickHandler,
     on_click: Option<ClickHandler>,
     child: Option<AnyElement>,
 }
 
 impl DetailRow {
-    pub fn new(
-        label: impl Into<SharedString>,
-        value: impl Into<SharedString>,
-        is_copied: bool,
-        on_copy: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn new(label: impl Into<SharedString>, value: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),
             value: value.into(),
-            is_copied,
-            on_copy: Box::new(on_copy),
             on_click: None,
             child: None,
         }
@@ -114,28 +105,19 @@ impl DetailRow {
     pub fn render(mut self, theme: &Theme) -> impl IntoElement {
         let label = self.label.clone();
         let value = self.value.clone();
-        let is_copied = self.is_copied;
-        let on_copy = std::mem::replace(&mut self.on_copy, Box::new(|_, _, _| {}));
         let on_click = self.on_click.take();
         let extra_child = self.child.take();
 
         let row_id = SharedString::from(format!("row-{label}"));
-        let copy_id = SharedString::from(format!("copy-{label}"));
 
         v_flex()
-            .group("row_group")
             .gap_1()
             .mb_2()
             .child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(label.clone()),
-                    )
-                    .child(render_copy_button(copy_id, is_copied, theme, on_copy)),
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(label.clone()),
             )
             .child(
                 div()
@@ -224,11 +206,9 @@ pub struct CollapsibleText {
     label: SharedString,
     text: SharedString,
     is_expanded: bool,
-    is_copied: bool,
     show_toggle: bool,
     toggle_text: (SharedString, SharedString),
     on_toggle: ToggleHandler,
-    on_copy: ClickHandler,
 }
 
 impl CollapsibleText {
@@ -236,20 +216,16 @@ impl CollapsibleText {
         label: impl Into<SharedString>,
         text: impl Into<SharedString>,
         is_expanded: bool,
-        is_copied: bool,
         toggle_labels: (impl Into<SharedString>, impl Into<SharedString>),
         on_toggle: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
-        on_copy: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
             label: label.into(),
             text: text.into(),
             is_expanded,
-            is_copied,
             show_toggle: true,
             toggle_text: (toggle_labels.0.into(), toggle_labels.1.into()),
             on_toggle: Box::new(on_toggle),
-            on_copy: Box::new(on_copy),
         }
     }
 
@@ -264,31 +240,22 @@ impl CollapsibleText {
         let label = self.label.clone();
         let text = self.text.clone();
         let is_expanded = self.is_expanded;
-        let is_copied = self.is_copied;
         let (expand_text, collapse_text) = self.toggle_text.clone();
         let show_toggle = self.show_toggle;
 
         let on_toggle = std::mem::replace(&mut self.on_toggle, Box::new(|_, _, _| {}));
-        let on_copy = std::mem::replace(&mut self.on_copy, Box::new(|_, _, _| {}));
 
         let content_id = SharedString::from(format!("content-{label}"));
         let toggle_id = SharedString::from(format!("toggle-{label}"));
-        let copy_id = SharedString::from(format!("copy-text-{label}"));
 
         v_flex()
-            .group("row_group")
             .gap_1()
             .mb_2()
             .child(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(label.clone()),
-                    )
-                    .child(render_copy_button(copy_id, is_copied, theme, on_copy)),
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(label.clone()),
             )
             .child(
                 v_flex()

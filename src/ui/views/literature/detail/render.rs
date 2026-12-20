@@ -104,19 +104,6 @@ impl super::LiteratureDetailView {
                                             i18n::literature_type::publication_display_type(literature).as_ref(),
                                         ), lang),
                                         buffer.pub_name.clone(),
-                                        self.copied_field.as_ref()
-                                            == Some(&"publication".to_string()),
-                                        cx.listener({
-                                            let val = buffer.pub_name.clone();
-                                            move |this, _, window, cx| {
-                                                this.copy_text(
-                                                    val.clone(),
-                                                    "publication".to_string(),
-                                                    window.window_handle(),
-                                                    cx,
-                                                );
-                                            }
-                                        }),
                                     )
                                     .child(
                                         h_flex()
@@ -288,28 +275,14 @@ impl super::LiteratureDetailView {
                                 }
                             })
                             .when(!buffer.abstract_display.is_empty(), |this| {
-                                let abstract_text =
-                                    literature.abstract_text.clone().unwrap_or_default();
                                 this.child(
                                     CollapsibleText::new(
                                         t(I18nKey::Abstract, lang),
                                         buffer.abstract_display.clone(),
                                         self.abstract_expanded,
-                                        self.copied_field.as_ref() == Some(&"abstract".to_string()),
                                         (t(I18nKey::Expand, lang), t(I18nKey::Collapse, lang)),
                                         cx.listener(|this, _, _window, cx| {
                                             this.toggle_abstract(cx);
-                                        }),
-                                        cx.listener({
-                                            let val = abstract_text.clone();
-                                            move |this, _, window, cx| {
-                                                this.copy_text(
-                                                    val.clone(),
-                                                    "abstract".to_string(),
-                                                    window.window_handle(),
-                                                    cx,
-                                                );
-                                            }
                                         }),
                                     )
                                     .render(theme),
