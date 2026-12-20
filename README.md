@@ -20,11 +20,12 @@ By rejecting web-wrapper runtimes and leveraging modern systems programming, Lum
 
 ## Core Features
 
-### GPU-Accelerated Native PDF Reader
+### GPU-Accelerated Native PDF Reader & Multi-Tab Workspace
 
-- **Native PDF Reading:** Read with continuous scrolling, zooming, and page navigation in a GPU-accelerated interface.
-- **Deep Document Interaction:** Smooth multi-page text selection, high-precision search with instant result navigation, and rich color-coded highlight/underline annotations.
-- **Hierarchical Navigation:** Document outline tree, synchronized visual thumbnail strip with text preview, and quick bookmarking.
+- **Unified Tabbed Workspace:** Open multiple PDFs in the main window alongside the library with persistent tab sessions, lazy loading on startup, and automatic render-cache suspension for inactive background tabs while keeping reading state, drafts, and active tasks intact.
+- **Native PDF Reading:** Continuous scrolling, smooth zooming, and page navigation powered by GPU-accelerated SVG rendering (`hayro-svg` + `SvgRenderer`) with shared document caches across multiple reader instances.
+- **Deep Document Interaction:** Smooth multi-page text selection, high-precision search with instant result navigation, and rich color-coded highlight/underline/rectangle annotations.
+- **Hierarchical Navigation:** Document outline tree, synchronized visual thumbnail strip with text preview, history back/forward navigation, and quick bookmarking.
 
 ### Picture-in-Picture (PiP) Reading & Comparison
 
@@ -32,16 +33,18 @@ By rejecting web-wrapper runtimes and leveraging modern systems programming, Lum
 - **Hardware-Smooth Scaling & Dynamic Re-rendering:** Interactive free dragging, resizing, and smooth hardware zooming with tiered high-resolution re-rendering for pixel-crisp clarity.
 - **Cross-Location Comparison:** Keep crucial context (such as architecture diagrams or mathematical proofs) always in view without constantly scrolling back and forth.
 
-### AI Research Assistant & Document Analysis
+### AI Research Assistant, Notes & Native Math Typesetting
 
-- **Context-Aware Dialogue:** Multi-turn conversational assistant with full paper context awareness, supporting customized system prompts and message rollbacks.
+- **Context-Aware Dialogue:** Multi-turn conversational assistant with full paper context awareness, supporting customized system prompts, branching, message rollbacks, and configurable temperature/token limits.
+- **Native Typst + MiTeX Math Rendering:** Crisp inline and display LaTeX formulas rendered natively via Typst and MiTeX across AI chat (including streaming output), translations, and notes — with baseline alignment, theme-aware tinting, lazy CJK font fallback, and one-click formula copy.
 - **AI Summary & Note Generation:** One-click generation of structured abstracts, methodology breakdowns, and takeaway notes directly integrated into the literature note library.
 - **Multi-Session Management:** Maintain multiple concurrent conversation sessions per literature item for exploring different research angles.
 
-### Literature & Citation Management
+### Literature, Subscriptions & Citation Management
 
 - **Automated Metadata Extraction:** Instant bibliographic metadata parsing and completion from local PDF files, DOI identifiers, and arXiv links.
-- **Multi-Level Organization:** Hierarchical collections, tags, reading progress, and library metadata search.
+- **Multi-Level Organization:** Hierarchical collections (with expand/collapse all), tags, reading progress, selectable detail fields, and library metadata search.
+- **RSS / Feed Subscriptions:** Follow academic feeds with independent sorting (date added, title, source), Read/Unread filters, and search across metadata, source names, and publish dates.
 - **Manuscript-Ready Export:** Standardized citation exports supporting BibTeX (`.bib`), IEEE, Elsevier, and APA formats.
 
 ### Multi-Platform Cloud Synchronization

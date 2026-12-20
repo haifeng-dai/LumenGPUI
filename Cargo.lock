@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "ai"
-version = "0.3.1"
+version = "0.2.8"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -6167,7 +6167,7 @@ dependencies = [
 
 [[package]]
 name = "parser"
-version = "0.3.1"
+version = "0.2.8"
 dependencies = [
  "anyhow",
  "biblatex 0.12.0",
@@ -6231,7 +6231,7 @@ dependencies = [
 
 [[package]]
 name = "pdf_service"
-version = "0.3.1"
+version = "0.2.8"
 dependencies = [
  "hayro-interpret 0.10.0",
  "hayro-svg 0.10.0",
@@ -8912,7 +8912,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "translate"
-version = "0.3.1"
+version = "0.2.8"
 dependencies = [
  "ai",
  "anyhow",

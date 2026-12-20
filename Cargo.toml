@@ -87,6 +87,10 @@ parser = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc = "0.2"
 
+# 减小 dev 调试信息体积，避免 macOS ld __eh_frame 超过 16MB 警告并加快链接
+[profile.dev]
+debug = "line-tables-only"
+
 # 仅加速开发模式下 PDF SVG 解析与光栅化，业务 crate 仍保持 opt-level = 0
 [profile.dev.package.resvg]
 opt-level = 3
