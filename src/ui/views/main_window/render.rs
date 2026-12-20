@@ -330,11 +330,7 @@ impl MainWindow {
                         } else {
                             self.subscription_list.clone().into_any_element()
                         },
-                    ))
-                    .children(
-                        self.toolbar_view
-                            .update(cx, |tb, cx| tb.render_dropdowns(cx)),
-                    ),
+                    )),
             )
             // 3. 右侧详细面板 — Column 3 (仅在有选中项时显示)
             .when(has_selected_id, |this: gpui::Div| {

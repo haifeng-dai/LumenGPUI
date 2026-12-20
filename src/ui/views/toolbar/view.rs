@@ -1,16 +1,13 @@
 use crate::app_state::data::DataStore;
 use crate::ui::{components::FetchMode, views::main_window::Cancel};
 use components::IconName;
-use gpui::{
-    AppContext, DismissEvent, Entity, EventEmitter, MouseButton, Pixels, Window, div, prelude::*,
-    rems,
-};
+use gpui::{Entity, EventEmitter, MouseButton, Pixels, Window, div, prelude::*, rems};
 use gpui_component::{
-    ActiveTheme, Selectable,
+    ActiveTheme,
     button::{Button, ButtonVariants},
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::{PopupMenu, PopupMenuItem},
+    menu::{DropdownMenu, PopupMenuItem},
 };
 use i18n::{I18nKey, t};
 use services::{
@@ -48,10 +45,6 @@ pub struct ToolbarView {
     /// 搜索输入状态
     search_input: Entity<InputState>,
     subscription_search_input: Entity<InputState>,
-    /// 排序菜单（PopupMenu 实现）
-    sort_menu: Option<Entity<PopupMenu>>,
-    /// 添加文献菜单（PopupMenu 实现）
-    pub add_menu: Option<Entity<PopupMenu>>,
 }
 
 impl ToolbarView {
@@ -99,328 +92,37 @@ impl ToolbarView {
             data_store,
             search_input,
             subscription_search_input,
-            sort_menu: None,
-            add_menu: None,
         }
     }
 
-    fn toggle_sort_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sort_menu.is_some() {
-            self.sort_menu = None;
-            cx.notify();
-            return;
-        }
-
-        let lang = self.app.current_language();
-        let view_weak = cx.entity().downgrade();
-
-        let ui = cx.global::<crate::app_state::ui::UiState>();
-        let view_mode = ui.view_mode;
-        let (current_field, current_order) = (ui.sort_field, ui.sort_order);
-        let (current_feed_field, current_feed_order) = (ui.feed_sort_field, ui.feed_sort_order);
-        let _ = ui;
-
-        let menu = PopupMenu::build(window, cx, move |mut menu, window, _cx| {
-            let width: Pixels = rems(6.25).to_pixels(window.rem_size());
-            menu = menu.min_w(width);
-
-            menu = menu.label(t(I18nKey::SortBy, lang));
-            if view_mode == AppViewMode::Subscription {
-                for (field, label_key) in [
-                    (FeedSortField::DateAdded, I18nKey::SortByDateAdded),
-                    (FeedSortField::Title, I18nKey::SortByTitle),
-                    (FeedSortField::Source, I18nKey::SortBySubscriptionSource),
-                ] {
-                    let view_weak = view_weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(t(label_key, lang))
-                            .checked(current_feed_field == field)
-                            .on_click(move |_, _, cx| {
-                                if let Some(view) = view_weak.upgrade() {
-                                    view.update(cx, |this, cx| {
-                                        cx.emit(ToolbarEvent::FeedSortChanged(
-                                            field,
-                                            current_feed_order,
-                                        ));
-                                        this.sort_menu = None;
-                                        cx.notify();
-                                    });
-                                }
-                            }),
-                    );
-                }
-                menu = menu.separator();
-                for (order, label_key) in [
-                    (SortOrder::Ascending, I18nKey::SortAscending),
-                    (SortOrder::Descending, I18nKey::SortDescending),
-                ] {
-                    let view_weak = view_weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(t(label_key, lang))
-                            .checked(current_feed_order == order)
-                            .on_click(move |_, _, cx| {
-                                if let Some(view) = view_weak.upgrade() {
-                                    view.update(cx, |this, cx| {
-                                        cx.emit(ToolbarEvent::FeedSortChanged(
-                                            current_feed_field,
-                                            order,
-                                        ));
-                                        this.sort_menu = None;
-                                        cx.notify();
-                                    });
-                                }
-                            }),
-                    );
-                }
-                return menu;
-            }
-            menu = menu.item(
-                PopupMenuItem::new(t(I18nKey::SortByTitle, lang))
-                    .checked(current_field == SortField::Title)
-                    .on_click({
-                        let view_weak = view_weak.clone();
-                        move |_, _, cx| {
-                            if let Some(view) = view_weak.upgrade() {
-                                view.update(cx, |this, cx| {
-                                    cx.emit(ToolbarEvent::SortChanged(
-                                        SortField::Title,
-                                        current_order,
-                                    ));
-                                    this.sort_menu = None;
-                                    cx.notify();
-                                });
-                            }
-                        }
-                    }),
-            );
-            menu = menu.item(
-                PopupMenuItem::new(t(I18nKey::SortByAuthor, lang))
-                    .checked(current_field == SortField::Author)
-                    .on_click({
-                        let view_weak = view_weak.clone();
-                        move |_, _, cx| {
-                            if let Some(view) = view_weak.upgrade() {
-                                view.update(cx, |this, cx| {
-                                    cx.emit(ToolbarEvent::SortChanged(
-                                        SortField::Author,
-                                        current_order,
-                                    ));
-                                    this.sort_menu = None;
-                                    cx.notify();
-                                });
-                            }
-                        }
-                    }),
-            );
-            menu = menu.item(
-                PopupMenuItem::new(t(I18nKey::SortByYear, lang))
-                    .checked(current_field == SortField::Year)
-                    .on_click({
-                        let view_weak = view_weak.clone();
-                        move |_, _, cx| {
-                            if let Some(view) = view_weak.upgrade() {
-                                view.update(cx, |this, cx| {
-                                    cx.emit(ToolbarEvent::SortChanged(
-                                        SortField::Year,
-                                        current_order,
-                                    ));
-                                    this.sort_menu = None;
-                                    cx.notify();
-                                });
-                            }
-                        }
-                    }),
-            );
-            menu = menu.item(
-                PopupMenuItem::new(t(I18nKey::Publication, lang))
-                    .checked(current_field == SortField::Journal)
-                    .on_click({
-                        let view_weak = view_weak.clone();
-                        move |_, _, cx| {
-                            if let Some(view) = view_weak.upgrade() {
-                                view.update(cx, |this, cx| {
-                                    cx.emit(ToolbarEvent::SortChanged(
-                                        SortField::Journal,
-                                        current_order,
-                                    ));
-                                    this.sort_menu = None;
-                                    cx.notify();
-                                });
-                            }
-                        }
-                    }),
-            );
-            menu = menu.separator();
-            menu = menu.item(
-                PopupMenuItem::new(t(I18nKey::SortAscending, lang))
-                    .checked(current_order == SortOrder::Ascending)
-                    .on_click({
-                        let view_weak = view_weak.clone();
-                        move |_, _, cx| {
-                            if let Some(view) = view_weak.upgrade() {
-                                view.update(cx, |this, cx| {
-                                    cx.emit(ToolbarEvent::SortChanged(
-                                        current_field,
-                                        SortOrder::Ascending,
-                                    ));
-                                    this.sort_menu = None;
-                                    cx.notify();
-                                });
-                            }
-                        }
-                    }),
-            );
-            menu = menu.item(
-                PopupMenuItem::new(t(I18nKey::SortDescending, lang))
-                    .checked(current_order == SortOrder::Descending)
-                    .on_click({
-                        let view_weak = view_weak.clone();
-                        move |_, _, cx| {
-                            if let Some(view) = view_weak.upgrade() {
-                                view.update(cx, |this, cx| {
-                                    cx.emit(ToolbarEvent::SortChanged(
-                                        current_field,
-                                        SortOrder::Descending,
-                                    ));
-                                    this.sort_menu = None;
-                                    cx.notify();
-                                });
-                            }
-                        }
-                    }),
-            );
-            menu
-        });
-
-        cx.subscribe(&menu, |this: &mut ToolbarView, _, _: &DismissEvent, cx| {
-            this.sort_menu = None;
-            cx.notify();
-        })
-        .detach();
-
-        self.sort_menu = Some(menu);
-        cx.notify();
-    }
-
-    fn toggle_add_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.add_menu.is_some() {
-            self.add_menu = None;
-            cx.notify();
-            return;
-        }
-
-        let lang = self.app.current_language();
-        let view_weak = cx.entity().downgrade();
-
-        let menu = PopupMenu::build(window, cx, move |mut menu, window, _cx| {
-            let width: Pixels = rems(7.5).to_pixels(window.rem_size());
-            menu = menu.min_w(width);
-
-            menu = menu.item(PopupMenuItem::new(t(I18nKey::ManualAdd, lang)).on_click({
-                let view_weak = view_weak.clone();
-                move |_, _, cx| {
-                    if let Some(view) = view_weak.upgrade() {
-                        view.update(cx, |_, cx| {
-                            cx.emit(ToolbarEvent::OpenManualAdd);
-                        });
-                    }
-                }
-            }));
-            menu = menu.separator();
-            menu = menu.item(PopupMenuItem::new("BibTeX").on_click({
-                let view_weak = view_weak.clone();
-                move |_, _, cx| {
-                    if let Some(view) = view_weak.upgrade() {
-                        view.update(cx, |_, cx| {
-                            cx.emit(ToolbarEvent::OpenFetch(FetchMode::BibTeX));
-                        });
-                    }
-                }
-            }));
-            menu = menu.item(PopupMenuItem::new("DOI").on_click({
-                let view_weak = view_weak.clone();
-                move |_, _, cx| {
-                    if let Some(view) = view_weak.upgrade() {
-                        view.update(cx, |_, cx| {
-                            cx.emit(ToolbarEvent::OpenFetch(FetchMode::Doi));
-                        });
-                    }
-                }
-            }));
-            menu = menu.item(PopupMenuItem::new("arXiv").on_click({
-                let view_weak = view_weak.clone();
-                move |_, _, cx| {
-                    if let Some(view) = view_weak.upgrade() {
-                        view.update(cx, |_, cx| {
-                            cx.emit(ToolbarEvent::OpenFetch(FetchMode::ArXiv));
-                        });
-                    }
-                }
-            }));
-            menu = menu.item(PopupMenuItem::new("DBLP").on_click({
-                let view_weak = view_weak.clone();
-                move |_, _, cx| {
-                    if let Some(view) = view_weak.upgrade() {
-                        view.update(cx, |_, cx| {
-                            cx.emit(ToolbarEvent::OpenFetch(FetchMode::Dblp));
-                        });
-                    }
-                }
-            }));
-            menu = menu.item(PopupMenuItem::new("OpenAlex").on_click({
-                let view_weak = view_weak.clone();
-                move |_, _, cx| {
-                    if let Some(view) = view_weak.upgrade() {
-                        view.update(cx, |_, cx| {
-                            cx.emit(ToolbarEvent::OpenFetch(FetchMode::OpenAlex));
-                        });
-                    }
-                }
-            }));
-            menu
-        });
-
-        cx.subscribe(&menu, |this: &mut ToolbarView, _, _: &DismissEvent, cx| {
-            this.add_menu = None;
-            cx.notify();
-        })
-        .detach();
-
-        self.add_menu = Some(menu);
-        cx.notify();
-    }
-
-    fn render_sort_menu(&self, _cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        self.sort_menu.as_ref().map(|menu| {
-            div()
-                .absolute()
-                .top(rems(2.25))
-                .right(rems(8.5))
-                .child(menu.clone())
-        })
-    }
-
-    fn render_add_menu(&self, _cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        self.add_menu.as_ref().map(|menu| {
-            div()
-                .absolute()
-                .top(rems(2.25))
-                .right(rems(3.5))
-                .child(menu.clone())
-        })
-    }
-
-    /// 工具栏横条（不含下拉菜单）
+    /// 工具栏横条
     pub fn render_bar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let (view_mode, has_selected_id) = {
+        let (
+            view_mode,
+            has_selected_id,
+            current_field,
+            current_order,
+            current_feed_field,
+            current_feed_order,
+        ) = {
             let ui = cx.global::<crate::app_state::ui::UiState>();
             let has_selected_id = if ui.view_mode == AppViewMode::Library {
                 !ui.selected_literature_ids.is_empty()
             } else {
                 !ui.selected_feed_item_ids.is_empty()
             };
-            (ui.view_mode, has_selected_id)
+            (
+                ui.view_mode,
+                has_selected_id,
+                ui.sort_field,
+                ui.sort_order,
+                ui.feed_sort_field,
+                ui.feed_sort_order,
+            )
         };
+        let lang = self.app.current_language();
+        let sort_weak = cx.entity().downgrade();
+        let add_weak = cx.entity().downgrade();
 
         div()
             .id("toolbar")
@@ -468,13 +170,120 @@ impl ToolbarView {
                                     .ghost()
                                     .h(rems(1.5))
                                     .w(rems(1.5))
-                                    .selected(self.sort_menu.is_some())
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_sort_menu(window, cx);
-                                    })),
+                                    .dropdown_menu_with_anchor(
+                                        gpui::Anchor::TopRight,
+                                        move |mut menu, window, _cx| {
+                                            let width: Pixels =
+                                                rems(6.25).to_pixels(window.rem_size());
+                                            menu = menu.min_w(width);
+                                            menu = menu.label(t(I18nKey::SortBy, lang));
+
+                                            if view_mode == AppViewMode::Subscription {
+                                                for (field, label_key) in [
+                                                    (
+                                                        FeedSortField::DateAdded,
+                                                        I18nKey::SortByDateAdded,
+                                                    ),
+                                                    (FeedSortField::Title, I18nKey::SortByTitle),
+                                                    (
+                                                        FeedSortField::Source,
+                                                        I18nKey::SortBySubscriptionSource,
+                                                    ),
+                                                ] {
+                                                    let view_weak = sort_weak.clone();
+                                                    menu = menu.item(
+                                                        PopupMenuItem::new(t(label_key, lang))
+                                                            .checked(current_feed_field == field)
+                                                            .on_click(move |_, _, cx| {
+                                                                if let Some(view) =
+                                                                    view_weak.upgrade()
+                                                                {
+                                                                    view.update(cx, |_, cx| {
+                                                                        cx.emit(
+                                                                            ToolbarEvent::FeedSortChanged(
+                                                                                field,
+                                                                                current_feed_order,
+                                                                            ),
+                                                                        );
+                                                                    });
+                                                                }
+                                                            }),
+                                                    );
+                                                }
+                                                menu = menu.separator();
+                                                for (order, label_key) in [
+                                                    (SortOrder::Ascending, I18nKey::SortAscending),
+                                                    (SortOrder::Descending, I18nKey::SortDescending),
+                                                ] {
+                                                    let view_weak = sort_weak.clone();
+                                                    menu = menu.item(
+                                                        PopupMenuItem::new(t(label_key, lang))
+                                                            .checked(current_feed_order == order)
+                                                            .on_click(move |_, _, cx| {
+                                                                if let Some(view) =
+                                                                    view_weak.upgrade()
+                                                                {
+                                                                    view.update(cx, |_, cx| {
+                                                                        cx.emit(
+                                                                            ToolbarEvent::FeedSortChanged(
+                                                                                current_feed_field,
+                                                                                order,
+                                                                            ),
+                                                                        );
+                                                                    });
+                                                                }
+                                                            }),
+                                                    );
+                                                }
+                                                return menu;
+                                            }
+
+                                            for (field, label_key) in [
+                                                (SortField::Title, I18nKey::SortByTitle),
+                                                (SortField::Author, I18nKey::SortByAuthor),
+                                                (SortField::Year, I18nKey::SortByYear),
+                                                (SortField::Journal, I18nKey::Publication),
+                                            ] {
+                                                let view_weak = sort_weak.clone();
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(t(label_key, lang))
+                                                        .checked(current_field == field)
+                                                        .on_click(move |_, _, cx| {
+                                                            if let Some(view) = view_weak.upgrade() {
+                                                                view.update(cx, |_, cx| {
+                                                                    cx.emit(ToolbarEvent::SortChanged(
+                                                                        field,
+                                                                        current_order,
+                                                                    ));
+                                                                });
+                                                            }
+                                                        }),
+                                                );
+                                            }
+                                            menu = menu.separator();
+                                            for (order, label_key) in [
+                                                (SortOrder::Ascending, I18nKey::SortAscending),
+                                                (SortOrder::Descending, I18nKey::SortDescending),
+                                            ] {
+                                                let view_weak = sort_weak.clone();
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(t(label_key, lang))
+                                                        .checked(current_order == order)
+                                                        .on_click(move |_, _, cx| {
+                                                            if let Some(view) = view_weak.upgrade() {
+                                                                view.update(cx, |_, cx| {
+                                                                    cx.emit(ToolbarEvent::SortChanged(
+                                                                        current_field,
+                                                                        order,
+                                                                    ));
+                                                                });
+                                                            }
+                                                        }),
+                                                );
+                                            }
+                                            menu
+                                        },
+                                    ),
                             )
                             .when(view_mode == AppViewMode::Library, |this| {
                                 this.child(
@@ -495,24 +304,65 @@ impl ToolbarView {
                                         })),
                                 )
                             })
-                            .child(
-                                Button::new("add-literature")
+                            .child({
+                                let add_button = Button::new("add-literature")
                                     .icon(IconName::Add)
                                     .ghost()
                                     .h(rems(1.5))
-                                    .w(rems(1.5))
-                                    .selected(self.add_menu.is_some())
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if view_mode == AppViewMode::Subscription {
+                                    .w(rems(1.5));
+                                if view_mode == AppViewMode::Subscription {
+                                    add_button
+                                        .on_click(cx.listener(|_, _, _, cx| {
                                             cx.emit(ToolbarEvent::AddSubscription);
-                                        } else {
-                                            this.toggle_add_menu(window, cx);
-                                        }
-                                    })),
-                            )
+                                        }))
+                                        .into_any_element()
+                                } else {
+                                    add_button
+                                        .dropdown_menu_with_anchor(
+                                            gpui::Anchor::TopRight,
+                                            move |mut menu, window, _cx| {
+                                                let width: Pixels =
+                                                    rems(7.5).to_pixels(window.rem_size());
+                                                menu = menu.min_w(width);
+                                                for (label, event) in [
+                                                    (
+                                                        t(I18nKey::ManualAdd, lang),
+                                                        ToolbarEvent::OpenManualAdd,
+                                                    ),
+                                                    ("BibTeX", ToolbarEvent::OpenFetch(FetchMode::BibTeX)),
+                                                    ("DOI", ToolbarEvent::OpenFetch(FetchMode::Doi)),
+                                                    ("arXiv", ToolbarEvent::OpenFetch(FetchMode::ArXiv)),
+                                                    ("DBLP", ToolbarEvent::OpenFetch(FetchMode::Dblp)),
+                                                    ("OpenAlex", ToolbarEvent::OpenFetch(FetchMode::OpenAlex)),
+                                                ] {
+                                                    let view_weak = add_weak.clone();
+                                                    let event = event.clone();
+                                                    let is_manual =
+                                                        matches!(event, ToolbarEvent::OpenManualAdd);
+                                                    menu = menu.item(
+                                                        PopupMenuItem::new(label).on_click(
+                                                            move |_, _, cx| {
+                                                                if let Some(view) =
+                                                                    view_weak.upgrade()
+                                                                {
+                                                                    let event = event.clone();
+                                                                    view.update(cx, |_, cx| {
+                                                                        cx.emit(event);
+                                                                    });
+                                                                }
+                                                            },
+                                                        ),
+                                                    );
+                                                    if is_manual {
+                                                        menu = menu.separator();
+                                                    }
+                                                }
+                                                menu
+                                            },
+                                        )
+                                        .into_any_element()
+                                }
+                            })
                             .when(has_selected_id, |this| {
                                 this.child(
                                     Button::new("close-details-panel")
@@ -535,25 +385,10 @@ impl ToolbarView {
             )
             .into_any_element()
     }
-
-    /// 下拉菜单（需由父级在内容区之后渲染，确保覆盖内容区）
-    pub fn render_dropdowns(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let mut children = Vec::new();
-        if let Some(menu) = self.render_sort_menu(cx) {
-            children.push(menu.into_any_element());
-        }
-        if let Some(menu) = self.render_add_menu(cx) {
-            children.push(menu.into_any_element());
-        }
-        children
-    }
 }
 
 impl Render for ToolbarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut children: Vec<gpui::AnyElement> =
-            vec![self.render_bar(window, cx).into_any_element()];
-        children.extend(self.render_dropdowns(cx));
-        div().relative().w_full().h(rems(2.5)).children(children)
+        self.render_bar(window, cx)
     }
 }
