@@ -1,10 +1,11 @@
 use components::IconName;
-use components::{muted_textarea, selector};
+use components::muted_textarea;
 use gpui::prelude::*;
-use gpui::{AppContext, Entity, SharedString, div};
+use gpui::{AppContext, Entity, SharedString, div, rems};
 use gpui_component::{
     ActiveTheme, Icon, h_flex,
     input::{InputEvent, TextareaState},
+    select::Select,
     setting::{SettingGroup, SettingItem, SettingPage},
 };
 use i18n::{I18nKey, t};
@@ -16,18 +17,7 @@ use super::{SettingsWindow, lang};
 impl SettingsWindow {
     pub(super) fn ai_chat_page(&self, app: Arc<MainApp>, cx: &mut Context<Self>) -> SettingPage {
         let l = lang(cx);
-        let (ai_sel_opts, ai_sel_active): (Vec<(SharedString, SharedString)>, SharedString) = {
-            let entries = app.ai_service.list_backends();
-            let active = app
-                .ai_service
-                .active_chat_backend_name()
-                .unwrap_or_default();
-            let opts = entries
-                .into_iter()
-                .map(|e| (e.name.clone().into(), e.name.into()))
-                .collect();
-            (opts, active.into())
-        };
+        let has_ai_backends = !app.ai_service.list_backends().is_empty();
 
         // System prompt textarea
         let sys_prompt = {
@@ -77,40 +67,29 @@ impl SettingsWindow {
                     .item(sys_prompt),
             );
 
-        if !ai_sel_opts.is_empty() {
+        if has_ai_backends {
+            let chat_ai_backend_select = self.chat_ai_backend_select.clone();
             base = base.group(
                 SettingGroup::new()
                     .title(t(I18nKey::BackendSelection, l))
-                    .item(SettingItem::render({
-                        let ai_sel_opts = ai_sel_opts.clone();
-                        let ai_sel_active = ai_sel_active.clone();
-                        let app = app.clone();
-                        move |_, _, cx| {
-                            let l = lang(cx);
-                            let current = ai_sel_active.clone();
-                            let app_clone = app.clone();
-                            h_flex()
-                                .justify_between()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .child(t(I18nKey::ActiveBackend, l)),
-                                )
-                                .child(selector(
-                                    "chat-ai-active-select",
-                                    ai_sel_opts.clone(),
-                                    current,
-                                    false,
-                                    move |v, _, _cx| {
-                                        let _ = app_clone
-                                            .ai_service
-                                            .set_active_chat_backend(v.as_ref());
-                                        app_clone.notify_ui_changed();
-                                    },
-                                ))
-                        }
+                    .item(SettingItem::render(move |_, _, cx| {
+                        let l = lang(cx);
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .child(t(I18nKey::ActiveBackend, l)),
+                            )
+                            .child(
+                                div().w(rems(10.0)).child(
+                                    Select::new(&chat_ai_backend_select)
+                                        .id("chat-ai-active-select")
+                                        .w_full(),
+                                ),
+                            )
                     })),
             );
         }

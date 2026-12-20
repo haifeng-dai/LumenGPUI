@@ -68,7 +68,8 @@ impl super::PdfReaderView {
     /// 从 ConfigStore observer 更新语言（观察者模式入口）
     pub fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
         self.language = language;
-        // 如果 SelectState 已存在，需要重新生成或更新其选项的语言（为了简单，我们清空它，下次获取时会重新用新语言创建）
+        self.translation_engine_select = None;
+        self.translation_engine_select_sub = None;
         cx.notify();
     }
 

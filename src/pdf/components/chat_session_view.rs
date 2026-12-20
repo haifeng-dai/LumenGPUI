@@ -4,15 +4,16 @@ use crate::pdf::components::streaming_bubble::{
     CHAT_BODY_FONT_SIZE, CHAT_REASONING_FONT_SIZE, StreamingBubbleView, chat_body_style,
     chat_reasoning_style,
 };
-use components::{IconName, selector_fill};
+use components::{IconName, SelectVec, select_index, select_vec};
 use gpui::prelude::*;
 use gpui::{
-    Bounds, Context, FontWeight, Point, TitlebarOptions, WeakEntity, Window, WindowBounds,
-    WindowKind, WindowOptions, div, list, px, relative, size,
+    Bounds, Context, FontWeight, Point, SharedString, TitlebarOptions, WeakEntity, Window,
+    WindowBounds, WindowKind, WindowOptions, div, list, px, relative, rems, size,
 };
 use gpui_component::Root;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::select::{Select, SelectEvent, SelectState};
 use gpui_component::{ActiveTheme, Disableable, Icon, h_flex, label::Label, v_flex};
 use i18n::{I18nKey, Language};
 use log::debug;
@@ -47,6 +48,9 @@ pub struct ChatSessionView {
     message_siblings: std::collections::HashMap<String, Vec<String>>,
     cached_attachments: Vec<models::Attachment>,
     copied_message_id: Option<String>,
+    chat_backend_select: Option<gpui::Entity<SelectState<SelectVec>>>,
+    chat_backend_select_sub: Option<gpui::Subscription>,
+    chat_backend_options_cache: Vec<(SharedString, SharedString)>,
 }
 
 impl ChatSessionView {
@@ -86,6 +90,9 @@ impl ChatSessionView {
             message_siblings: std::collections::HashMap::new(),
             cached_attachments: Vec::new(),
             copied_message_id: None,
+            chat_backend_select: None,
+            chat_backend_select_sub: None,
+            chat_backend_options_cache: Vec::new(),
         };
         view.reload_siblings();
         view.cached_attachments = view
@@ -1124,6 +1131,50 @@ impl gpui::Render for ChatSessionView {
             (options, current, parent)
         });
 
+        if let Some((options, current, _)) = &backend_options {
+            let options_changed = self.chat_backend_options_cache != *options;
+            if self.chat_backend_select.is_none() || options_changed {
+                let selected_index = select_index(options, current);
+                let items = select_vec(options.clone());
+                let select = cx.new(|cx| SelectState::new(items, selected_index, window, cx));
+                let parent_weak = self.parent_handle.clone();
+                let sub = cx.subscribe_in(
+                    &select,
+                    window,
+                    move |_this: &mut ChatSessionView,
+                          _,
+                          event: &SelectEvent<SelectVec>,
+                          _window,
+                          cx| {
+                        if let SelectEvent::Confirm(Some(value)) = event {
+                            if let Some(parent) = parent_weak.upgrade() {
+                                parent.update(cx, |parent, _| {
+                                    if let Some(delegate) = &parent.delegate {
+                                        delegate.set_active_chat_backend(value.to_string());
+                                    }
+                                });
+                            }
+                        }
+                    },
+                );
+                self.chat_backend_select = Some(select);
+                self.chat_backend_select_sub = Some(sub);
+                self.chat_backend_options_cache = options.clone();
+            } else if let Some(select) = self.chat_backend_select.clone() {
+                let needs_sync = select
+                    .read(cx)
+                    .selected_value()
+                    .is_none_or(|value| value.as_ref() != current);
+                if needs_sync {
+                    let value: SharedString = current.clone().into();
+                    select.update(cx, |state, cx| {
+                        state.set_selected_value(&value, window, cx);
+                    });
+                }
+            }
+        }
+        let chat_backend_select = self.chat_backend_select.clone();
+
         self.cached_attachments = self
             .delegate
             .as_ref()
@@ -1579,20 +1630,9 @@ impl gpui::Render for ChatSessionView {
                                 .items_center()
                                 .gap_1()
                                 .mb_1()
-                                .when_some(backend_options, |this, (options, current, parent)| {
-                                    this.child(selector_fill(
-                                        "chat-backend-select",
-                                        options,
-                                        current.into(),
-                                        false,
-                                        move |value, _, app_cx| {
-                                            parent.update(app_cx, |parent, _| {
-                                                if let Some(delegate) = &parent.delegate {
-                                                    delegate
-                                                        .set_active_chat_backend(value.to_string());
-                                                }
-                                            });
-                                        },
+                                .when_some(chat_backend_select, |this, select| {
+                                    this.child(div().flex_grow(1.0).min_w(rems(8.0)).child(
+                                        Select::new(&select).id("chat-backend-select").w_full(),
                                     ))
                                 })
                                 .child(
