@@ -98,6 +98,17 @@ struct SurfaceDefaults {
     sidebar_tab_inactive: &'static str,
     drop_overlay: &'static str,
     label_disabled: &'static str,
+    app: &'static str,
+    canvas: &'static str,
+    field: &'static str,
+    divider: &'static str,
+    button_rim: &'static str,
+    button_rim_border: &'static str,
+    accent_soft: &'static str,
+    danger_soft: &'static str,
+    warning_soft: &'static str,
+    success_soft: &'static str,
+    navigation_selected_border: &'static str,
 }
 
 const LIGHT_SURFACE: SurfaceDefaults = SurfaceDefaults {
@@ -118,6 +129,17 @@ const LIGHT_SURFACE: SurfaceDefaults = SurfaceDefaults {
     sidebar_tab_inactive: "#383a42cc",
     drop_overlay: "#fafafae6",
     label_disabled: "#a0a1a780",
+    app: "#ffffff",
+    canvas: "#ffffff",
+    field: "#ffffff",
+    divider: "#e5e5e780",
+    button_rim: "#e5e5e659",
+    button_rim_border: "#d4d4d8",
+    accent_soft: "#007aff14",
+    danger_soft: "#e456491a",
+    warning_soft: "#eab3081a",
+    success_soft: "#22c55e1a",
+    navigation_selected_border: "#d4d4d8",
 };
 
 const DARK_SURFACE: SurfaceDefaults = SurfaceDefaults {
@@ -138,6 +160,17 @@ const DARK_SURFACE: SurfaceDefaults = SurfaceDefaults {
     sidebar_tab_inactive: "#abb2bfcc",
     drop_overlay: "#282c34e6",
     label_disabled: "#5c637080",
+    app: "#121316",
+    canvas: "#121316",
+    field: "#18191c",
+    divider: "#282a2e80",
+    button_rim: "#3e445280",
+    button_rim_border: "#3e4452",
+    accent_soft: "#388bfd1f",
+    danger_soft: "#f871711a",
+    warning_soft: "#f59e0b1a",
+    success_soft: "#16a34a1a",
+    navigation_selected_border: "#3e4452",
 };
 
 /// 把表面色方案解析为最终色值（带浅/深模式回退）。
@@ -170,6 +203,20 @@ pub fn resolve_surface(colors: &SurfaceColors, is_dark: bool) -> ResolvedSurface
         sidebar_tab_inactive: resolve_field(&colors.sidebar_tab_inactive, def.sidebar_tab_inactive),
         drop_overlay: resolve_field(&colors.drop_overlay, def.drop_overlay),
         label_disabled: resolve_field(&colors.label_disabled, def.label_disabled),
+        app: resolve_field(&colors.app, def.app),
+        canvas: resolve_field(&colors.canvas, def.canvas),
+        field: resolve_field(&colors.field, def.field),
+        divider: resolve_field(&colors.divider, def.divider),
+        button_rim: resolve_field(&colors.button_rim, def.button_rim),
+        button_rim_border: resolve_field(&colors.button_rim_border, def.button_rim_border),
+        accent_soft: resolve_field(&colors.accent_soft, def.accent_soft),
+        danger_soft: resolve_field(&colors.danger_soft, def.danger_soft),
+        warning_soft: resolve_field(&colors.warning_soft, def.warning_soft),
+        success_soft: resolve_field(&colors.success_soft, def.success_soft),
+        navigation_selected_border: resolve_field(
+            &colors.navigation_selected_border,
+            def.navigation_selected_border,
+        ),
     }
 }
 
@@ -289,6 +336,12 @@ pub fn apply_colors_to_theme(colors: &ThemeColors, theme: &mut Theme) {
     if let Some(c) = &colors.tab_bar {
         theme.tab_bar = parse_color(c);
     }
+    if let Some(c) = &colors.tab_bar_segmented {
+        theme.tab_bar_segmented = parse_color(c);
+    }
+    if let Some(c) = &colors.tab_active_foreground {
+        theme.tab_active_foreground = parse_color(c);
+    }
     if let Some(c) = &colors.caret {
         theme.caret = parse_color(c);
     }
@@ -321,6 +374,102 @@ pub fn apply_colors_to_theme(colors: &ThemeColors, theme: &mut Theme) {
     }
     if let Some(c) = &colors.yellow {
         theme.yellow = parse_color(c);
+    }
+    if let Some(c) = &colors.scrollbar {
+        theme.scrollbar = parse_color(c);
+    }
+    if let Some(c) = &colors.scrollbar_thumb_hover {
+        theme.scrollbar_thumb_hover = parse_color(c);
+    }
+    if let Some(c) = &colors.secondary_hover {
+        theme.secondary_hover = parse_color(c);
+    }
+    if let Some(c) = &colors.secondary_active {
+        theme.secondary_active = parse_color(c);
+    }
+    if let Some(c) = &colors.secondary_foreground {
+        theme.secondary_foreground = parse_color(c);
+    }
+    if let Some(c) = &colors.primary_hover {
+        theme.primary_hover = parse_color(c);
+    }
+    if let Some(c) = &colors.primary_active {
+        theme.primary_active = parse_color(c);
+    }
+    if let Some(c) = &colors.danger_hover {
+        theme.danger_hover = parse_color(c);
+    }
+    if let Some(c) = &colors.danger_active {
+        theme.danger_active = parse_color(c);
+    }
+    if let Some(c) = &colors.success_foreground {
+        theme.success_foreground = parse_color(c);
+    }
+    if let Some(c) = &colors.warning_foreground {
+        theme.warning_foreground = parse_color(c);
+    }
+    if let Some(c) = &colors.info_foreground {
+        theme.info_foreground = parse_color(c);
+    }
+    if let Some(c) = &colors.link_hover {
+        theme.link_hover = parse_color(c);
+    }
+    if let Some(c) = &colors.link_active {
+        theme.link_active = parse_color(c);
+    }
+    if let Some(c) = &colors.list {
+        theme.colors.list = parse_color(c);
+    }
+    if let Some(c) = &colors.list_hover {
+        theme.list_hover = parse_color(c);
+    }
+    if let Some(c) = &colors.list_active {
+        theme.list_active = parse_color(c);
+    }
+    if let Some(c) = &colors.list_active_border {
+        theme.list_active_border = parse_color(c);
+    }
+    if let Some(c) = &colors.sidebar_accent_foreground {
+        theme.sidebar_accent_foreground = parse_color(c);
+    }
+    if let Some(c) = &colors.window_border {
+        theme.window_border = parse_color(c);
+    }
+    if let Some(c) = &colors.button_secondary {
+        theme.button_secondary = parse_color(c);
+    }
+    if let Some(c) = &colors.button_secondary_hover {
+        theme.button_secondary_hover = parse_color(c);
+    }
+    if let Some(c) = &colors.button_secondary_active {
+        theme.button_secondary_active = parse_color(c);
+    }
+    if let Some(c) = &colors.button_secondary_foreground {
+        theme.button_secondary_foreground = parse_color(c);
+    }
+    if let Some(c) = &colors.button_primary {
+        theme.button_primary = parse_color(c);
+    }
+    if let Some(c) = &colors.button_primary_hover {
+        theme.button_primary_hover = parse_color(c);
+    }
+    if let Some(c) = &colors.button_primary_active {
+        theme.button_primary_active = parse_color(c);
+    }
+    if let Some(c) = &colors.button_primary_foreground {
+        theme.button_primary_foreground = parse_color(c);
+    }
+    if let Some(c) = &colors.button_danger {
+        theme.button_danger = parse_color(c);
+    }
+    if let Some(c) = &colors.button_danger_hover {
+        theme.button_danger_hover = parse_color(c);
+    }
+    if let Some(c) = &colors.button_danger_active {
+        theme.button_danger_active = parse_color(c);
+    }
+    if let Some(c) = &colors.button_danger_foreground {
+        theme.button_danger_foreground = parse_color(c);
     }
 }
 
