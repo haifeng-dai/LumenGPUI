@@ -98,6 +98,12 @@ impl super::PdfReaderView {
                                     cx.notify();
                                 }
                                 Ok(RenderOutput::Page { page, rendered, .. }) => {
+                                    if this.render_suspended
+                                        || job.render_generation
+                                            != this.pdf_service.current_render_generation()
+                                    {
+                                        return;
+                                    }
                                     let page_u16 = page as u16;
                                     if matches!(job.kind, JobKind::Thumb(_)) {
                                         this.on_thumbnail_rendered(
@@ -158,6 +164,7 @@ impl super::PdfReaderView {
                                             Some(svg),
                                             None,
                                             target_px,
+                                            None,
                                             cx,
                                             move |this| {
                                                 this.pins.iter().any(|p| p.id == pin_id_check)
@@ -265,6 +272,29 @@ impl super::PdfReaderView {
                                 }
                                 Ok(RenderOutput::PagesExtracted { .. }) => {}
                                 Err(e) => {
+                                    match job.kind {
+                                        JobKind::Page(p) => {
+                                            if !this.render_suspended
+                                                && job.render_generation
+                                                    == this.pdf_service.current_render_generation()
+                                            {
+                                                this.page_render_requests_pending.remove(&(p as u16));
+                                            } else {
+                                                return;
+                                            }
+                                        }
+                                        JobKind::Thumb(p) => {
+                                            if !this.render_suspended
+                                                && job.render_generation
+                                                    == this.pdf_service.current_render_generation()
+                                            {
+                                                this.thumb_render_requests_pending.remove(&(p as u16));
+                                            } else {
+                                                return;
+                                            }
+                                        }
+                                        _ => {}
+                                    }
                                     error!("PDF Worker 错误 {:?}: {e}", job.kind);
                                     if matches!(job.kind, JobKind::Sizes | JobKind::DeletePages(_))
                                     {

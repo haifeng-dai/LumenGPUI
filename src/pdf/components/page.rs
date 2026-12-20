@@ -20,12 +20,15 @@ fn thumbnail_response_in_keep_range(
 
 impl PdfReaderView {
     /// 统一后台 SVG 解析/光栅化入口。`parsed` 为 `Some` 时免重解析；
-    /// 在耗时较长的 `render_parsed` 前通过 `still_needed` 二次校验可见性。
+    /// `render_generation` 为 `Some(gen)` 时在解析失败、光栅化前及完成回调均校验暂停与代次，
+    /// 浮图（PinSvg）传入 `None` 以豁免。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn_svg_raster(
         &mut self,
         svg: Option<Arc<String>>,
         parsed: Option<Arc<gpui::ParsedSvg>>,
         target_px: i32,
+        render_generation: Option<u64>,
         cx: &mut Context<Self>,
         still_needed: impl FnOnce(&Self) -> bool + 'static,
         on_done: impl FnOnce(
@@ -36,6 +39,12 @@ impl PdfReaderView {
     ) {
         let renderer = cx.svg_renderer();
         let target_size = gpui::size(gpui::DevicePixels(target_px), gpui::DevicePixels(target_px));
+        let is_gen_valid = move |this: &Self| match render_generation {
+            Some(expected) => {
+                !this.render_suspended && this.pdf_service.current_render_generation() == expected
+            }
+            None => true,
+        };
         cx.spawn(async move |this, cx| {
             let parsed_res = match parsed {
                 Some(p) => Ok(p),
@@ -56,12 +65,17 @@ impl PdfReaderView {
             let parsed = match parsed_res {
                 Ok(p) => p,
                 Err(e) => {
-                    let _ = this.update(cx, |this, cx| on_done(this, Err(e), cx));
+                    let _ = this.update(cx, |this, cx| {
+                        if !is_gen_valid(this) {
+                            return;
+                        }
+                        on_done(this, Err(e), cx);
+                    });
                     return;
                 }
             };
             let keep = this
-                .update(cx, |this, _| still_needed(this))
+                .update(cx, |this, _| is_gen_valid(this) && still_needed(this))
                 .unwrap_or(false);
             if !keep {
                 return;
@@ -76,6 +90,9 @@ impl PdfReaderView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if !is_gen_valid(this) {
+                    return;
+                }
                 on_done(this, img_res.map(|img| (parsed, img)), cx);
             });
         })
@@ -83,9 +100,10 @@ impl PdfReaderView {
     }
 
     fn page_in_visible_buffer(&self, page_usize: usize) -> bool {
-        self.total_pages == 0
-            || (page_usize + 1 >= self.visible_page_first
-                && page_usize <= self.visible_page_last + 1)
+        !self.render_suspended
+            && (self.total_pages == 0
+                || (page_usize + 1 >= self.visible_page_first
+                    && page_usize <= self.visible_page_last + 1))
     }
 
     pub(crate) fn rasterize_parsed_page(
@@ -94,7 +112,11 @@ impl PdfReaderView {
         parsed: Arc<gpui::ParsedSvg>,
         cx: &mut Context<Self>,
     ) {
+        if self.render_suspended {
+            return;
+        }
         let page_usize = page as usize;
+        let render_gen = self.pdf_service.current_render_generation();
         let (display_w, _) = helpers::page_display_size(
             &self.page_sizes,
             page_usize,
@@ -106,6 +128,7 @@ impl PdfReaderView {
             None,
             Some(parsed),
             target_px,
+            Some(render_gen),
             cx,
             move |this| this.page_in_visible_buffer(page_usize),
             move |this, res, cx| {
@@ -120,6 +143,9 @@ impl PdfReaderView {
         result: Result<(Arc<gpui::ParsedSvg>, Arc<gpui::RenderImage>), String>,
         cx: &mut Context<Self>,
     ) {
+        if self.render_suspended {
+            return;
+        }
         let page_usize = page as usize;
         self.page_render_requests_pending.remove(&page);
         if !self.page_in_visible_buffer(page_usize) {
@@ -147,6 +173,9 @@ impl PdfReaderView {
         _height_pt: f32,
         cx: &mut Context<Self>,
     ) {
+        if self.render_suspended {
+            return;
+        }
         let page_usize = page as usize;
         if !self.page_in_visible_buffer(page_usize) {
             debug!(
@@ -156,6 +185,7 @@ impl PdfReaderView {
             self.page_render_requests_pending.remove(&page);
             return;
         }
+        let render_gen = self.pdf_service.current_render_generation();
         let cached = self
             .page_parsed_svgs
             .get(page_usize)
@@ -171,6 +201,7 @@ impl PdfReaderView {
             Some(svg),
             cached,
             target_px,
+            Some(render_gen),
             cx,
             move |this| this.page_in_visible_buffer(page_usize),
             move |this, res, cx| {
@@ -187,6 +218,9 @@ impl PdfReaderView {
         _height_pt: f32,
         cx: &mut Context<Self>,
     ) {
+        if self.render_suspended {
+            return;
+        }
         let page_usize = page as usize;
         if !self.thumb_render_requests_pending.remove(&page)
             || !thumbnail_response_in_keep_range(
@@ -197,6 +231,7 @@ impl PdfReaderView {
         {
             return;
         }
+        let render_gen = self.pdf_service.current_render_generation();
         let cached = self
             .page_parsed_svgs
             .get(page_usize)
@@ -206,6 +241,7 @@ impl PdfReaderView {
             Some(svg),
             cached,
             target_px,
+            Some(render_gen),
             cx,
             move |this| {
                 thumbnail_response_in_keep_range(
@@ -340,7 +376,7 @@ impl PdfReaderView {
         last: usize,
         cx: &mut Context<Self>,
     ) {
-        if self.worker_state != super::super::types::WorkerState::Running {
+        if self.render_suspended || self.worker_state != super::super::types::WorkerState::Running {
             return;
         }
 
@@ -391,6 +427,9 @@ impl PdfReaderView {
 
     /// 统一入口：计算可见范围 → 淘汰远页 → 调度渲染请求。
     pub(crate) fn refresh_page_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.render_suspended {
+            return;
+        }
         let (first, last) = self.calculate_visible_range(window);
         if first == self.visible_page_first && last == self.visible_page_last && !self.zoom_changed
         {

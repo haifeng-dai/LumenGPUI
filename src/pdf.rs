@@ -186,6 +186,7 @@ pub struct PdfReaderView {
     pub(crate) visible_page_first: usize,
     pub(crate) visible_page_last: usize,
     pub(crate) page_render_requests_pending: HashSet<u16>,
+    pub(crate) render_suspended: bool,
     // ─── 缩略图可见性管理 ──────────────────────────────
     pub(crate) visible_thumb_first: usize,
     pub(crate) visible_thumb_last: usize,

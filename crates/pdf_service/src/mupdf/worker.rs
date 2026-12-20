@@ -4,7 +4,7 @@
 //! shared `Arc<String>` SVGs scheduled by viewport priority and prune barriers.
 
 use super::{RenderedPage, service::Document};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
@@ -25,6 +25,11 @@ const MAX_CACHED_TEXTS: usize = 256;
 #[derive(Clone, Debug, PartialEq)]
 pub enum JobKind {
     Close,
+    /// Suspend render jobs and release local/shared render caches for this reader
+    /// instance while keeping the reader registered and document metadata alive.
+    SuspendRender,
+    /// Resume accepting render jobs for this reader instance.
+    ResumeRender,
     /// Mark `job.path` as the active foreground PDF tab (empty path clears the
     /// active document, e.g. when returning to the library view).
     ActivateDocument,
@@ -77,6 +82,7 @@ pub struct RenderJob {
     pub path: String,
     pub kind: JobKind,
     pub epoch: u64,
+    pub render_generation: u64,
 }
 
 /// What a job produced.
@@ -168,7 +174,7 @@ fn enqueue_job(pending: &mut VecDeque<RenderJob>, job: RenderJob) {
     pending.push_back(job);
 }
 
-fn register_reader(readers: &mut HashMap<String, std::collections::HashSet<u32>>, job: &RenderJob) {
+fn register_reader(readers: &mut HashMap<String, HashSet<u32>>, job: &RenderJob) {
     if job.doc_id != 0 && !job.path.is_empty() && !matches!(job.kind, JobKind::Close) {
         readers
             .entry(job.path.clone())
@@ -177,11 +183,75 @@ fn register_reader(readers: &mut HashMap<String, std::collections::HashSet<u32>>
     }
 }
 
+fn is_render_only_job(kind: &JobKind) -> bool {
+    matches!(
+        kind,
+        JobKind::Page(_)
+            | JobKind::Thumb(_)
+            | JobKind::PrunePages { .. }
+            | JobKind::PruneThumbs { .. }
+            | JobKind::ActivateDocument
+    )
+}
+
+fn all_readers_suspended(
+    readers: &HashMap<String, HashSet<u32>>,
+    suspended_ids: &HashSet<u32>,
+    path: &str,
+) -> bool {
+    readers
+        .get(path)
+        .is_none_or(|set| set.is_empty() || set.iter().all(|id| suspended_ids.contains(id)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn receive_job(
+    job: RenderJob,
+    pending: &mut VecDeque<RenderJob>,
+    active_doc: &mut Option<u32>,
+    main_windows: &mut HashMap<u32, (usize, usize)>,
+    thumb_windows: &mut HashMap<u32, (usize, usize)>,
+    readers: &mut HashMap<String, HashSet<u32>>,
+    suspended_ids: &mut HashSet<u32>,
+    store: &mut Store,
+) {
+    register_reader(readers, &job);
+    match job.kind {
+        JobKind::SuspendRender => {
+            if job.doc_id != 0 {
+                suspended_ids.insert(job.doc_id);
+                pending.retain(|queued| {
+                    queued.doc_id != job.doc_id || !is_render_only_job(&queued.kind)
+                });
+                main_windows.remove(&job.doc_id);
+                thumb_windows.remove(&job.doc_id);
+                if *active_doc == Some(job.doc_id) {
+                    *active_doc = None;
+                }
+                if !job.path.is_empty() && all_readers_suspended(readers, suspended_ids, &job.path)
+                {
+                    store.release_render_cache(&job.path);
+                }
+            }
+        }
+        JobKind::ResumeRender => {
+            suspended_ids.remove(&job.doc_id);
+        }
+        _ => {
+            if suspended_ids.contains(&job.doc_id) && is_render_only_job(&job.kind) {
+                return;
+            }
+            enqueue_job(pending, job);
+        }
+    }
+}
+
 /// Apply a `Close` barrier for a single reader instance.
 ///
 /// Discards queued jobs belonging to `close.doc_id` submitted before the close
 /// barrier, removes its scheduling state, and closes the shared document cache
 /// only when no other reader instance still references `close.path`.
+#[allow(clippy::too_many_arguments)]
 fn apply_close_reader(
     pending: &mut VecDeque<RenderJob>,
     pos: usize,
@@ -189,7 +259,8 @@ fn apply_close_reader(
     active_doc: &mut Option<u32>,
     main_windows: &mut HashMap<u32, (usize, usize)>,
     thumb_windows: &mut HashMap<u32, (usize, usize)>,
-    readers: &mut HashMap<String, std::collections::HashSet<u32>>,
+    readers: &mut HashMap<String, HashSet<u32>>,
+    suspended_ids: &mut HashSet<u32>,
 ) -> bool {
     let mut index = 0;
     pending.retain(|job| {
@@ -207,6 +278,7 @@ fn apply_close_reader(
     }
     main_windows.remove(&close.doc_id);
     thumb_windows.remove(&close.doc_id);
+    suspended_ids.remove(&close.doc_id);
     let should_close_doc = match readers.get_mut(&close.path) {
         Some(set) => {
             set.remove(&close.doc_id);
@@ -394,15 +466,24 @@ fn run(queue: Receiver<RenderJob>, results: UnboundedSender<RenderResult>) {
     let mut active_doc: Option<u32> = None;
     let mut main_windows: HashMap<u32, (usize, usize)> = HashMap::new();
     let mut thumb_windows: HashMap<u32, (usize, usize)> = HashMap::new();
-    let mut readers: HashMap<String, std::collections::HashSet<u32>> = HashMap::new();
+    let mut readers: HashMap<String, HashSet<u32>> = HashMap::new();
+    let mut suspended_ids: HashSet<u32> = HashSet::new();
     let mut high_priority_streak = 0usize;
     let mut disconnected = false;
     loop {
         if pending.is_empty() && !disconnected {
             match queue.recv() {
                 Ok(job) => {
-                    register_reader(&mut readers, &job);
-                    enqueue_job(&mut pending, job);
+                    receive_job(
+                        job,
+                        &mut pending,
+                        &mut active_doc,
+                        &mut main_windows,
+                        &mut thumb_windows,
+                        &mut readers,
+                        &mut suspended_ids,
+                        &mut store,
+                    );
                 }
                 Err(_) => disconnected = true,
             }
@@ -410,8 +491,16 @@ fn run(queue: Receiver<RenderJob>, results: UnboundedSender<RenderResult>) {
         loop {
             match queue.try_recv() {
                 Ok(job) => {
-                    register_reader(&mut readers, &job);
-                    enqueue_job(&mut pending, job);
+                    receive_job(
+                        job,
+                        &mut pending,
+                        &mut active_doc,
+                        &mut main_windows,
+                        &mut thumb_windows,
+                        &mut readers,
+                        &mut suspended_ids,
+                        &mut store,
+                    );
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -432,8 +521,11 @@ fn run(queue: Receiver<RenderJob>, results: UnboundedSender<RenderResult>) {
                 &mut main_windows,
                 &mut thumb_windows,
                 &mut readers,
+                &mut suspended_ids,
             ) {
                 store.close(&close.path);
+            } else if all_readers_suspended(&readers, &suspended_ids, &close.path) {
+                store.release_render_cache(&close.path);
             }
             continue;
         }
@@ -502,7 +594,11 @@ fn run(queue: Receiver<RenderJob>, results: UnboundedSender<RenderResult>) {
             &mut high_priority_streak,
         );
         if let Some(job) = pending.remove(next) {
+            let is_pin = matches!(job.kind, JobKind::PinSvg { .. });
             let outcome = store.render(&job);
+            if is_pin && all_readers_suspended(&readers, &suspended_ids, &job.path) {
+                store.release_render_cache(&job.path);
+            }
             if results.send((job, outcome)).is_err() {
                 break;
             }
@@ -559,11 +655,17 @@ struct Store {
 }
 
 impl Store {
-    fn close(&mut self, path: &str) {
-        self.documents.remove(path);
+    /// Release rebuildable shared render caches (Hayro document handle and rendered
+    /// page SVGs) for the exact `path` while keeping MuPDF documents and extracted texts.
+    fn release_render_cache(&mut self, path: &str) {
         self.hayro_documents.remove(path);
         self.pages.retain(|(key, ..), _| key != path);
         self.page_order.retain(|(key, ..)| key != path);
+    }
+
+    fn close(&mut self, path: &str) {
+        self.documents.remove(path);
+        self.release_render_cache(path);
         self.texts.retain(|(key, _), _| key != path);
         self.text_order.retain(|(key, _)| key != path);
     }
@@ -622,6 +724,8 @@ impl Store {
     fn render(&mut self, job: &RenderJob) -> Result<RenderOutput, String> {
         match job.kind {
             JobKind::Close
+            | JobKind::SuspendRender
+            | JobKind::ResumeRender
             | JobKind::ActivateDocument
             | JobKind::PrunePages { .. }
             | JobKind::PruneThumbs { .. } => {
@@ -803,6 +907,7 @@ mod tests {
         let job = RenderJob {
             doc_id: 1,
             epoch: 0,
+            render_generation: 0,
             path: "/definitely/not/a/real/file.pdf".into(),
             kind: JobKind::Page(0),
         };
@@ -864,6 +969,7 @@ mod tests {
             path: "/cached".into(),
             kind: JobKind::Page(0),
             epoch: 0,
+            render_generation: 0,
         };
         store.render(&job).unwrap();
         insert_bounded(
@@ -891,6 +997,7 @@ mod tests {
         let thumb_job = RenderJob {
             doc_id: 1,
             epoch: 0,
+            render_generation: 0,
             path: "/paper".into(),
             kind: JobKind::Thumb(0),
         };
@@ -908,6 +1015,7 @@ mod tests {
         let page = RenderJob {
             doc_id: 1,
             epoch: 0,
+            render_generation: 0,
             path: "/definitely/not/a/real/file.pdf".into(),
             kind: JobKind::Page(0),
         };
@@ -922,6 +1030,7 @@ mod tests {
         let sizes_only = RenderJob {
             doc_id: 1,
             epoch: 0,
+            render_generation: 0,
             path: "/definitely/not/a/real/file.pdf".into(),
             kind: JobKind::Sizes,
         };
@@ -982,6 +1091,7 @@ mod tests {
         jobs.send(RenderJob {
             doc_id: 1,
             epoch: 0,
+            render_generation: 0,
             path: path.clone(),
             kind: JobKind::Sizes,
         })
@@ -1000,6 +1110,7 @@ mod tests {
         jobs.send(RenderJob {
             doc_id: 1,
             epoch: 0,
+            render_generation: 0,
             path: path.clone(),
             kind: JobKind::Page(0),
         })
@@ -1020,6 +1131,7 @@ mod tests {
         jobs.send(RenderJob {
             doc_id: 1,
             epoch: 0,
+            render_generation: 0,
             path: path.clone(),
             kind: JobKind::Page(0),
         })
@@ -1041,6 +1153,7 @@ mod tests {
         jobs.send(RenderJob {
             doc_id: 1,
             epoch: 0,
+            render_generation: 0,
             path: "/definitely/not/a/real/file.pdf".into(),
             kind: JobKind::Page(0),
         })
@@ -1075,6 +1188,7 @@ mod tests {
         jobs.send(RenderJob {
             doc_id: 1,
             epoch: 0,
+            render_generation: 0,
             path: path.clone(),
             kind: JobKind::Thumb(0),
         })
@@ -1124,6 +1238,7 @@ mod tests {
         let pin_job = RenderJob {
             doc_id: 1,
             epoch: 0,
+            render_generation: 0,
             path: path.clone(),
             kind: JobKind::PinSvg {
                 page: 0,
@@ -1190,6 +1305,7 @@ mod tests {
         jobs.send(RenderJob {
             doc_id: 1,
             epoch: 0,
+            render_generation: 0,
             path: path.clone(),
             kind: JobKind::Page(0),
         })
@@ -1205,6 +1321,7 @@ mod tests {
         jobs.send(RenderJob {
             doc_id: 1,
             epoch: 1,
+            render_generation: 0,
             path: path.clone(),
             kind: JobKind::DeletePages(vec![0]),
         })
@@ -1218,6 +1335,7 @@ mod tests {
         jobs.send(RenderJob {
             doc_id: 1,
             epoch: 2,
+            render_generation: 0,
             path: path.clone(),
             kind: JobKind::Page(0),
         })
@@ -1240,6 +1358,7 @@ mod tests {
             path: path.to_owned(),
             kind,
             epoch: 0,
+            render_generation: 0,
         }
     }
 
@@ -1560,6 +1679,7 @@ mod tests {
         jobs.send(RenderJob {
             doc_id: 1,
             epoch: 1,
+            render_generation: 0,
             path: path.clone(),
             kind: JobKind::Sizes,
         })
@@ -1574,6 +1694,7 @@ mod tests {
         jobs.send(RenderJob {
             doc_id: 1,
             epoch: 1,
+            render_generation: 0,
             path: path.clone(),
             kind: JobKind::ExtractPages(vec![0], extracted.clone()),
         })
@@ -1581,6 +1702,7 @@ mod tests {
         jobs.send(RenderJob {
             doc_id: 1,
             epoch: 2,
+            render_generation: 0,
             path: path.clone(),
             kind: JobKind::Close,
         })
@@ -1596,6 +1718,7 @@ mod tests {
         jobs.send(RenderJob {
             doc_id: 1,
             epoch: 3,
+            render_generation: 0,
             path: path.clone(),
             kind: JobKind::Sizes,
         })
@@ -1620,6 +1743,7 @@ mod tests {
         let pin1 = RenderJob {
             doc_id: 1,
             epoch: 0,
+            render_generation: 0,
             path: path.clone(),
             kind: JobKind::PinSvg {
                 page: 0,
@@ -1641,6 +1765,7 @@ mod tests {
         let pin2 = RenderJob {
             doc_id: 1,
             epoch: 0,
+            render_generation: 0,
             path: path.clone(),
             kind: JobKind::PinSvg {
                 page: 0,
@@ -1656,6 +1781,7 @@ mod tests {
         let page0 = RenderJob {
             doc_id: 1,
             epoch: 0,
+            render_generation: 0,
             path: path.clone(),
             kind: JobKind::Page(0),
         };
@@ -1750,6 +1876,7 @@ mod tests {
         let mut main_windows = HashMap::new();
         let mut thumb_windows = HashMap::new();
         let mut readers = HashMap::new();
+        let mut suspended_ids = HashSet::new();
         main_windows.insert(1, (0, 2));
         main_windows.insert(2, (10, 12));
 
@@ -1770,6 +1897,7 @@ mod tests {
             &mut main_windows,
             &mut thumb_windows,
             &mut readers,
+            &mut suspended_ids,
         );
         assert!(!should_close);
         assert_eq!(active_doc, None);
@@ -1788,6 +1916,7 @@ mod tests {
             &mut main_windows,
             &mut thumb_windows,
             &mut readers,
+            &mut suspended_ids,
         );
         assert!(should_close);
         assert!(readers.is_empty());
@@ -1801,6 +1930,7 @@ mod tests {
         let mut main_windows = HashMap::new();
         let mut thumb_windows = HashMap::new();
         let mut readers = HashMap::new();
+        let mut suspended_ids = HashSet::new();
 
         let open1 = job_for(1, "/shared.pdf", JobKind::Sizes);
         let close1 = job_for(1, "/shared.pdf", JobKind::Close);
@@ -1818,6 +1948,7 @@ mod tests {
             &mut main_windows,
             &mut thumb_windows,
             &mut readers,
+            &mut suspended_ids,
         );
         assert!(!should_close);
         assert_eq!(pending.len(), 1);
@@ -1838,5 +1969,159 @@ mod tests {
         let next = select_next_job(&pending, Some(2), &main_windows, &thumb_windows);
         assert_eq!(pending[next].doc_id, 2);
         assert_eq!(pending[next].kind, JobKind::Page(20));
+    }
+
+    #[test]
+    fn release_render_cache_keeps_texts_and_exact_path_only() {
+        let mut store = Store::default();
+        let path = "/a.pdf";
+        let other = "/a.pdf.bak";
+        insert_bounded(
+            &mut store.pages,
+            &mut store.page_order,
+            render_key(path, 0),
+            rendered(),
+            MAX_CACHED_PAGES,
+        );
+        insert_bounded(
+            &mut store.pages,
+            &mut store.page_order,
+            render_key(other, 0),
+            rendered(),
+            MAX_CACHED_PAGES,
+        );
+        let dummy_text = super::super::text::PageText {
+            page_size: (100.0, 100.0),
+            text: String::new(),
+            display: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            lines: Vec::new(),
+        };
+        insert_bounded(
+            &mut store.texts,
+            &mut store.text_order,
+            page_key(path, 0),
+            dummy_text,
+            MAX_CACHED_TEXTS,
+        );
+
+        store.release_render_cache(path);
+        store.release_render_cache(path); // idempotent
+        assert!(!store.pages.contains_key(&render_key(path, 0)));
+        assert!(store.pages.contains_key(&render_key(other, 0)));
+        assert!(store.texts.contains_key(&page_key(path, 0)));
+        assert_eq!(store.page_order.len(), 1);
+    }
+
+    #[test]
+    fn suspend_and_resume_sequence_drops_only_old_render_jobs() {
+        let mut store = Store::default();
+        let mut pending = VecDeque::new();
+        let mut active_doc = Some(1u32);
+        let mut main_windows = HashMap::new();
+        let mut thumb_windows = HashMap::new();
+        let mut readers = HashMap::new();
+        let mut suspended_ids = HashSet::new();
+        main_windows.insert(1, (0, 2));
+        thumb_windows.insert(1, (0, 5));
+        insert_bounded(
+            &mut store.pages,
+            &mut store.page_order,
+            render_key("/shared.pdf", 0),
+            rendered(),
+            MAX_CACHED_PAGES,
+        );
+
+        // Two readers on same path: suspending doc 1 must keep shared cache.
+        for j in [
+            job_for(1, "/shared.pdf", JobKind::Sizes),
+            job_for(2, "/shared.pdf", JobKind::Sizes),
+            job_for(1, "/shared.pdf", JobKind::Page(0)),
+            job_for(1, "/shared.pdf", JobKind::Thumb(0)),
+            job_for(1, "/shared.pdf", JobKind::Text(0)),
+            job_for(2, "/shared.pdf", JobKind::Page(5)),
+            job_for(1, "/shared.pdf", JobKind::SuspendRender),
+            job_for(1, "/shared.pdf", JobKind::Page(1)), // ignored while suspended
+            job_for(1, "/shared.pdf", JobKind::ResumeRender),
+            RenderJob {
+                doc_id: 1,
+                path: "/shared.pdf".into(),
+                kind: JobKind::Page(0),
+                epoch: 0,
+                render_generation: 1,
+            },
+        ] {
+            receive_job(
+                j,
+                &mut pending,
+                &mut active_doc,
+                &mut main_windows,
+                &mut thumb_windows,
+                &mut readers,
+                &mut suspended_ids,
+                &mut store,
+            );
+        }
+
+        // Shared cache kept because doc 2 is still unsuspended.
+        assert!(store.pages.contains_key(&render_key("/shared.pdf", 0)));
+        assert_eq!(active_doc, None);
+        assert!(!main_windows.contains_key(&1));
+        assert!(!thumb_windows.contains_key(&1));
+        assert!(!suspended_ids.contains(&1));
+
+        // Only doc 1's Text(0), doc 2's Page(5), and doc 1's NEW Page(0, gen=1) remain.
+        assert!(
+            pending
+                .iter()
+                .any(|j| j.doc_id == 1 && j.kind == JobKind::Text(0))
+        );
+        assert!(
+            pending
+                .iter()
+                .any(|j| j.doc_id == 2 && j.kind == JobKind::Page(5))
+        );
+        assert!(
+            pending
+                .iter()
+                .any(|j| j.doc_id == 1 && j.kind == JobKind::Page(0) && j.render_generation == 1)
+        );
+        assert!(
+            !pending
+                .iter()
+                .any(|j| j.doc_id == 1 && j.kind == JobKind::Page(1))
+        );
+        assert!(
+            !pending
+                .iter()
+                .any(|j| j.doc_id == 1 && j.kind == JobKind::Thumb(0))
+        );
+
+        // Suspend doc 2 only: doc 1 is resumed so shared cache remains.
+        receive_job(
+            job_for(2, "/shared.pdf", JobKind::SuspendRender),
+            &mut pending,
+            &mut active_doc,
+            &mut main_windows,
+            &mut thumb_windows,
+            &mut readers,
+            &mut suspended_ids,
+            &mut store,
+        );
+        assert!(store.pages.contains_key(&render_key("/shared.pdf", 0)));
+
+        // Suspend doc 1 as well: now all readers are suspended -> shared cache released.
+        receive_job(
+            job_for(1, "/shared.pdf", JobKind::SuspendRender),
+            &mut pending,
+            &mut active_doc,
+            &mut main_windows,
+            &mut thumb_windows,
+            &mut readers,
+            &mut suspended_ids,
+            &mut store,
+        );
+        assert!(store.pages.is_empty());
+        assert!(store.page_order.is_empty());
+        assert!(readers.get("/shared.pdf").is_some_and(|s| s.len() == 2));
     }
 }

@@ -486,7 +486,7 @@ impl PdfReaderView {
         last: usize,
         cx: &mut Context<Self>,
     ) {
-        if self.worker_state != crate::pdf::types::WorkerState::Running {
+        if self.render_suspended || self.worker_state != crate::pdf::types::WorkerState::Running {
             return;
         }
 
@@ -522,6 +522,9 @@ impl PdfReaderView {
 
     /// 同步缩略图可见范围并调度缺失数据。
     pub(crate) fn refresh_thumb_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.render_suspended {
+            return;
+        }
         let (first, last) = self.calculate_visible_thumb_range(window);
         let range_changed = first != self.visible_thumb_first || last != self.visible_thumb_last;
         let (layout_width, layout_height) = self.thumbnail_layout_metrics(window);

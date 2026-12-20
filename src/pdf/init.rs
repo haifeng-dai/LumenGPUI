@@ -115,6 +115,7 @@ impl super::PdfReaderView {
             visible_page_first: 0,
             visible_page_last: 0,
             page_render_requests_pending: HashSet::new(),
+            render_suspended: false,
             // 缩略图可见性管理
             visible_thumb_first: 0,
             visible_thumb_last: 0,
@@ -345,6 +346,49 @@ impl super::PdfReaderView {
         }
 
         // 背景色通过 div bg() 自动生效，无需清缓存或重渲染
+        cx.notify();
+    }
+
+    /// 幂等暂停渲染：递增服务渲染代次、补保存阅读进度、释放可重建的本地与共享渲染缓存，
+    /// 保留实体、页码、缩放、侧栏、草稿、文本、链接、批注、翻译与 AI 会话。
+    pub(crate) fn suspend_render(&mut self, cx: &mut Context<Self>) {
+        if self.render_suspended {
+            return;
+        }
+        self.render_suspended = true;
+        self.save_current_state(Some(cx));
+        self.pdf_service.send_suspend_render();
+        self.page_images.fill(None);
+        self.page_parsed_svgs.fill(None);
+        self.thumbnail_images.fill(None);
+        self.page_render_requests_pending.clear();
+        self.thumb_render_requests_pending.clear();
+        self.visible_page_first = usize::MAX;
+        self.visible_page_last = 0;
+        self.visible_thumb_first = usize::MAX;
+        self.visible_thumb_last = 0;
+        self.thumbnail_response_keep_range = (0, 0);
+        self.thumbnail_eviction_pending = false;
+        self.thumbnail_layout_refresh_pending = false;
+    }
+
+    /// 幂等恢复渲染：先向 Worker 发送 ResumeRender，再解除暂停并失效可见区哨兵值，
+    /// 无需滚动或重建实体即可按当前视口重新绘制。
+    pub(crate) fn resume_render(&mut self, cx: &mut Context<Self>) {
+        if !self.render_suspended {
+            return;
+        }
+        self.pdf_service.send_resume_render();
+        self.render_suspended = false;
+        self.visible_page_first = usize::MAX;
+        self.visible_page_last = 0;
+        self.visible_thumb_first = usize::MAX;
+        self.visible_thumb_last = 0;
+        self.thumbnail_response_keep_range = (0, 0);
+        self.thumbnail_layout_refresh_pending = true;
+        self.thumbnail_layout_width = -1.0;
+        self.thumbnail_layout_height = -1.0;
+        self.zoom_changed = true;
         cx.notify();
     }
 

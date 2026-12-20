@@ -590,6 +590,7 @@ pub struct PdfService {
     doc_id: u32,
     path: String,
     epoch: AtomicU64,
+    render_generation: AtomicU64,
 }
 
 impl PdfService {
@@ -616,6 +617,7 @@ impl PdfService {
             path: path_str.clone(),
             kind: worker::JobKind::Sizes,
             epoch,
+            render_generation: 0,
         });
 
         Ok((
@@ -625,6 +627,7 @@ impl PdfService {
                 doc_id,
                 path: path_str,
                 epoch: AtomicU64::new(epoch),
+                render_generation: AtomicU64::new(0),
             }),
             rx,
         ))
@@ -636,6 +639,23 @@ impl PdfService {
 
     pub fn current_epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
+    }
+
+    pub fn current_render_generation(&self) -> u64 {
+        self.render_generation.load(Ordering::SeqCst)
+    }
+
+    /// Increment `render_generation` first so in-flight page/thumb results are invalidated,
+    /// then enqueue `SuspendRender` on the shared worker channel.
+    pub fn send_suspend_render(&self) -> u64 {
+        let next = self.render_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.send(worker::JobKind::SuspendRender);
+        next
+    }
+
+    /// Re-enable rendering for this reader instance using the current `render_generation`.
+    pub fn send_resume_render(&self) {
+        self.send(worker::JobKind::ResumeRender);
     }
 
     /// 复用当前服务与路由通道重新请求文档尺寸（用于失败重试，避免同路径新建实例触发 Drop 移除路由）。
@@ -666,6 +686,7 @@ impl PdfService {
             path: self.path.clone(),
             kind,
             epoch: self.current_epoch(),
+            render_generation: self.current_render_generation(),
         });
     }
 

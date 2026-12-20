@@ -12,10 +12,8 @@ use std::time::{Duration, Instant};
 use crate::pdf::{PdfReaderEvent, PdfReaderView};
 use crate::ui::views::main_window::{AppPdfDelegate, MainWindow};
 
-/// 最多同时驻留内存的已加载 PDF 标签页数（含当前激活标签），对齐 NSH `MAX_OPEN_DOCUMENTS`。
-pub(crate) const MAX_OPEN_DOCUMENTS: usize = 6;
-/// 重启后最多恢复的标签页数，对齐 NSH。
-pub(crate) const MAX_PERSISTED_TABS: usize = 20;
+/// 最多同时保留可重建渲染资源的 PDF 标签页数（含当前激活标签）。
+pub(crate) const MAX_RENDER_TABS: usize = 6;
 const SESSION_SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 
 pub(crate) struct PdfTabInfo {
@@ -112,44 +110,25 @@ fn tabs_to_evict(
         .collect()
 }
 
-/// 生成有序且有上限的会话快照。超过 `max_tabs` 时优先保留当前激活标签。
+/// 按原顺序收集所有有效标签页并保留有效活动项（无数量截断）。
 fn build_session_snapshot(
     order: &[String],
     lookup: impl Fn(&str) -> Option<PdfTabEntry>,
     active_tab_id: Option<&str>,
-    max_tabs: usize,
 ) -> PdfTabSession {
     let valid_ids: Vec<&String> = order
         .iter()
         .filter(|id| lookup(id.as_str()).is_some_and(|meta| !meta.attachment_id.is_empty()))
         .collect();
 
-    let kept_ids: HashSet<&str> = if valid_ids.len() <= max_tabs {
-        valid_ids.iter().map(|id| id.as_str()).collect()
-    } else {
-        let active_valid = active_tab_id.filter(|id| valid_ids.iter().any(|v| v.as_str() == *id));
-        let mut kept: HashSet<&str> = HashSet::with_capacity(max_tabs);
-        if let Some(active) = active_valid {
-            kept.insert(active);
-        }
-        for id in &valid_ids {
-            if kept.len() >= max_tabs {
-                break;
-            }
-            kept.insert(id.as_str());
-        }
-        kept
-    };
+    let persisted_active = active_tab_id
+        .filter(|id| valid_ids.iter().any(|v| v.as_str() == *id))
+        .map(str::to_owned);
 
     let tabs: Vec<PdfTabEntry> = valid_ids
         .into_iter()
-        .filter(|id| kept_ids.contains(id.as_str()))
         .filter_map(|id| lookup(id.as_str()))
         .collect();
-
-    let persisted_active = active_tab_id
-        .filter(|id| kept_ids.contains(*id))
-        .map(str::to_owned);
 
     PdfTabSession {
         tabs,
@@ -275,6 +254,13 @@ impl PdfWindowController {
 
         if self.open_pdf_tabs.get(&doc_id).is_none_or(|v| v.is_none()) {
             self.reload_pdf_tab(doc_id.clone(), cx);
+        } else if let Some(Some(view)) = self.open_pdf_tabs.get(&doc_id)
+            && view.read(cx).render_suspended
+        {
+            let view = view.clone();
+            view.update(cx, |view, cx| {
+                view.resume_render(cx);
+            });
         }
         if changed {
             let seq = self.focus_generation.fetch_add(1, Ordering::Relaxed) + 1;
@@ -286,30 +272,38 @@ impl PdfWindowController {
             }
             self.persist_session(cx);
         }
-        self.evict_excess_tabs();
+        self.evict_excess_tabs(cx);
         cx.notify();
     }
 
-    fn evict_excess_tabs(&mut self) {
+    fn evict_excess_tabs(&mut self, cx: &mut Context<MainWindow>) {
         let now = Instant::now();
-        let loaded: Vec<(String, Instant)> = self
+        let active_rendering: Vec<(String, Instant)> = self
             .open_pdf_tabs
             .iter()
             .filter_map(|(id, view)| {
-                view.as_ref().map(|_| {
-                    (
-                        id.clone(),
-                        self.tab_last_used.get(id).copied().unwrap_or(now),
-                    )
-                })
+                let entity = view.as_ref()?;
+                if entity.read(cx).render_suspended {
+                    return None;
+                }
+                Some((
+                    id.clone(),
+                    self.tab_last_used.get(id).copied().unwrap_or(now),
+                ))
             })
             .collect();
-        let evicted = tabs_to_evict(&loaded, self.active_tab_id.as_deref(), MAX_OPEN_DOCUMENTS);
-        for id in evicted {
-            if let Some(slot) = self.open_pdf_tabs.get_mut(&id) {
-                *slot = None;
+        let to_suspend = tabs_to_evict(
+            &active_rendering,
+            self.active_tab_id.as_deref(),
+            MAX_RENDER_TABS,
+        );
+        for id in to_suspend {
+            if let Some(Some(view)) = self.open_pdf_tabs.get(&id).cloned() {
+                view.update(cx, |v, cx| {
+                    v.suspend_render(cx);
+                });
                 info!(
-                    "PdfWindowController: 超过上限 ({MAX_OPEN_DOCUMENTS})，卸载后台标签页缓存: {id}"
+                    "PdfWindowController: 超过上限 ({MAX_RENDER_TABS})，暂停后台标签页渲染: {id}"
                 );
             }
         }
@@ -353,7 +347,7 @@ impl PdfWindowController {
                                     if let Some(view) = mw.pdf_tabs.active_pdf_view() {
                                         view.update(cx, |view, _| view.request_reader_focus(guard));
                                     }
-                                    mw.pdf_tabs.evict_excess_tabs();
+                                    mw.pdf_tabs.evict_excess_tabs(cx);
                                 }
                             }
                             Err(err) => {
@@ -519,7 +513,6 @@ impl PdfWindowController {
                 })
             },
             self.active_tab_id.as_deref(),
-            MAX_PERSISTED_TABS,
         )
     }
 
@@ -584,7 +577,7 @@ impl PdfWindowController {
 
         self.restoring = true;
         let mut seen = HashSet::new();
-        for entry in session.tabs.into_iter().take(MAX_PERSISTED_TABS) {
+        for entry in session.tabs {
             let doc_id = format!("{}::{}", entry.literature_id, entry.attachment_id);
             if !seen.insert(doc_id.clone()) {
                 continue;
@@ -661,7 +654,7 @@ mod tests {
     }
 
     #[test]
-    fn build_session_snapshot_preserves_active_tab_over_cap() {
+    fn build_session_snapshot_keeps_all_valid_tabs_and_active_item() {
         let mut order = Vec::new();
         let mut info = HashMap::new();
         for i in 1..=25 {
@@ -678,17 +671,13 @@ mod tests {
             order.push(doc_id);
         }
 
-        let snap = build_session_snapshot(
-            &order,
-            |id| info.get(id).cloned(),
-            Some("lit-23::att-23"),
-            20,
-        );
-        assert_eq!(snap.tabs.len(), 20);
+        let snap =
+            build_session_snapshot(&order, |id| info.get(id).cloned(), Some("lit-23::att-23"));
+        assert_eq!(snap.tabs.len(), 25);
         assert_eq!(snap.active_tab_id.as_deref(), Some("lit-23::att-23"));
         assert_eq!(snap.tabs[0].literature_id, "lit-01");
-        assert_eq!(snap.tabs[18].literature_id, "lit-19");
-        assert_eq!(snap.tabs[19].literature_id, "lit-23");
+        assert_eq!(snap.tabs[22].literature_id, "lit-23");
+        assert_eq!(snap.tabs[24].literature_id, "lit-25");
     }
 
     #[test]
@@ -705,7 +694,6 @@ mod tests {
             &["lit-1::att-1".to_owned()],
             |id| info.get(id).cloned(),
             None,
-            20,
         );
         assert_eq!(snap.tabs.len(), 1);
         assert_eq!(snap.active_tab_id, None);
