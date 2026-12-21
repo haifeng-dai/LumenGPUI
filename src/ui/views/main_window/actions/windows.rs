@@ -17,7 +17,6 @@ impl super::super::MainWindow {
         });
     }
 
-    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     pub(crate) fn open_modal_window<V: Render>(
         &mut self,
         size: Size<Pixels>,
