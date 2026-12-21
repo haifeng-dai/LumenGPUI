@@ -98,13 +98,16 @@ impl super::PdfReaderView {
                                     cx.notify();
                                 }
                                 Ok(RenderOutput::Page { page, rendered, .. }) => {
+                                    let kind = if matches!(job.kind, JobKind::Thumb(_)) { "thumb" } else { "page" };
                                     if this.render_suspended
                                         || job.render_generation
                                             != this.pdf_service.current_render_generation()
                                     {
+                                        this.log_pdf_render(kind, page as u16, "drop_stale_response");
                                         return;
                                     }
                                     let page_u16 = page as u16;
+                                    this.log_pdf_render(kind, page_u16, "response");
                                     if matches!(job.kind, JobKind::Thumb(_)) {
                                         this.on_thumbnail_rendered(
                                             page_u16,

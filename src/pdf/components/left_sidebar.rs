@@ -513,7 +513,10 @@ impl PdfReaderView {
             && !self.thumb_render_requests_pending.contains(&page_u16)
         {
             self.thumb_render_requests_pending.insert(page_u16);
+            self.log_pdf_render("thumb", page_u16, "request");
             self.pdf_service.send_thumbnail_render(page_u16);
+        } else if self.thumbnail_images[page].is_none() {
+            self.log_pdf_render("thumb", page_u16, "skip_pending");
         }
 
         // 文本
@@ -568,6 +571,11 @@ impl PdfReaderView {
             let keep_end = (last + 1).min(self.total_pages.saturating_sub(1));
             self.pdf_service
                 .send_prune_thumbs(first, last, keep_start, keep_end);
+            // Worker 立即裁剪队列，不能等滚动停止后淘汰图片时再清理请求。
+            super::page::retain_page_requests(
+                &mut self.thumb_render_requests_pending,
+                keep_start..=keep_end,
+            );
             self.schedule_thumbnail_renders(first, last, cx);
         }
 

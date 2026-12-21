@@ -10,6 +10,13 @@ use log::debug;
 use services::pdf::TextPageData;
 use std::sync::Arc;
 
+pub(super) fn retain_page_requests(
+    pending: &mut std::collections::HashSet<u16>,
+    keep: std::ops::RangeInclusive<usize>,
+) {
+    pending.retain(|&page| keep.contains(&usize::from(page)));
+}
+
 fn thumbnail_response_in_keep_range(
     page: usize,
     keep_range: (usize, usize),
@@ -19,8 +26,39 @@ fn thumbnail_response_in_keep_range(
 }
 
 impl PdfReaderView {
+    // 诊断日志统一使用界面页码，未初始化的可见范围显示为 None。
+    pub(crate) fn log_pdf_render(&self, kind: &str, page: u16, event: &str) {
+        if !log::log_enabled!(log::Level::Debug) {
+            return;
+        }
+        let (first, last, pending) = if kind == "thumb" {
+            (
+                self.visible_thumb_first,
+                self.visible_thumb_last,
+                &self.thumb_render_requests_pending,
+            )
+        } else {
+            (
+                self.visible_page_first,
+                self.visible_page_last,
+                &self.page_render_requests_pending,
+            )
+        };
+        debug!(
+            "PDFRender doc={} kind={kind} page={} event={event} gen={} visible={:?} pending={} suspended={}",
+            self.pdf_service.get_doc_id(),
+            usize::from(page) + 1,
+            self.pdf_service.current_render_generation(),
+            first
+                .checked_add(1)
+                .map(|start| start..=last.saturating_add(1)),
+            pending.contains(&page),
+            self.render_suspended
+        );
+    }
+
     /// 统一后台 SVG 解析/光栅化入口。`parsed` 为 `Some` 时免重解析；
-    /// `render_generation` 为 `Some(gen)` 时在解析失败、光栅化前及完成回调均校验暂停与代次，
+    /// `request` 含代次、类型和页号，在解析失败、光栅化前及完成回调均校验暂停与代次，
     /// 浮图（PinSvg）传入 `None` 以豁免。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn_svg_raster(
@@ -28,7 +66,7 @@ impl PdfReaderView {
         svg: Option<Arc<String>>,
         parsed: Option<Arc<gpui::ParsedSvg>>,
         target_px: i32,
-        render_generation: Option<u64>,
+        request: Option<(u64, &'static str, u16)>,
         cx: &mut Context<Self>,
         still_needed: impl FnOnce(&Self) -> bool + 'static,
         on_done: impl FnOnce(
@@ -39,9 +77,14 @@ impl PdfReaderView {
     ) {
         let renderer = cx.svg_renderer();
         let target_size = gpui::size(gpui::DevicePixels(target_px), gpui::DevicePixels(target_px));
-        let is_gen_valid = move |this: &Self| match render_generation {
-            Some(expected) => {
-                !this.render_suspended && this.pdf_service.current_render_generation() == expected
+        let is_gen_valid = move |this: &Self| match request {
+            Some((expected, kind, page)) => {
+                let valid = !this.render_suspended
+                    && this.pdf_service.current_render_generation() == expected;
+                if !valid {
+                    this.log_pdf_render(kind, page, "drop_stale_raster");
+                }
+                valid
             }
             None => true,
         };
@@ -75,7 +118,24 @@ impl PdfReaderView {
                 }
             };
             let keep = this
-                .update(cx, |this, _| is_gen_valid(this) && still_needed(this))
+                .update(cx, |this, _| {
+                    if !is_gen_valid(this) {
+                        return false;
+                    }
+                    let keep = still_needed(this);
+                    if let Some((_, kind, page)) = request {
+                        this.log_pdf_render(
+                            kind,
+                            page,
+                            if keep {
+                                "raster_start"
+                            } else {
+                                "drop_after_parse"
+                            },
+                        );
+                    }
+                    keep
+                })
                 .unwrap_or(false);
             if !keep {
                 return;
@@ -128,7 +188,7 @@ impl PdfReaderView {
             None,
             Some(parsed),
             target_px,
-            Some(render_gen),
+            Some((render_gen, "page", page)),
             cx,
             move |this| this.page_in_visible_buffer(page_usize),
             move |this, res, cx| {
@@ -149,6 +209,7 @@ impl PdfReaderView {
         let page_usize = page as usize;
         self.page_render_requests_pending.remove(&page);
         if !self.page_in_visible_buffer(page_usize) {
+            self.log_pdf_render("page", page, "drop_after_raster");
             return;
         }
         match result {
@@ -158,6 +219,7 @@ impl PdfReaderView {
                 }
                 if let Some(slot) = self.page_images.get_mut(page_usize) {
                     *slot = Some(gpui::ImageSource::Render(render_img));
+                    self.log_pdf_render("page", page, "stored");
                 }
                 cx.notify();
             }
@@ -178,11 +240,8 @@ impl PdfReaderView {
         }
         let page_usize = page as usize;
         if !self.page_in_visible_buffer(page_usize) {
-            debug!(
-                "page: 丢弃过期渲染响应 page={}, visible=[{}, {}]",
-                page, self.visible_page_first, self.visible_page_last
-            );
             self.page_render_requests_pending.remove(&page);
+            self.log_pdf_render("page", page, "drop_response");
             return;
         }
         let render_gen = self.pdf_service.current_render_generation();
@@ -201,7 +260,7 @@ impl PdfReaderView {
             Some(svg),
             cached,
             target_px,
-            Some(render_gen),
+            Some((render_gen, "page", page)),
             cx,
             move |this| this.page_in_visible_buffer(page_usize),
             move |this, res, cx| {
@@ -222,13 +281,17 @@ impl PdfReaderView {
             return;
         }
         let page_usize = page as usize;
-        if !self.thumb_render_requests_pending.remove(&page)
-            || !thumbnail_response_in_keep_range(
-                page_usize,
-                self.thumbnail_response_keep_range,
-                self.total_pages,
-            )
-        {
+        if !self.thumb_render_requests_pending.remove(&page) {
+            self.log_pdf_render("thumb", page, "drop_no_pending");
+            return;
+        }
+        self.log_pdf_render("thumb", page, "clear_pending");
+        if !thumbnail_response_in_keep_range(
+            page_usize,
+            self.thumbnail_response_keep_range,
+            self.total_pages,
+        ) {
+            self.log_pdf_render("thumb", page, "drop_response");
             return;
         }
         let render_gen = self.pdf_service.current_render_generation();
@@ -241,7 +304,7 @@ impl PdfReaderView {
             Some(svg),
             cached,
             target_px,
-            Some(render_gen),
+            Some((render_gen, "thumb", page)),
             cx,
             move |this| {
                 thumbnail_response_in_keep_range(
@@ -256,12 +319,14 @@ impl PdfReaderView {
                     this.thumbnail_response_keep_range,
                     this.total_pages,
                 ) {
+                    this.log_pdf_render("thumb", page, "drop_after_raster");
                     return;
                 }
                 match res {
                     Ok((_, render_img)) => {
                         if let Some(slot) = this.thumbnail_images.get_mut(page_usize) {
                             *slot = Some(gpui::ImageSource::Render(render_img));
+                            this.log_pdf_render("thumb", page, "stored");
                         }
                         cx.notify();
                     }
@@ -348,15 +413,13 @@ impl PdfReaderView {
         (first, last)
     }
 
-    /// 淘汰可见范围 [keep_first-1, keep_last+1] 之外的页面数据，释放内存。
-    pub(crate) fn evict_distant_pages(
-        &mut self,
-        keep_first: usize,
-        keep_last: usize,
-        _window: &mut Window,
-    ) {
-        let range_start = keep_first.saturating_sub(1);
-        let range_end = (keep_last + 1).min(self.total_pages.saturating_sub(1));
+    /// 与 Worker 共用包含前后缓冲页的保留范围，淘汰范围外的页面数据。
+    fn evict_distant_pages(&mut self, range_start: usize, range_end: usize) {
+        // Worker 裁剪排队任务或 SVG 解析后提前退出时，都不会回调 finish_page_raster。
+        retain_page_requests(
+            &mut self.page_render_requests_pending,
+            range_start..=range_end,
+        );
 
         for i in 0..self.total_pages {
             if i >= range_start && i <= range_end {
@@ -412,9 +475,13 @@ impl PdfReaderView {
         let needs_raster = self.page_images[page].is_none()
             || (self.zoom_changed && target_bucket > current_longest);
 
-        if needs_raster && !self.page_render_requests_pending.contains(&page_u16) {
+        if needs_raster && self.page_render_requests_pending.contains(&page_u16) {
+            self.log_pdf_render("page", page_u16, "skip_pending");
+        } else if needs_raster {
             self.page_render_requests_pending.insert(page_u16);
+            self.log_pdf_render("page", page_u16, "request");
             if let Some(parsed) = self.page_parsed_svgs.get(page).and_then(|p| p.clone()) {
+                self.log_pdf_render("page", page_u16, "cached_svg");
                 self.rasterize_parsed_page(page_u16, parsed, cx);
             } else {
                 self.pdf_service.send_render(page_u16);
@@ -442,7 +509,7 @@ impl PdfReaderView {
         self.pdf_service.send_activate_document();
         self.pdf_service
             .send_prune_pages(first, last, keep_start, keep_end);
-        self.evict_distant_pages(first, last, window);
+        self.evict_distant_pages(keep_start, keep_end);
         self.schedule_page_renders(first, last, cx);
         self.zoom_changed = false;
     }
@@ -1520,6 +1587,30 @@ impl PdfReaderView {
             .when_some(self.render_pip_pins(window, cx), |this, pins| {
                 this.child(pins)
             })
+    }
+}
+
+#[cfg(test)]
+mod page_request_tests {
+    #[test]
+    fn rapid_thumbnail_scroll_back_can_retry_before_cache_eviction() {
+        let mut pending = std::collections::HashSet::from([0, 1, 2, 3]);
+        super::retain_page_requests(&mut pending, 9..=13);
+        pending.extend(9..=13);
+        super::retain_page_requests(&mut pending, 0..=3);
+        assert!(pending.is_empty());
+        assert!(pending.insert(1));
+        assert!(!pending.insert(1));
+    }
+
+    #[test]
+    fn revisiting_evicted_page_allows_retry_and_keeps_buffered_requests() {
+        let mut pending = std::collections::HashSet::from([1, 2, 3, 4, 5]);
+        super::retain_page_requests(&mut pending, 2..=4);
+        assert_eq!(pending, std::collections::HashSet::from([2, 3, 4]));
+        super::retain_page_requests(&mut pending, 0..=2);
+        assert!(pending.insert(1));
+        assert!(!pending.insert(2));
     }
 }
 

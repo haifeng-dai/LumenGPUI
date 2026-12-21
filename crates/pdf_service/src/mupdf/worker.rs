@@ -329,6 +329,10 @@ fn apply_prune_barriers(
                             }
                             _ => true,
                         };
+                    if !keep && let JobKind::Page(page) = job.kind {
+                        log::debug!("PDFRender doc={} kind=page page={} event=worker_prune gen={} visible={}..={} keep={}..={}",
+                            job.doc_id, page + 1, job.render_generation, first + 1, last + 1, keep_start + 1, keep_end + 1);
+                    }
                     index += 1;
                     keep
                 });
@@ -348,6 +352,10 @@ fn apply_prune_barriers(
                             JobKind::Thumb(page) => (keep_start..=keep_end).contains(&page),
                             _ => true,
                         };
+                    if !keep && let JobKind::Thumb(page) = job.kind {
+                        log::debug!("PDFRender doc={} kind=thumb page={} event=worker_prune gen={} visible={}..={} keep={}..={}",
+                            job.doc_id, page + 1, job.render_generation, first + 1, last + 1, keep_start + 1, keep_end + 1);
+                    }
                     index += 1;
                     keep
                 });
