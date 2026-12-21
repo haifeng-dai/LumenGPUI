@@ -851,7 +851,7 @@ impl gpui::Render for SettingsWindow {
         let sidebar_w = px(200.0);
         let theme = cx.theme().clone();
 
-        let settings = Settings::new("app-settings")
+        let mut settings = Settings::new("app-settings")
             .sidebar_width(sidebar_w)
             .sidebar_size_range(sidebar_w..sidebar_w)
             .default_selected_index(gpui_component::setting::SelectIndex {
@@ -859,6 +859,15 @@ impl gpui::Render for SettingsWindow {
                 group_ix: None,
             })
             .pages(pages);
+
+        // macOS 下原生红绿灯位于左上角 (9, 9)，Sidebar 会清空自身 padding，
+        // 因此通过 header_style 仅在 macOS 下给搜索框顶部留出避让空间（外层已有 pt_3=12px）
+        #[cfg(target_os = "macos")]
+        {
+            let mut header_style = gpui::StyleRefinement::default();
+            header_style.padding.top = Some(px(24.0).into());
+            settings = settings.header_style(&header_style);
+        }
 
         let content = div().size_full().child(settings);
 
@@ -880,12 +889,34 @@ impl gpui::Render for SettingsWindow {
                 this.child(make_window_controls(window, cx))
             });
 
-        div()
+        let mut root = div()
             .relative()
             .size_full()
             .bg(theme.background)
             .child(content)
-            .child(right_title_bar)
+            .child(right_title_bar);
+
+        // macOS 下为左侧红绿灯右侧的空白避让区补充拖拽能力（不遮挡下方搜索框）
+        #[cfg(target_os = "macos")]
+        {
+            let traffic_light_safe_w = px(76.0);
+            root = root.child(
+                div()
+                    .id("settings-macos-left-drag-area")
+                    .absolute()
+                    .top_0()
+                    .left(traffic_light_safe_w)
+                    .w(sidebar_w - traffic_light_safe_w)
+                    .h(px(34.0))
+                    .child(components::add_drag_behavior(
+                        div().id("settings-macos-left-drag-handle").size_full(),
+                        window,
+                        cx,
+                    )),
+            );
+        }
+
+        root
             .child(
                 h_flex()
                     .absolute()

@@ -3,7 +3,7 @@ use gpui::prelude::*;
 use gpui::{
     AppContext, Bounds, Pixels, Size, Window, WindowBounds, WindowKind, WindowOptions, px, size,
 };
-use gpui_component::Root;
+use gpui_component::{Root, TitleBar};
 use log::{debug, error, info};
 
 impl super::super::MainWindow {
@@ -20,7 +20,7 @@ impl super::super::MainWindow {
     pub(crate) fn open_modal_window<V: Render>(
         &mut self,
         size: Size<Pixels>,
-        _client_decorations: bool,
+        client_decorations: bool,
         cx: &mut Context<Self>,
         build_view: impl FnOnce(&mut Window, &mut Context<V>) -> V + Send + 'static,
     ) {
@@ -46,12 +46,12 @@ impl super::super::MainWindow {
         let open_task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: None,
+                titlebar: client_decorations.then(TitleBar::title_bar_options),
                 is_resizable: false,
                 is_minimizable: false,
                 app_owns_titlebar_drag: true,
                 #[cfg(target_os = "linux")]
-                window_decorations: _client_decorations.then_some(gpui::WindowDecorations::Client),
+                window_decorations: client_decorations.then_some(gpui::WindowDecorations::Client),
                 kind: WindowKind::Floating,
                 ..Default::default()
             },
