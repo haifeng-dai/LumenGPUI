@@ -158,6 +158,8 @@ impl super::PdfReaderView {
             append_translation_mode: false,
             copied_translation_original: false,
             copied_translation_result: false,
+            translation_engine_select: None,
+            translation_engine_select_sub: None,
 
             preferred_left_sidebar_width: if use_left_sidebar_width > 0.0 {
                 use_left_sidebar_width

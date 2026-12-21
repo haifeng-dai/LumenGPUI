@@ -1,19 +1,20 @@
 use crate::app_state::config::ConfigStore;
-use crate::app_state::theme::{ThemeLoaderState, surface};
 use crate::ui::notification::{NotificationType, show_notification};
 use components::IconName;
-use components::{muted_input, selector};
+use components::muted_input;
 use gpui::prelude::*;
-use gpui::{AppContext, AsyncApp, Entity, MouseButton, SharedString, div, rems, transparent_black};
+use gpui::{AppContext, AsyncApp, Entity, div, rems};
 use gpui_component::{
     ActiveTheme, Icon,
     button::Button,
     h_flex,
     input::{InputEvent, InputState},
+    select::Select,
     setting::{SettingGroup, SettingItem, SettingPage},
+    tab::{Tab, TabBar},
     v_flex,
 };
-use i18n::{I18nKey, Language, t, tf};
+use i18n::{I18nKey, t, tf};
 use services::{
     app::{BatchRenameFailureKind, BatchRenameSaveError, MainApp},
     utils::filename,
@@ -27,57 +28,7 @@ use super::{
 
 impl SettingsWindow {
     pub(super) fn general_page(&self, app: Arc<MainApp>, cx: &mut Context<Self>) -> SettingPage {
-        let surface = surface(cx);
         let l = lang(cx);
-
-        // ── Dropdown option builders ───────────────────────────────
-
-        let lang_options: Vec<(SharedString, SharedString)> = [
-            (Language::ZhCn, "简体中文"),
-            (Language::ZhTw, "繁體中文"),
-            (Language::En, "English"),
-            (Language::Ja, "日本語"),
-            (Language::Ko, "한국어"),
-            (Language::Ru, "Русский"),
-            (Language::Fr, "Français"),
-            (Language::De, "Deutsch"),
-            (Language::Es, "Español"),
-        ]
-        .iter()
-        .map(|(l, label)| (l.as_str().to_string().into(), (*label).into()))
-        .collect();
-
-        let scale_options: Vec<(SharedString, SharedString)> = (0..=12)
-            .map(|i| {
-                let v = 0.8 + i as f32 * 0.1;
-                (
-                    format!("{v:.1}").into(),
-                    format!("{}%", (v * 100.0) as u32).into(),
-                )
-            })
-            .collect();
-
-        let log_options: Vec<(SharedString, SharedString)> = [
-            ("debug", "Debug"),
-            ("info", "Info"),
-            ("warn", "Warn"),
-            ("error", "Error"),
-        ]
-        .iter()
-        .map(|(v, l)| ((*v).into(), (*l).into()))
-        .collect();
-
-        let notif_options: Vec<(SharedString, SharedString)> =
-            [("all", "All"), ("warn", "Warn"), ("error", "Error")]
-                .iter()
-                .map(|(v, l)| ((*v).into(), (*l).into()))
-                .collect();
-
-        let mut theme_style_options: Vec<(SharedString, SharedString)> =
-            vec![("default".into(), "Default".into())];
-        for name in ThemeLoaderState::read(cx).available_themes() {
-            theme_style_options.push((name.clone().into(), name.into()));
-        }
 
         // ── Library Settings group ─────────────────────────────────
 
@@ -478,12 +429,9 @@ impl SettingsWindow {
                 SettingGroup::new()
                     .title(t(I18nKey::GeneralOptions, l))
                     .item(SettingItem::render({
-                        let app = app.clone();
-                        let lang_options = lang_options.clone();
+                        let lang_select = self.lang_select.clone();
                         move |_, _, cx| {
                             let l = lang(cx);
-                            let current = config_str(|c| &c.ui.language)(cx);
-                            let app = app.clone();
                             h_flex()
                                 .justify_between()
                                 .items_center()
@@ -493,25 +441,17 @@ impl SettingsWindow {
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .child(t(I18nKey::Language, l)),
                                 )
-                                .child(selector(
-                                    "lang-select",
-                                    lang_options.clone(),
-                                    current,
-                                    true,
-                                    move |v, _, cx| {
-                                        app.preview_language(&v);
-                                        cx.update_global::<ConfigStore, _>(|store, _| {
-                                            store.inner.ui.language = v.to_string();
-                                        });
-                                    },
-                                ))
+                                .child(
+                                    div().w(rems(10.0)).child(
+                                        Select::new(&lang_select).id("lang-select").w_full(),
+                                    ),
+                                )
                         }
                     }))
                     .item(SettingItem::render({
-                        let theme_style_options = theme_style_options.clone();
+                        let theme_style_select = self.theme_style_select.clone();
                         move |_, _, cx| {
                             let l = lang(cx);
-                            let current = config_str(|c| &c.ui.theme_style)(cx);
                             h_flex()
                                 .justify_between()
                                 .items_center()
@@ -521,25 +461,19 @@ impl SettingsWindow {
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .child(t(I18nKey::ThemeStyle, l)),
                                 )
-                                .child(selector(
-                                    "theme-style-select",
-                                    theme_style_options.clone(),
-                                    current,
-                                    false,
-                                    move |v, _, cx| {
-                                        cx.update_global::<ConfigStore, _>(|store, _| {
-                                            store.inner.ui.theme_style = v.to_string();
-                                        });
-                                    },
-                                ))
+                                .child(
+                                    div().w(rems(10.0)).child(
+                                        Select::new(&theme_style_select)
+                                            .id("theme-style-select")
+                                            .w_full(),
+                                    ),
+                                )
                         }
                     }))
                     .item(SettingItem::render({
-                        let scale_options = scale_options.clone();
+                        let ui_scale_select = self.ui_scale_select.clone();
                         move |_, _, cx| {
                             let l = lang(cx);
-                            let current =
-                                format!("{:.1}", cx.global::<ConfigStore>().ui.ui_scale).into();
                             h_flex()
                                 .justify_between()
                                 .items_center()
@@ -549,26 +483,15 @@ impl SettingsWindow {
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .child(t(I18nKey::UiScale, l)),
                                 )
-                                .child(selector(
-                                    "ui-scale-select",
-                                    scale_options.clone(),
-                                    current,
-                                    false,
-                                    move |v, _, cx| {
-                                        if let Ok(scale) = v.parse::<f32>() {
-                                            cx.update_global::<ConfigStore, _>(|store, _| {
-                                                store.inner.ui.ui_scale = scale;
-                                            });
-                                        }
-                                    },
+                                .child(div().w(rems(10.0)).child(
+                                    Select::new(&ui_scale_select).id("ui-scale-select").w_full(),
                                 ))
                         }
                     }))
                     .item(SettingItem::render({
-                        let log_options = log_options.clone();
+                        let log_level_select = self.log_level_select.clone();
                         move |_, _, cx| {
                             let l = lang(cx);
-                            let current = config_str(|c| &c.log_level)(cx);
                             h_flex()
                                 .justify_between()
                                 .items_center()
@@ -578,24 +501,19 @@ impl SettingsWindow {
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .child(t(I18nKey::LogLevel, l)),
                                 )
-                                .child(selector(
-                                    "log-level-select",
-                                    log_options.clone(),
-                                    current,
-                                    false,
-                                    move |v, _, cx| {
-                                        cx.update_global::<ConfigStore, _>(|store, _| {
-                                            store.inner.log_level = v.to_string();
-                                        });
-                                    },
-                                ))
+                                .child(
+                                    div().w(rems(10.0)).child(
+                                        Select::new(&log_level_select)
+                                            .id("log-level-select")
+                                            .w_full(),
+                                    ),
+                                )
                         }
                     }))
                     .item(SettingItem::render({
-                        let notif_options = notif_options.clone();
+                        let notif_level_select = self.notif_level_select.clone();
                         move |_, _, cx| {
                             let l = lang(cx);
-                            let current = config_str(|c| &c.notification_level)(cx);
                             h_flex()
                                 .justify_between()
                                 .items_center()
@@ -605,17 +523,13 @@ impl SettingsWindow {
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .child(t(I18nKey::NotificationLevel, l)),
                                 )
-                                .child(selector(
-                                    "notif-level-select",
-                                    notif_options.clone(),
-                                    current,
-                                    false,
-                                    move |v, _, cx| {
-                                        cx.update_global::<ConfigStore, _>(|store, _| {
-                                            store.inner.notification_level = v.to_string();
-                                        });
-                                    },
-                                ))
+                                .child(
+                                    div().w(rems(10.0)).child(
+                                        Select::new(&notif_level_select)
+                                            .id("notif-level-select")
+                                            .w_full(),
+                                    ),
+                                )
                         }
                     }))
                     .item(SettingItem::render({
@@ -624,28 +538,10 @@ impl SettingsWindow {
                             let theme = cx.theme();
                             let current_mode = config_str(|c| &c.ui.theme_mode)(cx);
 
-                            let mk = |_id: &'static str, val: &'static str, label: SharedString| {
-                                let is_active = current_mode == val;
-                                div()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .bg(if is_active {
-                                        surface.chip_bg
-                                    } else {
-                                        transparent_black()
-                                    })
-                                    .text_color(theme.foreground)
-                                    .text_sm()
-                                    .on_mouse_down(MouseButton::Left, {
-                                        move |_, _, cx| {
-                                            cx.update_global::<ConfigStore, _>(|store, _| {
-                                                store.inner.ui.theme_mode = val.to_string();
-                                            });
-                                        }
-                                    })
-                                    .child(label)
+                            let selected_ix = match current_mode.as_ref() {
+                                "light" => 0,
+                                "dark" => 1,
+                                _ => 2,
                             };
 
                             h_flex()
@@ -659,22 +555,25 @@ impl SettingsWindow {
                                         .child(t(I18nKey::Appearance, l)),
                                 )
                                 .child(
-                                    h_flex()
-                                        .gap_1()
+                                    TabBar::new("theme-mode-tabs")
+                                        .segmented()
                                         .p_1()
-                                        .bg(theme.muted)
                                         .rounded_md()
-                                        .child(mk(
-                                            "theme-light",
-                                            "light",
-                                            t(I18nKey::Light, l).into(),
-                                        ))
-                                        .child(mk("theme-dark", "dark", t(I18nKey::Dark, l).into()))
-                                        .child(mk(
-                                            "theme-system",
-                                            "system",
-                                            t(I18nKey::System, l).into(),
-                                        )),
+                                        .bg(theme.muted)
+                                        .selected_index(selected_ix)
+                                        .on_click(|ix: &usize, _, cx| {
+                                            let mode = match *ix {
+                                                0 => "light",
+                                                1 => "dark",
+                                                _ => "system",
+                                            };
+                                            cx.update_global::<ConfigStore, _>(|store, _| {
+                                                store.inner.ui.theme_mode = mode.to_string();
+                                            });
+                                        })
+                                        .child(Tab::new().label(t(I18nKey::Light, l)))
+                                        .child(Tab::new().label(t(I18nKey::Dark, l)))
+                                        .child(Tab::new().label(t(I18nKey::System, l))),
                                 )
                         }
                     })),

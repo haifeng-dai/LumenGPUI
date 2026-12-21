@@ -11,7 +11,7 @@ use gpui::{
 };
 #[cfg(not(windows))]
 use gpui_component::InteractiveElementExt;
-use gpui_component::{ActiveTheme, Icon, h_flex, v_flex};
+use gpui_component::{ActiveTheme, Icon, h_flex, tab::{Tab, TabBar}, v_flex};
 use i18n::{I18nKey, t};
 use services::query::data::AppViewMode;
 
@@ -238,52 +238,38 @@ impl MainWindow {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let ui = cx.global::<UiState>();
-        let view_mode = ui.view_mode;
+        let view_mode = cx.global::<UiState>().view_mode;
         let lang = self.app.current_language();
+        let selected_ix = if view_mode == AppViewMode::Library { 0 } else { 1 };
+        let theme = cx.theme().clone();
 
         h_flex()
             .px_5()
             .pt_3()
             .pb_3()
-            .gap_4()
-            .bg(cx.theme().sidebar)
+            .bg(theme.sidebar)
             .border_r_1()
-            .border_color(cx.theme().sidebar_border)
+            .border_color(theme.sidebar_border)
             .child(
-                div()
-                    .id("tab-library")
-                    .cursor_pointer()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(if view_mode == AppViewMode::Library {
-                        cx.theme().sidebar_foreground
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .child(t(I18nKey::Library, lang))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_view_mode(AppViewMode::Library, cx);
-                    })),
-            )
-            .child(
-                div()
-                    .id("tab-subscription")
-                    .cursor_pointer()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(if view_mode == AppViewMode::Subscription {
-                        cx.theme().sidebar_foreground
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .child(t(I18nKey::Subscription, lang))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_view_mode(AppViewMode::Subscription, cx);
-                    })),
+                TabBar::new("sidebar-view-tabs")
+                    .segmented()
+                    .p_1()
+                    .w_full()
+                    .rounded_md()
+                    .bg(theme.muted)
+                    .selected_index(selected_ix)
+                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                        let mode = if *ix == 0 {
+                            AppViewMode::Library
+                        } else {
+                            AppViewMode::Subscription
+                        };
+                        this.set_view_mode(mode, cx);
+                    }))
+                    .child(Tab::new().label(t(I18nKey::Library, lang)).flex_1())
+                    .child(Tab::new().label(t(I18nKey::Subscription, lang)).flex_1()),
             )
     }
-
     fn render_main_content(
         &mut self,
         window: &mut Window,
@@ -344,11 +330,7 @@ impl MainWindow {
                         } else {
                             self.subscription_list.clone().into_any_element()
                         },
-                    ))
-                    .children(
-                        self.toolbar_view
-                            .update(cx, |tb, cx| tb.render_dropdowns(cx)),
-                    ),
+                    )),
             )
             // 3. 右侧详细面板 — Column 3 (仅在有选中项时显示)
             .when(has_selected_id, |this: gpui::Div| {

@@ -1499,13 +1499,6 @@ impl PdfReaderView {
                         this.apply_horizontal_scroll(l.x * 20.0, window);
                         cx.notify();
                     }
-                    gpui::ScrollDelta::Pages(p) => {
-                        this.apply_horizontal_scroll(
-                            p.x * f32::from(window.viewport_size().width),
-                            window,
-                        );
-                        cx.notify();
-                    }
                 }
             }))
             .child(

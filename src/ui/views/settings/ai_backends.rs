@@ -1,5 +1,5 @@
 use components::IconName;
-use components::{muted_input, selector};
+use components::muted_input;
 use gpui::prelude::*;
 use gpui::{EntityInputHandler, SharedString, div, px, rems};
 use gpui_component::{
@@ -7,6 +7,7 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     h_flex,
     label::Label,
+    select::Select,
     setting::{SettingGroup, SettingItem, SettingPage},
     switch::Switch,
     v_flex,
@@ -25,6 +26,8 @@ impl SettingsWindow {
     ) -> SettingPage {
         let weak = cx.entity().downgrade();
         let l = lang(cx);
+        let ai_edit_kind_select = self.ai_edit_kind_select.clone();
+        let ai_edit_compression_select = self.ai_edit_compression_select.clone();
 
         SettingPage::new(t(I18nKey::AiBackendsSettingsTab, l))
             .icon(Icon::new(IconName::Puzzle))
@@ -32,6 +35,8 @@ impl SettingsWindow {
                 SettingGroup::new()
                     .item(SettingItem::render({
                         let weak = weak.clone();
+                        let ai_edit_kind_select = ai_edit_kind_select.clone();
+                        let ai_edit_compression_select = ai_edit_compression_select.clone();
                         move |_, _window, cx| {
                             let theme = cx.theme();
                             let l = lang(cx);
@@ -60,7 +65,6 @@ impl SettingsWindow {
                                 ai_edit_temperature_input,
                                 ai_edit_max_tokens_input,
                                 ai_edit_context_window_input,
-                                ai_edit_compression_strategy_value,
                             ) = {
                                 let t = this.read(cx);
                                 (
@@ -72,7 +76,6 @@ impl SettingsWindow {
                                     t.ai_edit_temperature_input.clone(),
                                     t.ai_edit_max_tokens_input.clone(),
                                     t.ai_edit_context_window_input.clone(),
-                                    t.ai_edit_compression_strategy_value.clone(),
                                 )
                             };
 
@@ -147,14 +150,22 @@ impl SettingsWindow {
                                                                             t.ai_edit_target = Some(i);
                                                                             t.ai_adding_new = false;
                                                                             t.ai_edit_name_input.update(cx, |s, cx| { let len = s.text().len(); s.replace_text_in_range(Some(0..len), &entry.name, window, cx); });
-                                                                            t.ai_edit_kind_value = entry.kind.clone().into();
+                                                                            let kind: SharedString =
+                                                                                entry.kind.clone().into();
+                                                                            t.ai_edit_kind_value =
+                                                                                kind.clone();
+                                                                            t.ai_edit_kind_select.update(cx, |s, cx| s.set_selected_value(&kind, window, cx));
                                                                             t.ai_edit_api_key_input.update(cx, |s, cx| { let len = s.text().len(); s.replace_text_in_range(Some(0..len), &entry.api_key, window, cx); });
                                                                             t.ai_edit_api_base_input.update(cx, |s, cx| { let len = s.text().len(); s.replace_text_in_range(Some(0..len), &entry.api_base, window, cx); });
                                                                             t.ai_edit_model_input.update(cx, |s, cx| { let len = s.text().len(); s.replace_text_in_range(Some(0..len), &entry.model, window, cx); });
                                                                             t.ai_edit_temperature_input.update(cx, |s, cx| s.set_value(entry.temperature.to_string(), window, cx));
                                                                             t.ai_edit_max_tokens_input.update(cx, |s, cx| s.set_value(entry.max_tokens.to_string(), window, cx));
                                                                             t.ai_edit_context_window_input.update(cx, |s, cx| { let len = s.text().len(); s.replace_text_in_range(Some(0..len), &entry.context_window.to_string(), window, cx); });
-                                                                            t.ai_edit_compression_strategy_value = entry.compression_strategy.clone().into();
+                                                                            let compression: SharedString =
+                                                                                entry.compression_strategy.clone().into();
+                                                                            t.ai_edit_compression_strategy_value =
+                                                                                compression.clone();
+                                                                            t.ai_edit_compression_select.update(cx, |s, cx| s.set_selected_value(&compression, window, cx));
                                                                             t.ai_edit_enable_thinking = entry.enable_thinking;
                                                                             cx.notify();
                                                                         });
@@ -212,27 +223,7 @@ impl SettingsWindow {
                                         .gap_3()
                                         .child(Label::new(title).text_sm().font_weight(gpui::FontWeight::BOLD))
                                         .child(h_flex().gap_2().child(Label::new(t(I18nKey::AiBackendName, l)).text_sm().w(rems(6.0))).child(muted_input(&ai_edit_name_input, theme).flex_grow(1.0)))
-                                        .child(h_flex().gap_2().child(Label::new(t(I18nKey::AiBackendType, l)).text_sm().w(rems(6.0))).child({
-                                            let weak = weak.clone();
-                                            selector(
-                                                "ai-edit-kind",
-                                                vec![
-                                                    ("openai".into(), "OpenAI".into()),
-                                                    ("ollama".into(), "Ollama".into()),
-                                                    ("claude".into(), "Claude".into()),
-                                                    ("siliconflow".into(), "SiliconFlow".into()),
-                                                ],
-                                                ai_edit_kind_value.clone(),
-                                                false,
-                                                move |v, _, cx| {
-                                                    if let Some(this) = weak.upgrade() {
-                                                        this.update(cx, |this, _| {
-                                                            this.ai_edit_kind_value = v;
-                                                        });
-                                                    }
-                                                },
-                                            )
-                                        }))
+                                        .child(h_flex().gap_2().child(Label::new(t(I18nKey::AiBackendType, l)).text_sm().w(rems(6.0))).child(div().w(rems(10.0)).child(Select::new(&ai_edit_kind_select).id("ai-edit-kind").w_full())))
                                         .child(h_flex().gap_2().child(Label::new(t(I18nKey::AiApiKey, l)).text_sm().w(rems(6.0))).child(muted_input(&ai_edit_api_key_input, theme).flex_grow(1.0)))
                                         .when(
                                             ai_edit_kind_value.as_ref() != "siliconflow",
@@ -242,25 +233,7 @@ impl SettingsWindow {
                                         .child(h_flex().gap_2().child(Label::new(t(I18nKey::AiTemperature, l)).text_sm().w(rems(6.0))).child(muted_input(&ai_edit_temperature_input, theme).flex_grow(1.0)))
                                         .child(h_flex().gap_2().child(Label::new(t(I18nKey::AiMaxTokens, l)).text_sm().w(rems(6.0))).child(muted_input(&ai_edit_max_tokens_input, theme).flex_grow(1.0)))
                                         .child(h_flex().gap_2().child(Label::new(t(I18nKey::AiContextWindow, l)).text_sm().w(rems(6.0))).child(muted_input(&ai_edit_context_window_input, theme).flex_grow(1.0)))
-                                        .child(h_flex().gap_2().child(Label::new(t(I18nKey::AiCompressionStrategy, l)).text_sm().w(rems(6.0))).child({
-                                            let weak = weak.clone();
-                                            selector(
-                                                "ai-edit-compression",
-                                                vec![
-                                                    ("none".into(), "None".into()),
-                                                    ("summary".into(), "Summary".into()),
-                                                ],
-                                                ai_edit_compression_strategy_value.clone(),
-                                                false,
-                                                move |v, _, cx| {
-                                                    if let Some(this) = weak.upgrade() {
-                                                        this.update(cx, |this, _| {
-                                                            this.ai_edit_compression_strategy_value = v;
-                                                        });
-                                                    }
-                                                },
-                                            )
-                                        }))
+                                        .child(h_flex().gap_2().child(Label::new(t(I18nKey::AiCompressionStrategy, l)).text_sm().w(rems(6.0))).child(div().w(rems(10.0)).child(Select::new(&ai_edit_compression_select).id("ai-edit-compression").w_full())))
                                         .child(h_flex().gap_2().child(Label::new(t(I18nKey::EnableThinking, l)).text_sm().w(rems(6.0))).child(Switch::new("enable-thinking").checked(ai_edit_enable_thinking).on_click({
                                             let weak = weak.clone();
                                             move |v: &bool, _, cx| {

@@ -21,9 +21,11 @@ pub struct ThemeLoader {
 impl ThemeLoader {
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            themes: HashMap::new(),
+        let mut themes = HashMap::new();
+        for scheme in models::theme::builtin_themes() {
+            themes.insert(scheme.name.clone(), scheme);
         }
+        Self { themes }
     }
 
     /// 扫描主题目录，加载所有 `.json` 主题方案。

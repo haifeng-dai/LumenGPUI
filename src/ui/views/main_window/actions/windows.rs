@@ -21,7 +21,7 @@ impl super::super::MainWindow {
     pub(crate) fn open_modal_window<V: Render>(
         &mut self,
         size: Size<Pixels>,
-        client_decorations: bool,
+        _client_decorations: bool,
         cx: &mut Context<Self>,
         build_view: impl FnOnce(&mut Window, &mut Context<V>) -> V + Send + 'static,
     ) {
@@ -52,8 +52,7 @@ impl super::super::MainWindow {
                 is_minimizable: false,
                 app_owns_titlebar_drag: true,
                 #[cfg(target_os = "linux")]
-                window_decorations: client_decorations
-                    .then_some(gpui::WindowDecorations::Client),
+                window_decorations: _client_decorations.then_some(gpui::WindowDecorations::Client),
                 kind: WindowKind::Floating,
                 ..Default::default()
             },

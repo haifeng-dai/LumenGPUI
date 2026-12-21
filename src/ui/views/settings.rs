@@ -8,7 +8,9 @@ mod sync;
 mod translation;
 
 use crate::app_state::config::ConfigStore;
-use components::{IconName, make_window_controls, muted_input};
+use components::{
+    IconName, SelectVec, make_window_controls, muted_input, select_index, select_vec,
+};
 use gpui::prelude::*;
 use gpui::{
     App, AppContext, AsyncApp, Entity, EntityInputHandler, PathPromptOptions, SharedString, Window,
@@ -20,6 +22,7 @@ use gpui_component::{
     h_flex,
     input::{InputEvent, InputState},
     label::Label,
+    select::{SelectEvent, SelectState},
     setting::{SettingItem, SettingPage, Settings},
     switch::Switch,
     v_flex,
@@ -73,6 +76,20 @@ pub struct SettingsWindow {
     ai_edit_context_window_input: Entity<InputState>,
     ai_edit_compression_strategy_value: SharedString,
     ai_edit_enable_thinking: bool,
+
+    // 下拉选择状态
+    lang_select: Entity<SelectState<SelectVec>>,
+    theme_style_select: Entity<SelectState<SelectVec>>,
+    ui_scale_select: Entity<SelectState<SelectVec>>,
+    log_level_select: Entity<SelectState<SelectVec>>,
+    notif_level_select: Entity<SelectState<SelectVec>>,
+    translation_engine_select: Entity<SelectState<SelectVec>>,
+    target_language_select: Entity<SelectState<SelectVec>>,
+    translation_ai_backend_select: Entity<SelectState<SelectVec>>,
+    chat_ai_backend_select: Entity<SelectState<SelectVec>>,
+    ai_edit_kind_select: Entity<SelectState<SelectVec>>,
+    ai_edit_compression_select: Entity<SelectState<SelectVec>>,
+    _select_subscriptions: Vec<gpui::Subscription>,
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────
@@ -109,6 +126,17 @@ fn set_config_bool<F: Fn(&mut AppConfig) -> &mut bool + Copy + 'static>(
 
 fn lang(cx: &App) -> Language {
     cx.global::<ConfigStore>().current_language()
+}
+
+fn new_select_state(
+    window: &mut Window,
+    cx: &mut Context<SettingsWindow>,
+    options: Vec<(SharedString, SharedString)>,
+    current: &str,
+) -> Entity<SelectState<SelectVec>> {
+    let selected_index = select_index(&options, current);
+    let items = select_vec(options);
+    cx.new(|cx| SelectState::new(items, selected_index, window, cx))
 }
 
 /// 带粗体标签的开关设置项（与通用选项页样式一致）
@@ -265,6 +293,313 @@ impl SettingsWindow {
 
         let ai_entries = app.ai_service.list_backends();
 
+        let lang_options: Vec<(SharedString, SharedString)> = [
+            (Language::ZhCn, "简体中文"),
+            (Language::ZhTw, "繁體中文"),
+            (Language::En, "English"),
+            (Language::Ja, "日本語"),
+            (Language::Ko, "한국어"),
+            (Language::Ru, "Русский"),
+            (Language::Fr, "Français"),
+            (Language::De, "Deutsch"),
+            (Language::Es, "Español"),
+        ]
+        .iter()
+        .map(|(language, label)| (language.as_str().to_string().into(), (*label).into()))
+        .collect();
+        let scale_options: Vec<(SharedString, SharedString)> = (0..=12)
+            .map(|i| {
+                let value = 0.8 + i as f32 * 0.1;
+                (
+                    format!("{value:.1}").into(),
+                    format!("{}%", (value * 100.0) as u32).into(),
+                )
+            })
+            .collect();
+        let log_options: Vec<(SharedString, SharedString)> = [
+            ("debug", "Debug"),
+            ("info", "Info"),
+            ("warn", "Warn"),
+            ("error", "Error"),
+        ]
+        .iter()
+        .map(|(value, label)| ((*value).into(), (*label).into()))
+        .collect();
+        let notif_options: Vec<(SharedString, SharedString)> =
+            [("all", "All"), ("warn", "Warn"), ("error", "Error")]
+                .iter()
+                .map(|(value, label)| ((*value).into(), (*label).into()))
+                .collect();
+        let mut theme_style_options: Vec<(SharedString, SharedString)> =
+            vec![("default".into(), "Default".into())];
+        for name in crate::app_state::theme::ThemeLoaderState::read(cx).available_themes() {
+            theme_style_options.push((name.clone().into(), name.into()));
+        }
+        let translation_engine_options: Vec<(SharedString, SharedString)> = [
+            ("google_free", "Google (Free)"),
+            ("bing_free", "Bing (Free)"),
+            ("google", "Google"),
+            ("niutrans", "NiuTrans"),
+            ("baidu", "Baidu"),
+            ("youdao", "Youdao"),
+            ("deepl_free", "DeepL (Free)"),
+            ("deepl_pro", "DeepL (Pro)"),
+            ("ai", "AI"),
+        ]
+        .iter()
+        .map(|(value, label)| ((*value).into(), (*label).into()))
+        .collect();
+        let target_language_options: Vec<(SharedString, SharedString)> = [
+            ("zh-CN", "简体中文"),
+            ("zh-TW", "繁體中文"),
+            ("en", "English"),
+            ("ja", "日本語"),
+            ("ko", "한국어"),
+            ("fr", "Français"),
+            ("de", "Deutsch"),
+            ("es", "Español"),
+            ("ru", "Русский"),
+            ("pt", "Português"),
+            ("it", "Italiano"),
+            ("nl", "Nederlands"),
+            ("ar", "العربية"),
+            ("th", "ไทย"),
+            ("vi", "Tiếng Việt"),
+        ]
+        .iter()
+        .map(|(value, label)| ((*value).into(), (*label).into()))
+        .collect();
+        let ai_backend_options: Vec<(SharedString, SharedString)> = ai_entries
+            .iter()
+            .map(|entry| (entry.name.clone().into(), entry.name.clone().into()))
+            .collect();
+        let ai_kind_options: Vec<(SharedString, SharedString)> = [
+            ("openai", "OpenAI"),
+            ("ollama", "Ollama"),
+            ("claude", "Claude"),
+            ("siliconflow", "SiliconFlow"),
+        ]
+        .iter()
+        .map(|(value, label)| ((*value).into(), (*label).into()))
+        .collect();
+        let ai_compression_options: Vec<(SharedString, SharedString)> =
+            [("none", "None"), ("summary", "Summary")]
+                .iter()
+                .map(|(value, label)| ((*value).into(), (*label).into()))
+                .collect();
+
+        let lang_select = new_select_state(window, cx, lang_options, &config.ui.language);
+        let theme_style_select =
+            new_select_state(window, cx, theme_style_options, &config.ui.theme_style);
+        let ui_scale_select = new_select_state(
+            window,
+            cx,
+            scale_options,
+            &format!("{:.1}", config.ui.ui_scale),
+        );
+        let log_level_select = new_select_state(window, cx, log_options, &config.log_level);
+        let notif_level_select =
+            new_select_state(window, cx, notif_options, &config.notification_level);
+        let translation_engine_select = new_select_state(
+            window,
+            cx,
+            translation_engine_options,
+            &config.translation.engine,
+        );
+        let target_language_select = new_select_state(
+            window,
+            cx,
+            target_language_options,
+            &config.translation.target_language,
+        );
+        let active_translation_backend = app
+            .ai_service
+            .active_translation_backend_name()
+            .unwrap_or_default();
+        let translation_ai_backend_select = new_select_state(
+            window,
+            cx,
+            ai_backend_options.clone(),
+            &active_translation_backend,
+        );
+        let active_chat_backend = app
+            .ai_service
+            .active_chat_backend_name()
+            .unwrap_or_default();
+        let chat_ai_backend_select =
+            new_select_state(window, cx, ai_backend_options, &active_chat_backend);
+        let ai_edit_kind_select = new_select_state(window, cx, ai_kind_options, "openai");
+        let ai_edit_compression_select =
+            new_select_state(window, cx, ai_compression_options, "none");
+
+        let mut select_subscriptions = Vec::new();
+        {
+            let app = app.clone();
+            select_subscriptions.push(cx.subscribe_in(
+                &lang_select,
+                window,
+                move |_this: &mut SettingsWindow,
+                      _,
+                      event: &SelectEvent<SelectVec>,
+                      _window,
+                      cx| {
+                    if let SelectEvent::Confirm(Some(value)) = event {
+                        let language = value.to_string();
+                        app.preview_language(&language);
+                        cx.update_global::<ConfigStore, _>(|store, _| {
+                            store.inner.ui.language = language;
+                        });
+                    }
+                },
+            ));
+        }
+        {
+            select_subscriptions.push(cx.subscribe_in(
+                &theme_style_select,
+                window,
+                |_this: &mut SettingsWindow, _, event: &SelectEvent<SelectVec>, _window, cx| {
+                    if let SelectEvent::Confirm(Some(value)) = event {
+                        cx.update_global::<ConfigStore, _>(|store, _| {
+                            store.inner.ui.theme_style = value.to_string();
+                        });
+                    }
+                },
+            ));
+        }
+        {
+            select_subscriptions.push(cx.subscribe_in(
+                &ui_scale_select,
+                window,
+                |_this: &mut SettingsWindow, _, event: &SelectEvent<SelectVec>, _window, cx| {
+                    if let SelectEvent::Confirm(Some(value)) = event
+                        && let Ok(scale) = value.parse::<f32>()
+                    {
+                        cx.update_global::<ConfigStore, _>(|store, _| {
+                            store.inner.ui.ui_scale = scale;
+                        });
+                    }
+                },
+            ));
+        }
+        {
+            select_subscriptions.push(cx.subscribe_in(
+                &log_level_select,
+                window,
+                |_this: &mut SettingsWindow, _, event: &SelectEvent<SelectVec>, _window, cx| {
+                    if let SelectEvent::Confirm(Some(value)) = event {
+                        cx.update_global::<ConfigStore, _>(|store, _| {
+                            store.inner.log_level = value.to_string();
+                        });
+                    }
+                },
+            ));
+        }
+        {
+            select_subscriptions.push(cx.subscribe_in(
+                &notif_level_select,
+                window,
+                |_this: &mut SettingsWindow, _, event: &SelectEvent<SelectVec>, _window, cx| {
+                    if let SelectEvent::Confirm(Some(value)) = event {
+                        cx.update_global::<ConfigStore, _>(|store, _| {
+                            store.inner.notification_level = value.to_string();
+                        });
+                    }
+                },
+            ));
+        }
+        {
+            let app = app.clone();
+            select_subscriptions.push(cx.subscribe_in(
+                &translation_engine_select,
+                window,
+                move |_this: &mut SettingsWindow,
+                      _,
+                      event: &SelectEvent<SelectVec>,
+                      _window,
+                      cx| {
+                    if let SelectEvent::Confirm(Some(value)) = event {
+                        let engine = value.to_string();
+                        cx.update_global::<ConfigStore, _>(|store, _| {
+                            store.inner.translation.engine = engine.clone();
+                        });
+                        app.preview_translation_engine(&engine);
+                    }
+                },
+            ));
+        }
+        {
+            select_subscriptions.push(cx.subscribe_in(
+                &target_language_select,
+                window,
+                |_this: &mut SettingsWindow, _, event: &SelectEvent<SelectVec>, _window, cx| {
+                    if let SelectEvent::Confirm(Some(value)) = event {
+                        cx.update_global::<ConfigStore, _>(|store, _| {
+                            store.inner.translation.target_language = value.to_string();
+                        });
+                    }
+                },
+            ));
+        }
+        {
+            let app = app.clone();
+            select_subscriptions.push(cx.subscribe_in(
+                &translation_ai_backend_select,
+                window,
+                move |_this: &mut SettingsWindow,
+                      _,
+                      event: &SelectEvent<SelectVec>,
+                      _window,
+                      _cx| {
+                    if let SelectEvent::Confirm(Some(value)) = event {
+                        let _ = app
+                            .ai_service
+                            .set_active_translation_backend(value.as_ref());
+                    }
+                },
+            ));
+        }
+        {
+            let app = app.clone();
+            select_subscriptions.push(cx.subscribe_in(
+                &chat_ai_backend_select,
+                window,
+                move |_this: &mut SettingsWindow,
+                      _,
+                      event: &SelectEvent<SelectVec>,
+                      _window,
+                      _cx| {
+                    if let SelectEvent::Confirm(Some(value)) = event {
+                        let _ = app.ai_service.set_active_chat_backend(value.as_ref());
+                        app.notify_ui_changed();
+                    }
+                },
+            ));
+        }
+        {
+            select_subscriptions.push(cx.subscribe_in(
+                &ai_edit_kind_select,
+                window,
+                |this: &mut SettingsWindow, _, event: &SelectEvent<SelectVec>, _window, cx| {
+                    if let SelectEvent::Confirm(Some(value)) = event {
+                        this.ai_edit_kind_value = value.clone();
+                        cx.notify();
+                    }
+                },
+            ));
+        }
+        {
+            select_subscriptions.push(cx.subscribe_in(
+                &ai_edit_compression_select,
+                window,
+                |this: &mut SettingsWindow, _, event: &SelectEvent<SelectVec>, _window, cx| {
+                    if let SelectEvent::Confirm(Some(value)) = event {
+                        this.ai_edit_compression_strategy_value = value.clone();
+                        cx.notify();
+                    }
+                },
+            ));
+        }
+
         let ai_edit_name_input = cx.new(|cx| InputState::new(window, cx));
         let ai_edit_api_key_input = cx.new(|cx| InputState::new(window, cx).masked(true));
         let ai_edit_api_base_input = cx.new(|cx| InputState::new(window, cx));
@@ -306,6 +641,18 @@ impl SettingsWindow {
             ai_edit_context_window_input,
             ai_edit_compression_strategy_value: "none".into(),
             ai_edit_enable_thinking: false,
+            lang_select,
+            theme_style_select,
+            ui_scale_select,
+            log_level_select,
+            notif_level_select,
+            translation_engine_select,
+            target_language_select,
+            translation_ai_backend_select,
+            chat_ai_backend_select,
+            ai_edit_kind_select,
+            ai_edit_compression_select,
+            _select_subscriptions: select_subscriptions,
         }
     }
 
@@ -525,10 +872,7 @@ impl gpui::Render for SettingsWindow {
             .h(px(40.0))
             .items_center()
             .child(components::add_drag_behavior(
-                div()
-                    .id("settings-drag-area")
-                    .flex_grow(1.0)
-                    .h_full(),
+                div().id("settings-drag-area").flex_grow(1.0).h_full(),
                 window,
                 cx,
             ))

@@ -1,11 +1,12 @@
 use crate::pdf::PdfReaderView;
 use crate::pdf::components::chat_session_view::ChatSessionView;
 use crate::pdf::types::{RightSidebarTab, TOOLBAR_HEIGHT_REMS};
-use components::{IconName, selector_fixed};
+use components::{IconName, SelectVec, select_index, select_vec};
 use gpui::prelude::*;
 use gpui::{ClipboardItem, Context, WeakEntity, Window, div, px, rems};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
+use gpui_component::select::{Select, SelectEvent, SelectState};
 use gpui_component::{ActiveTheme, Icon, h_flex, label::Label, v_flex};
 use i18n::I18nKey;
 use log::{debug, error};
@@ -136,8 +137,7 @@ impl PdfReaderView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
-        let this_weak = cx.entity().downgrade();
+        let theme = cx.theme().clone();
         let theme_foreground = theme.foreground;
         let theme_muted_foreground = theme.muted_foreground;
         let result = &self.translation_result;
@@ -155,6 +155,51 @@ impl PdfReaderView {
             Some(original_text.to_owned())
         };
         let translated_text = result.as_ref().and_then(|r| r.translated.as_deref());
+
+        let current_engine = self
+            .delegate
+            .as_ref()
+            .map(|d| d.current_translation_engine_id())
+            .unwrap_or_default();
+        if self.translation_engine_select.is_none() {
+            let options = self.translation_engine_options();
+            let selected_index = select_index(&options, &current_engine);
+            let items = select_vec(options);
+            let select = cx.new(|cx| SelectState::new(items, selected_index, window, cx));
+            let sub = cx.subscribe_in(
+                &select,
+                window,
+                |this: &mut PdfReaderView, _, event: &SelectEvent<SelectVec>, _window, cx| {
+                    if let SelectEvent::Confirm(Some(value)) = event {
+                        let engine_id = value.to_string();
+                        if let Some(delegate) = &this.delegate {
+                            delegate.set_translation_engine(engine_id.clone());
+                        }
+                        cx.update_global::<crate::app_state::config::ConfigStore, _>(|store, _| {
+                            store.inner.translation.engine = engine_id;
+                        });
+                        cx.notify();
+                    }
+                },
+            );
+            self.translation_engine_select = Some(select);
+            self.translation_engine_select_sub = Some(sub);
+        } else if let Some(select) = self.translation_engine_select.clone() {
+            let needs_sync = select
+                .read(cx)
+                .selected_value()
+                .is_none_or(|value| value.as_ref() != current_engine.as_str());
+            if needs_sync {
+                let value: gpui::SharedString = current_engine.into();
+                select.update(cx, |state, cx| {
+                    state.set_selected_value(&value, window, cx);
+                });
+            }
+        }
+        let translation_engine_select = self
+            .translation_engine_select
+            .clone()
+            .expect("translation engine select initialized");
 
         v_flex()
             .w_full()
@@ -219,33 +264,10 @@ impl PdfReaderView {
                                 h_flex()
                                     .gap_2()
                                     .items_center()
-                                    .child(selector_fixed(
-                                        "translation-engine-select",
-                                        self.translation_engine_options(),
-                                        self.delegate
-                                            .as_ref()
-                                            .map(|d| d.current_translation_engine_id())
-                                            .unwrap_or_default()
-                                            .into(),
-                                        false,
-                                        px(140.0),
-                                        {
-                                            let this_weak = this_weak.clone();
-                                            move |value, _, cx| {
-                                                let engine_id = value.to_string();
-                                                let _ = this_weak.update(cx, |this, cx| {
-                                                    if let Some(delegate) = &this.delegate {
-                                                        delegate.set_translation_engine(engine_id.clone());
-                                                    }
-                                                    cx.update_global::<
-                                                        crate::app_state::config::ConfigStore,
-                                                        _,
-                                                    >(|store, _| {
-                                                        store.inner.translation.engine = engine_id;
-                                                    });
-                                                });
-                                            }
-                                        }
+                                    .child(div().w(px(140.0)).child(
+                                        Select::new(&translation_engine_select)
+                                            .id("translation-engine-select")
+                                            .w_full(),
                                     ))
                                     .when_some(original_for_copy, |this, original_for_copy| {
                                         this.child(

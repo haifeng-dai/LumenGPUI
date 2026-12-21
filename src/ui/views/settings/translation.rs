@@ -1,12 +1,13 @@
 use crate::app_state::config::ConfigStore;
 use components::IconName;
-use components::{password_input, selector};
+use components::password_input;
 use gpui::prelude::*;
 use gpui::{AppContext, Entity, SharedString, div, rems};
 use gpui_component::{
     ActiveTheme, Icon, h_flex,
     input::{InputEvent, InputState},
     label::Label,
+    select::Select,
     setting::{SettingGroup, SettingItem, SettingPage},
 };
 use i18n::{I18nKey, t};
@@ -14,7 +15,7 @@ use services::app::MainApp;
 use services::translation::TranslationAppService;
 use std::sync::Arc;
 
-use super::{SettingsWindow, config_str, lang};
+use super::{SettingsWindow, lang};
 
 impl SettingsWindow {
     pub(super) fn translation_page(
@@ -23,41 +24,6 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> SettingPage {
         let l = lang(cx);
-        let engines: Vec<(SharedString, SharedString)> = [
-            ("google_free", "Google (Free)"),
-            ("bing_free", "Bing (Free)"),
-            ("google", "Google"),
-            ("niutrans", "NiuTrans"),
-            ("baidu", "Baidu"),
-            ("youdao", "Youdao"),
-            ("deepl_free", "DeepL (Free)"),
-            ("deepl_pro", "DeepL (Pro)"),
-            ("ai", "AI"),
-        ]
-        .iter()
-        .map(|(v, l)| ((*v).into(), (*l).into()))
-        .collect();
-
-        let target_lang_options: Vec<(SharedString, SharedString)> = [
-            ("zh-CN", "简体中文"),
-            ("zh-TW", "繁體中文"),
-            ("en", "English"),
-            ("ja", "日本語"),
-            ("ko", "한국어"),
-            ("fr", "Français"),
-            ("de", "Deutsch"),
-            ("es", "Español"),
-            ("ru", "Русский"),
-            ("pt", "Português"),
-            ("it", "Italiano"),
-            ("nl", "Nederlands"),
-            ("ar", "العربية"),
-            ("th", "ไทย"),
-            ("vi", "Tiếng Việt"),
-        ]
-        .iter()
-        .map(|(v, l)| ((*v).into(), (*l).into()))
-        .collect();
 
         // Conditional API key input helper
         let api_key_field =
@@ -119,123 +85,88 @@ impl SettingsWindow {
             };
 
         SettingPage::new(t(I18nKey::TranslationSettingsTab, l))
-                .icon(Icon::new(IconName::Globe))
-                .group(
-                    SettingGroup::new()
-                        .title(t(I18nKey::TranslationSettings, l))
-                        .item(SettingItem::render({
-                            let engines = engines.clone();
-                            let app = app.clone();
-                            move |_, _, cx| {
-                                let l = lang(cx);
-                                let current = config_str(|c| &c.translation.engine)(cx);
-                                let app_clone = app.clone();
-                                h_flex()
-                                    .justify_between()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .child(t(I18nKey::TranslationEngine, l)),
-                                    )
-                                    .child(selector(
-                                        "translation-engine-select",
-                                        engines.clone(),
-                                        current,
-                                        false,
-                                        move |v, _, cx| {
-                                            let engine = v.to_string();
-                                            cx.update_global::<ConfigStore, _>(|store, _| {
-                                                store.inner.translation.engine = engine.clone();
-                                            });
-                                            app_clone.preview_translation_engine(&engine);
-                                        },
-                                    ))
+            .icon(Icon::new(IconName::Globe))
+            .group(
+                SettingGroup::new()
+                    .title(t(I18nKey::TranslationSettings, l))
+                    .item(SettingItem::render({
+                        let translation_engine_select = self.translation_engine_select.clone();
+                        move |_, _, cx| {
+                            let l = lang(cx);
+                            h_flex()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .child(t(I18nKey::TranslationEngine, l)),
+                                )
+                                .child(
+                                    div().w(rems(10.0)).child(
+                                        Select::new(&translation_engine_select)
+                                            .id("translation-engine-select")
+                                            .w_full(),
+                                    ),
+                                )
+                        }
+                    }))
+                    .item(SettingItem::render({
+                        let target_language_select = self.target_language_select.clone();
+                        move |_, _, cx| {
+                            let l = lang(cx);
+                            h_flex()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .child(t(I18nKey::TargetLanguage, l)),
+                                )
+                                .child(
+                                    div().w(rems(10.0)).child(
+                                        Select::new(&target_language_select)
+                                            .id("target-language-select")
+                                            .w_full(),
+                                    ),
+                                )
+                        }
+                    }))
+                    .item(SettingItem::render({
+                        let app = app.clone();
+                        let translation_ai_backend_select =
+                            self.translation_ai_backend_select.clone();
+                        move |_, _, cx| {
+                            let engine = cx.global::<ConfigStore>().translation.engine.clone();
+                            if engine != "ai" || app.ai_service.list_backends().is_empty() {
+                                return div().into_any_element();
                             }
-                        }))
-                        .item(SettingItem::render({
-                            let target_lang_options = target_lang_options.clone();
-                            move |_, _, cx| {
-                                let l = lang(cx);
-                                let current = config_str(|c| &c.translation.target_language)(cx);
-                                h_flex()
-                                    .justify_between()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .child(t(I18nKey::TargetLanguage, l)),
-                                    )
-                                    .child(selector(
-                                        "target-language-select",
-                                        target_lang_options.clone(),
-                                        current,
-                                        false,
-                                        move |v, _, cx| {
-                                            cx.update_global::<ConfigStore, _>(|store, _| {
-                                                store.inner.translation.target_language =
-                                                    v.to_string();
-                                            });
-                                        },
-                                    ))
-                            }
-                        }))
-                        .item(SettingItem::render({
-                            let app = app.clone();
-                            move |_, _, cx| {
-                                let engine = cx.global::<ConfigStore>().translation.engine.clone();
-                                if engine != "ai" {
-                                    return div().into_any_element();
-                                }
-                                let (opts, active): (
-                                    Vec<(SharedString, SharedString)>,
-                                    SharedString,
-                                ) = {
-                                    let entries = app.ai_service.list_backends();
-                                    let active = app
-                                        .ai_service
-                                        .active_translation_backend_name()
-                                        .unwrap_or_default();
-                                    let opts = entries
-                                        .into_iter()
-                                        .map(|e| (e.name.clone().into(), e.name.into()))
-                                        .collect();
-                                    (opts, active.into())
-                                };
-                                if opts.is_empty() {
-                                    return div().into_any_element();
-                                }
-                                let l = lang(cx);
-                                let app_clone = app.clone();
-                                h_flex()
-                                    .justify_between()
-                                    .items_center()
-                                    .child(
-                                        div().text_sm().font_weight(gpui::FontWeight::BOLD).child(
-                                            t(I18nKey::AiBackend, l),
-                                        ),
-                                    )
-                                    .child(selector(
-                                        "translation-ai-active-select",
-                                        opts,
-                                        active,
-                                        false,
-                                        move |v, _, _cx| {
-                                            let _ = app_clone
-                                                .ai_service
-                                                .set_active_translation_backend(v.as_ref());
-                                        },
-                                    ))
-                                    .into_any_element()
-                            }
-                        }))
-                        .item(api_key_field("google", "Google API Key", "google"))
-                        .item(api_key_field("niutrans", "NiuTrans API Key", "niutrans"))
-                        .item(api_key_field("baidu", "Baidu API Key", "baidu"))
-                        .item(api_key_field("youdao", "Youdao API Key", "youdao"))
-                        .item(api_key_field("deepl", "DeepL API Key", "deepl"))
-                )
+                            let l = lang(cx);
+                            h_flex()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .child(t(I18nKey::AiBackend, l)),
+                                )
+                                .child(
+                                    div().w(rems(10.0)).child(
+                                        Select::new(&translation_ai_backend_select)
+                                            .id("translation-ai-active-select")
+                                            .w_full(),
+                                    ),
+                                )
+                                .into_any_element()
+                        }
+                    }))
+                    .item(api_key_field("google", "Google API Key", "google"))
+                    .item(api_key_field("niutrans", "NiuTrans API Key", "niutrans"))
+                    .item(api_key_field("baidu", "Baidu API Key", "baidu"))
+                    .item(api_key_field("youdao", "Youdao API Key", "youdao"))
+                    .item(api_key_field("deepl", "DeepL API Key", "deepl")),
+            )
     }
 }

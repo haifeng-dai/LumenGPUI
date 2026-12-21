@@ -100,6 +100,10 @@ pub struct ThemeColors {
     pub tab_foreground: Option<String>,
     /// 标签栏背景色（标签页所在条的背景）
     pub tab_bar: Option<String>,
+    /// TabBar segmented background color.
+    pub tab_bar_segmented: Option<String>,
+    /// Tab active foreground color.
+    pub tab_active_foreground: Option<String>,
     /// 输入光标颜色。输入框中闪动的竖线
     pub caret: Option<String>,
     /// 文字选中高亮色。鼠标拖动选择文字时的背景
@@ -108,6 +112,51 @@ pub struct ThemeColors {
     pub ring: Option<String>,
     /// 滚动条滑块颜色。可滚动区域的滚动条滑块
     pub scrollbar_thumb: Option<String>,
+    /// Scrollbar track color.
+    pub scrollbar: Option<String>,
+    /// Scrollbar thumb hover color.
+    pub scrollbar_thumb_hover: Option<String>,
+    /// Secondary control colors.
+    pub secondary_hover: Option<String>,
+    pub secondary_active: Option<String>,
+    pub secondary_foreground: Option<String>,
+    /// Primary hover/active colors.
+    pub primary_hover: Option<String>,
+    pub primary_active: Option<String>,
+    /// Danger hover/active colors.
+    pub danger_hover: Option<String>,
+    pub danger_active: Option<String>,
+    /// Foreground colors for semantic colors.
+    pub success_foreground: Option<String>,
+    pub warning_foreground: Option<String>,
+    pub info_foreground: Option<String>,
+    /// Link hover/active colors.
+    pub link_hover: Option<String>,
+    pub link_active: Option<String>,
+    /// List colors.
+    pub list: Option<String>,
+    pub list_hover: Option<String>,
+    pub list_active: Option<String>,
+    pub list_active_border: Option<String>,
+    /// Sidebar accent foreground.
+    pub sidebar_accent_foreground: Option<String>,
+    /// Window border color.
+    pub window_border: Option<String>,
+    /// Secondary button colors.
+    pub button_secondary: Option<String>,
+    pub button_secondary_hover: Option<String>,
+    pub button_secondary_active: Option<String>,
+    pub button_secondary_foreground: Option<String>,
+    /// Primary button colors.
+    pub button_primary: Option<String>,
+    pub button_primary_hover: Option<String>,
+    pub button_primary_active: Option<String>,
+    pub button_primary_foreground: Option<String>,
+    /// Danger button colors.
+    pub button_danger: Option<String>,
+    pub button_danger_hover: Option<String>,
+    pub button_danger_active: Option<String>,
+    pub button_danger_foreground: Option<String>,
 
     // ── 功能色 ──
     /// 红色（语义色）。用于错误、删除、危险图标
@@ -138,7 +187,10 @@ impl ThemeColors {
             sidebar_foreground: Some("#1c1c1e".to_string()),
             sidebar_border: Some("#e5e5e7".to_string()),
             tab_bar: Some("#f7f7f8".to_string()),
+            tab_bar_segmented: Some("#f4f4f5".to_string()),
             tab_active: Some("#e4e4e7".to_string()),
+            tab_active_foreground: Some("#1c1c1e".to_string()),
+            tab_foreground: Some("#71717a".to_string()),
             muted: Some("#f4f4f5".to_string()),
             secondary: Some("#f4f4f5".to_string()),
             accent: Some("#e5f1ff".to_string()),
@@ -174,7 +226,10 @@ impl ThemeColors {
             sidebar_foreground: Some("#efeff1".to_string()),
             sidebar_border: Some("#282a2e".to_string()),
             tab_bar: Some("#18191c".to_string()),
+            tab_bar_segmented: Some("#202124".to_string()),
             tab_active: Some("#34363a".to_string()),
+            tab_active_foreground: Some("#efeff1".to_string()),
+            tab_foreground: Some("#a1a1aa".to_string()),
             muted: Some("#202124".to_string()),
             secondary: Some("#202124".to_string()),
             accent: Some("#1c2d42".to_string()),
@@ -256,6 +311,30 @@ pub struct SurfaceColors {
     pub drop_overlay: Option<String>,
     /// 【禁用标签文字】输入框禁用时标签文字的颜色
     pub label_disabled: Option<String>,
+
+    // extended derived tokens
+    /// Root application background (Arca app).
+    pub app: Option<String>,
+    /// Main content canvas background (Arca canvas).
+    pub canvas: Option<String>,
+    /// Input field background (Arca field).
+    pub field: Option<String>,
+    /// Divider line color (Arca divider).
+    pub divider: Option<String>,
+    /// Secondary button rim (Arca button_rim).
+    pub button_rim: Option<String>,
+    /// Secondary button rim border (Arca button_rim_border).
+    pub button_rim_border: Option<String>,
+    /// Soft accent background (Arca accent_soft).
+    pub accent_soft: Option<String>,
+    /// Soft danger background (Arca danger_soft).
+    pub danger_soft: Option<String>,
+    /// Soft warning background (Arca warning_soft).
+    pub warning_soft: Option<String>,
+    /// Soft success background (Arca success_soft).
+    pub success_soft: Option<String>,
+    /// Selected navigation border (Arca navigation_selected_border).
+    pub navigation_selected_border: Option<String>,
 }
 
 /// 已解析（最终色值）的表面颜色集，直接供渲染使用。
@@ -278,6 +357,17 @@ pub struct ResolvedSurface {
     pub sidebar_tab_inactive: Hsla,
     pub drop_overlay: Hsla,
     pub label_disabled: Hsla,
+    pub app: Hsla,
+    pub canvas: Hsla,
+    pub field: Hsla,
+    pub divider: Hsla,
+    pub button_rim: Hsla,
+    pub button_rim_border: Hsla,
+    pub accent_soft: Hsla,
+    pub danger_soft: Hsla,
+    pub warning_soft: Hsla,
+    pub success_soft: Hsla,
+    pub navigation_selected_border: Hsla,
 }
 
 impl Default for ResolvedSurface {
@@ -300,6 +390,17 @@ impl Default for ResolvedSurface {
             sidebar_tab_inactive: gpui::transparent_black(),
             drop_overlay: gpui::transparent_black(),
             label_disabled: gpui::transparent_black(),
+            app: gpui::transparent_black(),
+            canvas: gpui::transparent_black(),
+            field: gpui::transparent_black(),
+            divider: gpui::transparent_black(),
+            button_rim: gpui::transparent_black(),
+            button_rim_border: gpui::transparent_black(),
+            accent_soft: gpui::transparent_black(),
+            danger_soft: gpui::transparent_black(),
+            warning_soft: gpui::transparent_black(),
+            success_soft: gpui::transparent_black(),
+            navigation_selected_border: gpui::transparent_black(),
         }
     }
 }
@@ -314,4 +415,271 @@ pub struct ThemeScheme {
     pub surface_light: SurfaceColors,
     #[serde(default)]
     pub surface_dark: SurfaceColors,
+}
+
+/// Built-in Arca theme scheme name.
+pub const ARCA_THEME_NAME: &str = "Arca";
+
+impl ThemeColors {
+    /// Arca dark palette (migrated from frontend/src/theme.rs, default mint accent).
+    #[must_use]
+    pub fn arca_dark() -> Self {
+        let s = |v: &str| Some(v.to_string());
+        Self {
+            foreground: s("#e8efe9"),
+            muted_foreground: s("#aab6ad"),
+            popover_foreground: s("#e8efe9"),
+            link: s("#baf4cd"),
+            link_hover: s("#baf4cd"),
+            link_active: s("#baf4cd"),
+            background: s("#242725"),
+            title_bar: s("#1b241f"),
+            title_bar_border: s("#354139"),
+            sidebar: s("#1b241f"),
+            sidebar_accent: s("#354b3a"),
+            sidebar_accent_foreground: s("#e8efe9"),
+            sidebar_foreground: s("#e8efe9"),
+            sidebar_border: s("#354139"),
+            muted: s("#242d27"),
+            accent: s("#baf4cd"),
+            accent_foreground: s("#13281f"),
+            primary: s("#baf4cd"),
+            primary_hover: s("#baf4cd"),
+            primary_active: s("#baf4cd"),
+            primary_foreground: s("#13281f"),
+            secondary: s("#202923"),
+            secondary_hover: s("#303a33"),
+            secondary_active: s("#293d31"),
+            secondary_foreground: s("#e8efe9"),
+            danger: s("#f2a0a0"),
+            danger_hover: s("#f2a0a0"),
+            danger_active: s("#f2a0a0"),
+            danger_foreground: s("#482526"),
+            success: s("#a2d9b1"),
+            success_foreground: s("#213b2b"),
+            warning: s("#e6b45f"),
+            warning_foreground: s("#40331e"),
+            info: s("#aab6ad"),
+            info_foreground: s("#202923"),
+            popover: s("#202923"),
+            status_bar: s("#202923"),
+            status_bar_border: s("#354139"),
+            skeleton: s("#242d27"),
+            progress_bar: s("#baf4cd"),
+            border: s("#354139"),
+            input: s("#354139"),
+            list: s("#202923"),
+            list_hover: s("#303a33"),
+            list_active: s("#293d31"),
+            list_active_border: s("#baf4cd"),
+            button: s("#242d27"),
+            button_hover: s("#303a33"),
+            button_active: s("#293d31"),
+            button_foreground: s("#e8efe9"),
+            button_secondary: s("#242d27"),
+            button_secondary_hover: s("#303a33"),
+            button_secondary_active: s("#293d31"),
+            button_secondary_foreground: s("#e8efe9"),
+            button_primary: s("#baf4cd"),
+            button_primary_hover: s("#baf4cd"),
+            button_primary_active: s("#baf4cd"),
+            button_primary_foreground: s("#13281f"),
+            button_danger: s("#482526"),
+            button_danger_hover: s("#482526"),
+            button_danger_active: s("#482526"),
+            button_danger_foreground: s("#f2a0a0"),
+            tab: s("#1b241f"),
+            tab_active: s("#202923"),
+            tab_active_foreground: s("#e8efe9"),
+            tab_foreground: s("#aab6ad"),
+            tab_bar: s("#1b241f"),
+            tab_bar_segmented: s("#242d27"),
+            caret: s("#baf4cd"),
+            selection: s("#293d31"),
+            ring: s("#baf4cd"),
+            scrollbar: s("#3541394d"),
+            scrollbar_thumb: s("#baf4cd80"),
+            scrollbar_thumb_hover: s("#baf4cd"),
+            window_border: s("#35413900"),
+            red: s("#f2a0a0"),
+            red_light: s("#482526"),
+            green: s("#a2d9b1"),
+            blue: s("#9cceff"),
+            yellow: s("#e6b45f"),
+            ..Self::default()
+        }
+    }
+
+    /// Arca light palette (migrated from frontend/src/theme.rs, default mint accent).
+    #[must_use]
+    pub fn arca_light() -> Self {
+        let s = |v: &str| Some(v.to_string());
+        Self {
+            foreground: s("#18231d"),
+            muted_foreground: s("#5c6a60"),
+            popover_foreground: s("#18231d"),
+            link: s("#176444"),
+            link_hover: s("#176444"),
+            link_active: s("#176444"),
+            background: s("#ecefec"),
+            title_bar: s("#e9eee9"),
+            title_bar_border: s("#d8e0d9"),
+            sidebar: s("#e9eee9"),
+            sidebar_accent: s("#cfe8d4"),
+            sidebar_accent_foreground: s("#18231d"),
+            sidebar_foreground: s("#18231d"),
+            sidebar_border: s("#d8e0d9"),
+            muted: s("#f8faf7"),
+            accent: s("#176444"),
+            accent_foreground: s("#ffffff"),
+            primary: s("#176444"),
+            primary_hover: s("#176444"),
+            primary_active: s("#176444"),
+            primary_foreground: s("#ffffff"),
+            secondary: s("#ffffff"),
+            secondary_hover: s("#e0e7e1"),
+            secondary_active: s("#e0f2e5"),
+            secondary_foreground: s("#18231d"),
+            danger: s("#a42c37"),
+            danger_hover: s("#a42c37"),
+            danger_active: s("#a42c37"),
+            danger_foreground: s("#fbe9e9"),
+            success: s("#176444"),
+            success_foreground: s("#e6f4e9"),
+            warning: s("#855519"),
+            warning_foreground: s("#fbf1dc"),
+            info: s("#5c6a60"),
+            info_foreground: s("#ffffff"),
+            popover: s("#ffffff"),
+            status_bar: s("#ffffff"),
+            status_bar_border: s("#d8e0d9"),
+            skeleton: s("#f8faf7"),
+            progress_bar: s("#176444"),
+            border: s("#d8e0d9"),
+            input: s("#d8e0d9"),
+            list: s("#ffffff"),
+            list_hover: s("#e0e7e1"),
+            list_active: s("#e0f2e5"),
+            list_active_border: s("#176444"),
+            button: s("#f8faf7"),
+            button_hover: s("#e0e7e1"),
+            button_active: s("#e0f2e5"),
+            button_foreground: s("#18231d"),
+            button_secondary: s("#f8faf7"),
+            button_secondary_hover: s("#e0e7e1"),
+            button_secondary_active: s("#e0f2e5"),
+            button_secondary_foreground: s("#18231d"),
+            button_primary: s("#176444"),
+            button_primary_hover: s("#176444"),
+            button_primary_active: s("#176444"),
+            button_primary_foreground: s("#ffffff"),
+            button_danger: s("#fbe9e9"),
+            button_danger_hover: s("#fbe9e9"),
+            button_danger_active: s("#fbe9e9"),
+            button_danger_foreground: s("#a42c37"),
+            tab: s("#e9eee9"),
+            tab_active: s("#ffffff"),
+            tab_active_foreground: s("#18231d"),
+            tab_foreground: s("#5c6a60"),
+            tab_bar: s("#e9eee9"),
+            tab_bar_segmented: s("#f8faf7"),
+            caret: s("#176444"),
+            selection: s("#e0f2e5"),
+            ring: s("#176444"),
+            scrollbar: s("#d8e0d94d"),
+            scrollbar_thumb: s("#17644480"),
+            scrollbar_thumb_hover: s("#176444"),
+            window_border: s("#d8e0d900"),
+            red: s("#a42c37"),
+            red_light: s("#fbe9e9"),
+            green: s("#176444"),
+            blue: s("#165fa5"),
+            yellow: s("#855519"),
+            ..Self::default()
+        }
+    }
+}
+
+impl SurfaceColors {
+    #[must_use]
+    pub fn arca_dark() -> Self {
+        let s = |v: &str| Some(v.to_string());
+        Self {
+            selected_text: s("#baf4cdcc"),
+            selected_faint: s("#baf4cd0d"),
+            selected_hover: s("#baf4cd26"),
+            hover_bg: s("#303a33"),
+            hover_highlight: s("#303a33"),
+            hover_folder: s("#303a33"),
+            danger_hover: s("#f2a0a0"),
+            danger_ghost: s("#482526"),
+            window_button_hover: s("#303a33"),
+            card_bg: s("#202923"),
+            section_bg: s("#242d27"),
+            info_bg: s("#22392d"),
+            border_faint: s("#2a342d"),
+            chip_bg: s("#293d31"),
+            sidebar_tab_inactive: s("#aab6ad"),
+            drop_overlay: s("#202923e6"),
+            label_disabled: s("#87948b80"),
+            app: s("#131a16"),
+            canvas: s("#242725"),
+            field: s("#111713"),
+            divider: s("#2a342d"),
+            button_rim: s("#303a33"),
+            button_rim_border: s("#49564c"),
+            accent_soft: s("#22392d"),
+            danger_soft: s("#482526"),
+            warning_soft: s("#40331e"),
+            success_soft: s("#213b2b"),
+            navigation_selected_border: s("#4b654f"),
+        }
+    }
+
+    #[must_use]
+    pub fn arca_light() -> Self {
+        let s = |v: &str| Some(v.to_string());
+        Self {
+            selected_text: s("#176444cc"),
+            selected_faint: s("#1764440d"),
+            selected_hover: s("#17644426"),
+            hover_bg: s("#e0e7e1"),
+            hover_highlight: s("#e0e7e1"),
+            hover_folder: s("#e0e7e1"),
+            danger_hover: s("#a42c37"),
+            danger_ghost: s("#fbe9e9"),
+            window_button_hover: s("#e0e7e1"),
+            card_bg: s("#ffffff"),
+            section_bg: s("#f8faf7"),
+            info_bg: s("#e5f4e9"),
+            border_faint: s("#e3e9e4"),
+            chip_bg: s("#e0f2e5"),
+            sidebar_tab_inactive: s("#5c6a60"),
+            drop_overlay: s("#ffffffe6"),
+            label_disabled: s("#6b786e80"),
+            app: s("#f4f6f2"),
+            canvas: s("#ecefec"),
+            field: s("#ffffff"),
+            divider: s("#e3e9e4"),
+            button_rim: s("#e0e7e1"),
+            button_rim_border: s("#bdcbbf"),
+            accent_soft: s("#e5f4e9"),
+            danger_soft: s("#fbe9e9"),
+            warning_soft: s("#fbf1dc"),
+            success_soft: s("#e6f4e9"),
+            navigation_selected_border: s("#afd1b6"),
+        }
+    }
+}
+
+/// Themes compiled into the application binary.
+#[must_use]
+pub fn builtin_themes() -> Vec<ThemeScheme> {
+    vec![ThemeScheme {
+        name: ARCA_THEME_NAME.to_string(),
+        light: ThemeColors::arca_light(),
+        dark: ThemeColors::arca_dark(),
+        surface_light: SurfaceColors::arca_light(),
+        surface_dark: SurfaceColors::arca_dark(),
+    }]
 }

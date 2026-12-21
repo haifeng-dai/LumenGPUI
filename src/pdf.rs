@@ -116,6 +116,9 @@ pub struct PdfReaderView {
     pub(crate) append_translation_mode: bool,
     pub(crate) copied_translation_original: bool,
     pub(crate) copied_translation_result: bool,
+    pub(crate) translation_engine_select:
+        Option<gpui::Entity<gpui_component::select::SelectState<::components::SelectVec>>>,
+    pub(crate) translation_engine_select_sub: Option<gpui::Subscription>,
 
     pub(crate) document_id: String,
     pub(crate) document_path: PathBuf,

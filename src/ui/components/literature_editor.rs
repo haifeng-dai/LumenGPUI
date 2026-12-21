@@ -1,5 +1,7 @@
 use components::IconName;
-use components::{add_drag_behavior, labeled_input, muted_textarea_raw, selector_fill};
+use components::{
+    SelectVec, add_drag_behavior, labeled_input, muted_textarea_raw, select_index, select_vec,
+};
 use gpui::prelude::*;
 use gpui::{AppContext, Entity, FontWeight, SharedString, Window, div, px, rems};
 #[cfg(not(windows))]
@@ -11,6 +13,7 @@ use gpui_component::{
     input::{InputEvent, InputState, Textarea, TextareaState},
     label::Label,
     scroll::ScrollableElement,
+    select::{Select, SelectEvent, SelectState},
     v_flex,
 };
 use i18n::{I18nKey, t};
@@ -97,6 +100,8 @@ pub struct LiteratureEditor {
     bibtex_note_input: Entity<InputState>,
     abstract_input: Entity<TextareaState>,
     notes_input: Entity<TextareaState>,
+    publication_type_select: Entity<SelectState<SelectVec>>,
+    _publication_type_sub: gpui::Subscription,
     // 回调函数：当完成时调用 (Some(literature) 表示确认修改，None 表示取消)
     on_complete: LiteratureEditorCallback,
 }
@@ -265,6 +270,38 @@ impl LiteratureEditor {
         let notes_input =
             Self::create_textarea(&notes_initial, t(I18nKey::Notes, lang), window, cx);
 
+        let publication_type_options: Vec<(SharedString, SharedString)> = PublicationType::ALL
+            .into_iter()
+            .map(|kind| {
+                (
+                    kind.to_string().into(),
+                    i18n::literature_type::publication_type_label(kind, lang).into(),
+                )
+            })
+            .collect();
+        let publication_type_index = select_index(
+            &publication_type_options,
+            &publication_type_token(&literature),
+        );
+        let publication_type_select = cx.new(|cx| {
+            SelectState::new(
+                select_vec(publication_type_options),
+                publication_type_index,
+                window,
+                cx,
+            )
+        });
+        let publication_type_sub = cx.subscribe_in(
+            &publication_type_select,
+            window,
+            |this: &mut Self, _, event: &SelectEvent<SelectVec>, _window, cx| {
+                if let SelectEvent::Confirm(Some(value)) = event {
+                    this.selected_publication_type = value.to_string();
+                    cx.notify();
+                }
+            },
+        );
+
         debug!("EDITOR_NEW: 提交 Self (title='{}')", literature.title);
         Self {
             app,
@@ -290,6 +327,8 @@ impl LiteratureEditor {
             bibtex_note_input,
             abstract_input,
             notes_input,
+            publication_type_select,
+            _publication_type_sub: publication_type_sub,
             on_complete: Box::new(on_complete),
         }
     }
@@ -670,30 +709,18 @@ impl Render for LiteratureEditor {
                                             .text_color(cx.theme().muted_foreground)
                                             .child(t(I18nKey::Type, lang)),
                                     )
-                                    .child({
-                                        let lang = self.app.current_language();
-                                        let type_options: Vec<(SharedString, SharedString)> = PublicationType::ALL
-                                            .into_iter()
-                                            .map(|kind| (kind.to_string().into(), i18n::literature_type::publication_type_label(kind, lang).into()))
-                                            .collect();
-                                        let current: SharedString =
-                                            self.selected_publication_type.clone().into();
-                                        let weak = cx.entity().downgrade();
-                                        h_flex().w_full().child(selector_fill(
-                                            "literature-type-selector",
-                                            type_options,
-                                            current,
-                                            false,
-                                            move |v, _, cx| {
-                                                if let Some(this) = weak.upgrade() {
-                                                    this.update(cx, |this, cx| {
-                                                        this.selected_publication_type = v.to_string();
-                                                        cx.notify();
-                                                    });
-                                                }
-                                            },
-                                        ))
-                                    }),
+                                    .child(
+                                        h_flex().w_full().child(
+                                            div()
+                                                .flex_grow(1.0)
+                                                .min_w(rems(8.0))
+                                                .child(
+                                                    Select::new(&self.publication_type_select)
+                                                        .id("literature-type-selector")
+                                                        .w_full(),
+                                                ),
+                                        ),
+                                    ),
                             )
                             .when(!missing.is_empty(), |view| {
                                 view.child(
